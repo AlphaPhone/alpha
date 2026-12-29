@@ -1456,6 +1456,7 @@ describe("Clock journeys", () => {
     expect((await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items).toHaveLength(1);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Resets World Clock city search when Add city closes and guards New timer Start against double-tap duplicates (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
     const session = await mountClock(startMs, emptyRemote(startMs));
@@ -1463,8 +1464,19 @@ describe("Clock journeys", () => {
     await press("Add city");
     await fill("Search cities", "zzz-no-city");
     expect(document.querySelector("[role=dialog]")?.textContent).toContain("No matching cities");
+    const panel = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
+    const question = "Which panel is open, and what is the exact label of its text field?";
+    const pending = panel(question);
+    for (const read of [pending, panel("What screen is visible and what are the labels of its fields?")]) {
+      const answer = read && screenReadReply(read, true);
+      expect(answer).toContain("Add city");
+      expect(answer).toContain("Search cities");
+      expect(answer).not.toMatch(/zzz-no-city|No matching cities|Close add city/u);
+    }
+    expect(panel("Which panel is open and what is the label of its field and press Back?")).toBeUndefined();
     await drawn(() => session.runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "closeSheet" }))));
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+    expect(pending && screenReadReply(pending, true)).not.toContain("Search cities");
 
     await press("Add city");
     const searchField = document.querySelector<HTMLInputElement>('input[aria-label="Search cities"]');

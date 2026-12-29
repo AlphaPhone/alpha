@@ -771,18 +771,20 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(presets + " and start a timer"));
         assertFalse(AlphaNativeScreen.BrowserCommand.readsControls(presets, false));
         assertNull(AlphaNativeScreen.AssistantCommand.parse(presets));
-        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.SUITE_ACTIVITY);
-        var extras = new Bundle();
-        extras.putString(SuiteScreenObservation.OFFER, """
+        var timers = clockOffer("""
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-timers","revision":3,"controls":[
                 {"role":"tab","label":"Timers","value":"selected"},
                 {"role":"tab","label":"Alarms","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"},
                 {"role":"option","label":"3m"},{"role":"option","label":"10m"},
                 {"role":"button","label":"New timer","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]}
             """);
-        var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
-        var timers = AlphaNativeScreen.Offer.parse(clock, List.of(host), 3);
-        assertNotNull(timers);
+        var city = clockOffer("""
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-add-city","revision":3,"controls":[
+                {"role":"button","label":"Close add city","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                {"role":"field","label":"Search cities","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"},
+                {"role":"button","label":"Clear","id":"d1222868-ee84-4b79-8f3b-85504961a3b0"}]}
+            """);
+        var cityMetadata = AlphaNativeScreen.metadata(city, null, null, 0L);
         var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
         assertEquals("Timers", metadata.getJSONObject("screen").getString("tab"));
         assertTrue(timers.summary().contains("Timers (selected)"));
@@ -791,26 +793,34 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNotNull(timers.measured(AlphaNativeScreen.Operation.parse(press.put("label", "Alarms"))));
         var notes = new JSONObject().put("screen", new JSONObject().put("view", "notes"));
         var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
-            turn -> { throw new AssertionError("A screen question cannot start a timer"); }, () -> null,
+            turn -> { throw new AssertionError("A screen question cannot perform an action"); }, () -> null,
             () -> AlphaScreenContextActivity.Access.HIDDEN, "clock");
         String tab = "Which tab is selected?";
         assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead("What tab is active and press Alarms"));
         String selected = "Clock has the “Timers” tab selected.";
         String durations = "Available timer presets include 3m, 10m.";
         String unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
-        record ClockRead(String prompt, JSONObject offer, boolean current, String answer) {}
-        for (var read : List.of(new ClockRead(presets, metadata, true, durations),
-            new ClockRead("What timer presets are available?", metadata, true, durations),
-            new ClockRead(presets, metadata, false, unavailable), new ClockRead(presets, notes, true, unavailable),
-            new ClockRead(tab, metadata, true, selected), new ClockRead(tab, metadata, false, unavailable),
-            new ClockRead(tab, notes, true, unavailable),
-            new ClockRead("WHAT tab is currently active right now!", metadata, true, selected))) {
+        String panel = "Which panel is open, and what is the exact label of its text field";
+        String fields = "What screen is visible and what are the labels of its fields?";
+        String cityAnswer = "Add city is open in Clock. Field “Search cities”.";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(panel + " and press Clear"));
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(fields + " Fill Search cities with London"));
+        record ClockRead(String prompt, AlphaNativeScreen.Offer offer, JSONObject metadata, boolean current, String answer) {}
+        for (var read : List.of(new ClockRead(presets, timers, metadata, true, durations),
+            new ClockRead("What timer presets are available?", timers, metadata, true, durations),
+            new ClockRead(presets, timers, metadata, false, unavailable), new ClockRead(presets, timers, notes, true, unavailable),
+            new ClockRead(tab, timers, metadata, true, selected), new ClockRead(tab, timers, metadata, false, unavailable),
+            new ClockRead(tab, timers, notes, true, unavailable),
+            new ClockRead("WHAT tab is currently active right now!", timers, metadata, true, selected),
+            new ClockRead(panel + "?", city, cityMetadata, true, cityAnswer),
+            new ClockRead(fields, city, cityMetadata, true, cityAnswer),
+            new ClockRead(fields, city, cityMetadata, false, unavailable))) {
             var listener = new RecordingListener();
             try (var client = new AlphaOverlayChatClient(app, listener)) {
                 client.setAiEngineConfiguredSupplierForTest(() -> false);
                 client.sendPrompt(read.prompt(), null, true, false,
-                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(read.offer(),
-                        timers.summary(AlphaIpcContract.screenRead(read.prompt()), "Clock"), () -> current.getAsBoolean() && read.current())),
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(read.metadata(),
+                        read.offer().summary(AlphaIpcContract.screenRead(read.prompt()), "Clock"), () -> current.getAsBoolean() && read.current())),
                     access, () -> false, null);
                 assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
                 assertEquals(List.of(read.answer()), listener.assistantReplies);
@@ -841,6 +851,16 @@ public final class AlphaOverlayChatClientVoiceTest {
             String ordinaryChat = "Describe the screen door in the story";
             assertEquals(ordinaryChat, client.existingTurnPayload(ordinaryChat, hidden, true, false).getString("text"));
         }
+    }
+
+    private static AlphaNativeScreen.Offer clockOffer(String wire) {
+        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.SUITE_ACTIVITY);
+        var extras = new Bundle();
+        extras.putString(SuiteScreenObservation.OFFER, wire);
+        var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+        var offer = AlphaNativeScreen.Offer.parse(clock, List.of(host), 3);
+        assertNotNull(offer);
+        return offer;
     }
 
     private void assertScreenReadReply(String prompt, AlphaOverlayChatClient.ScreenSnapshot screen, boolean seeScreen,

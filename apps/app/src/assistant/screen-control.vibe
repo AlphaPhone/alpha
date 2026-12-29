@@ -84,6 +84,7 @@ export interface ScreenVisit {
 const explicitScreenRead = /^(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?$/iu
 const controlQuestion = /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see)(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
 const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/iu
+const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu
 const listControls = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu
 const timerPresets = /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/iu
 const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
@@ -186,6 +187,7 @@ function hasScreenWords(description: ScreenDescription): boolean {
 export function publicScreenFocus(request: string, view: string | undefined): ScreenList | "screen" | "tab" | undefined {
   if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab"
   if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
+  if (panelFields.test(request)) return { role: "field", enabledOnly: false }
   const topic = (controlQuestion.exec(request) ?? listControls.exec(request))?.[1]?.toLowerCase()
   const enabledOnly = /\b(?:available|enabled)\b/iu.test(request)
   if (topic === "controls" && enabledOnly) return { role: "control", enabledOnly }

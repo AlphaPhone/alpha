@@ -168,7 +168,8 @@ public final class AlphaIpcContract {
         "(?i)(?:(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (?:controls|buttons|fields)(?: here)?"
             + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available|enabled|shown)|can you see|"
             + "(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on)" + SCREEN + ")(?: here)?(?: right now)?"
-            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?))[?.!]?"
+            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it"
+            + "|,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields))?))[?.!]?"
     );
 
     private static final Pattern SCREEN_FOLLOW_UP = Pattern.compile(
@@ -266,7 +267,7 @@ public final class AlphaIpcContract {
         if (asksForScreenControls(command)) {
             String words = command.toLowerCase(Locale.ROOT);
             boolean enabled = words.contains("available") || words.contains("enabled");
-            if (words.contains("fields")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
+            if (words.contains("field")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
             if (words.contains("buttons")) return enabled ? ScreenRead.AVAILABLE_BUTTONS : ScreenRead.BUTTONS;
             return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CONTROLS;
         }
