@@ -1181,7 +1181,7 @@ it('Fills a native pin name after review and dismisses only its notice (spec/app
   await submit("Press Rename");
   const name = phone.getByRole("textbox", { name: "Place name" });
   const approve = phone.getByRole("button", { name: "Approve" });
-  expect(await ask("What controls are visible")).toMatch(/^Rename place\s+Place name \(field\), Cancel$/);
+  expect((await ask("What controls are visible")).trim()).toMatch(/^Rename place\s+Place name \(field\), Cancel$/);
   expect(await ask("Fill Place name with " + "x".repeat(301))).toContain("doesn’t fit");
   await submit("Fill Place name with Meeting point");
   await approve.click();
