@@ -402,7 +402,7 @@ class BinderCalendarRemoteSyncClient(
 
             val cloudJob = launchCall {
                 val cloudReady = cloudProbe.isConnected || cloudProbe.awaitReady()
-                if (!cloudReady) return@launchCall CloudSnapshotPart(ready = false)
+                if (!cloudReady) return@launchCall CloudSnapshotPart(ready = false, incomplete = cloudProbe !== NoOpCloudBrokerProbe)
                 val accountsResp = brokerCall {
                     cloudProbe.request(
                         CloudRequestFrame(
@@ -479,7 +479,7 @@ class BinderCalendarRemoteSyncClient(
         val calendars = mutableListOf<CalendarAccount>()
         val events = mutableListOf<CalendarEvent>()
         var agentConnected = false
-        var incomplete = false
+        var incomplete = batch.cloud.incomplete
         val reminders = batch.reminders
 
         if (agentActive) {
@@ -507,7 +507,6 @@ class BinderCalendarRemoteSyncClient(
 
         val cloudReady = batch.cloud.ready
         if (cloudReady) {
-            if (batch.cloud.incomplete) incomplete = true
             for ((account, feed) in batch.cloud.feeds) {
                 val calAccountId = if (account.grantId.isNotBlank()) "google-${account.grantId}" else "google-primary"
                 val represented = calendars.any {

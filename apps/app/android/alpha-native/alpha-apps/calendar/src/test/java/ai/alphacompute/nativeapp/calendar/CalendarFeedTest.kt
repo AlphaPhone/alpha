@@ -114,7 +114,7 @@ class CalendarFeedTest {
         val reply: (String) -> Pair<Int, String>,
     ) : CloudBrokerProbe {
         var accountStatus = 200
-        override val isConnected = true
+        override var isConnected = true
         override fun connect() = Unit
         override fun disconnect() = Unit
         override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame {
@@ -173,6 +173,19 @@ class CalendarFeedTest {
         assertEquals("Synced", store.uiState.value.syncStatus.lastSyncedLabel)
         assertNull(store.uiState.value.syncStatus.readNotice)
         assertEquals("Review", store.uiState.value.events.single().title)
+
+        cloud.isConnected = false
+        store.syncRemoteSources()
+        assertTrue(store.uiState.value.syncStatus.incomplete)
+        assertNull(store.uiState.value.syncStatus.lastSyncedLabel)
+
+        store.setRemoteClient(BinderCalendarRemoteSyncClient(agent))
+        store.syncRemoteSources()
+        val local = store.uiState.value
+        assertTrue(local.syncStatus.agentConnected)
+        assertFalse(local.syncStatus.cloudConnected)
+        assertNull(local.syncStatus.readNotice)
+        assertTrue(local.events.isEmpty())
     }
 
     // spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"
