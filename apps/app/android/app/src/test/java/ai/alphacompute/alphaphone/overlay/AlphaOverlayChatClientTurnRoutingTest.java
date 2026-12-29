@@ -1439,28 +1439,47 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void newConversationCannotInheritARetiredSignedScreenOffer() throws Exception {
-        var listener = new RecordingListener();
-        var visible = new AtomicBoolean(true);
-        var sent = new CopyOnWriteArrayList<JSONObject>();
-        var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(), (path, text) -> {
-            visible.set(false);
-            return new StreamResponse(404, null, "{\"error\":\"not_found\"}");
-        }, sent);
-        assertTrue(channel.open(1L, "signed-offer", Path.of("/tmp/signed-offer.sock")));
-        var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes").put("controls", new JSONArray()));
-        AlphaOverlayChatClient.NotesReader offer = (current, reply) ->
-            reply.accept(new AlphaNativeScreen.Description(metadata, "Notes", visible::get));
-        try (var client = new AlphaOverlayChatClient(app, listener)) {
-            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
-            client.sendPrompt("Explain this", null, true, false, offer, null);
-            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
-            assertEquals(1, sent.size());
-            assertEquals("notes", sent.get(0).getJSONObject("metadata").getJSONObject("screen").getString("view"));
-            assertTrue(listener.replies.isEmpty());
-            assertEquals(List.of("Alpha couldn’t confirm the result. Check the conversation before sending again."), listener.errors);
-            assertFalse(listener.structuredErrors.get(0).retryable());
+        for (boolean attached : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var visible = new AtomicBoolean(true);
+            var sent = new CopyOnWriteArrayList<JSONObject>();
+            var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(), (path, text) -> {
+                visible.set(false);
+                return new StreamResponse(404, null, "{\"error\":\"not_found\"}");
+            }, sent);
+            assertTrue(channel.open(1L, "signed-offer", Path.of("/tmp/signed-offer.sock")));
+            var controls = new JSONArray();
+            if (attached) controls.put(new JSONObject().put("role", "button").put("label", "New note"));
+            var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes").put("controls", controls));
+            AlphaOverlayChatClient.NotesReader offer = (current, reply) ->
+                reply.accept(new AlphaNativeScreen.Description(metadata, "Notes", visible::get));
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                if (attached) {
+                    var image = new AlphaOverlayAttachments.AttachmentItem("saved", "Screenshot.png", "image/png", "AQ==", true);
+                    var access = new AlphaOverlayChatClient.CoreScreenAccess(visible::get, () -> true, () -> false,
+                        turn -> { throw new AssertionError("A screenshot turn cannot press a control"); }, () -> null);
+                    client.sendPrompt("Press New note", null, true, false, offer, access, List.of(image), "");
+                } else {
+                    client.sendPrompt("Explain this", null, true, false, offer, null);
+                }
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                assertEquals(1, sent.size());
+                var screen = sent.get(0).getJSONObject("metadata").getJSONObject("screen");
+                assertEquals("notes", screen.getString("view"));
+                if (attached) {
+                    assertEquals("New note", screen.getJSONArray("controls").getJSONObject(0).getString("label"));
+                    var images = sent.get(0).getJSONArray("images");
+                    assertEquals(1, images.length());
+                    assertEquals("AQ==", images.getJSONObject(0).getString("data"));
+                }
+                assertTrue(listener.replies.isEmpty());
+                assertEquals(List.of("Alpha couldn’t confirm the result. Check the conversation before sending again."), listener.errors);
+                assertFalse(listener.structuredErrors.get(0).retryable());
+            }
         }
     }
 
