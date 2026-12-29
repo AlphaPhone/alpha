@@ -789,10 +789,11 @@ function bootPrototype(config = {}) {
 
   function screenControls() {
     if (S.view === "Settings" && S.sys.page === "Carrier") return;
-    if (S.view === "Drive" || (P.nativeSuite && !S.sys.privacy.seeScreen)) return;
+    const drive = S.view === "Drive";
+    if ((drive && P.nativeSuite) || ((drive || P.nativeSuite) && !S.sys.privacy.seeScreen)) return;
     const native = P.nativeSuite && signedViews.has(S.view);
     const response = !native && S.view === "Inbox" && P.captureInboxResponse(S);
-    const fixed = native || S.view === "Browser" || response;
+    const fixed = native || drive || S.view === "Browser" || response;
     const phone = root.querySelector(".phone-main");
     if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
         (S.view === "Signal" && !native) || !askAlphaDrawn(S)) return;
@@ -804,6 +805,7 @@ function bootPrototype(config = {}) {
     if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
         page.querySelector('.auth-step-frame[data-alpha-sensitive="true"],[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
         (S.view === "Wallet" && front && !native)) return;
+    if (drive && (!page.dataset.nativeTitle || page.closest('[data-screen-withheld-view],[data-alpha-sensitive="true"]'))) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
     const alarm = S.view === "Clock" && S.clk.alarmEditor;
     if (alarm?.id && (S.scenario === "loading" || S.clk.tab !== "Alarms" || alarm.original?.status !== "Idle" ||
@@ -811,7 +813,9 @@ function bootPrototype(config = {}) {
     const controls = [];
     const presets = [];
     let placedRows = 0;
-    const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
+    const candidates = page.querySelectorAll(drive
+      ? 'button[data-act][data-native-control]:not([aria-current="page"],[aria-pressed="true"])'
+      : 'button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
     const fixedTitle = response?.title || page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
     const photoGrid = !native && !front && S.view === "Photos" ? P.capturePhotoGrid(S, page) : undefined;
@@ -898,11 +902,13 @@ function bootPrototype(config = {}) {
       assigned.add(label.toLowerCase());
       control.label = label;
     }
-    const title = fixed ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
+    const activeTab = drive && controls.find(c => c.detail === "selected" && !c.disabled);
+    const title = activeTab ? fixedTitle + " · " + activeTab.label
+      : fixed ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.dataset.nativeTitle || page.querySelector("h1")?.innerText || S.view;
     if (fixed && !controls.length && !fixedTitle) return;
     if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
-    return { page, title, controls, native, presets, response };
+    return { page, title, controls: activeTab ? controls.filter(c => c !== activeTab) : controls, activeTab, native, presets, response };
   }
 
   function screenReply(text) {
@@ -920,12 +926,13 @@ function bootPrototype(config = {}) {
     const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(command);
     if (!read && !press && !fill) return;
     const seen = screenControls();
-    if (!seen && P.nativeSuite && !S.sys.privacy.seeScreen) {
+    if (!seen && (P.nativeSuite || S.view === "Drive") && !S.sys.privacy.seeScreen) {
       return read ? "Turn on See screen to describe the active app screen." : "Turn on See screen to use the app’s controls.";
     }
     if (!seen) return "I can’t use this screen.";
     if (read) {
       if (tabQuestion) {
+        if (seen.activeTab) return S.view + " has the “" + seen.activeTab.label + "” tab selected.";
         const [active, other] = seen.controls.filter(({ el, detail }) => el.matches('[role="tab"]') && detail === "selected");
         return active && !other && !active.disabled ? S.view + " has the “" + active.label + "” tab selected."
           : "I can’t tell which tab is selected here.";

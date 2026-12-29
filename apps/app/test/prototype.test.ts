@@ -2614,19 +2614,58 @@ it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See m
   await phone.getByRole("textbox", { name: "Message body" }).fill("Review the budget");
 });
 
-it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive")', async () => {
-  const { action, phone, page, scenario } = await preview("drive");
+it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { action, ask, phone, page, scenario, submit } = await preview("drive");
+  const offer = () => ask("What controls are visible");
+  const drawer = phone.getByRole("navigation", { name: "Drive navigation" });
   await action("openDrawer").click();
-  await phone.getByRole("navigation", { name: "Drive navigation" }).waitFor();
+  await drawer.waitFor();
   await page.reload();
+  const home = await offer();
+  expect(home).toContain("Home · Suggested");
+  expect(home).toContain("Open navigation drawer");
+  expect(home).not.toMatch(/Budget|Launch Plan|Alex|Rivera|@|Switch Google account/);
+  expect(await ask("Press Suggested")).toContain("couldn’t find");
+  await submit("Press Open navigation drawer");
+  await drawer.waitFor();
+  await phone.getByRole("button", { name: "Open Ask Alpha", exact: true }).click();
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  const choices = await offer();
+  expect(choices).toMatch(/Recent.*Offline.*Storage/);
+  expect(choices).not.toMatch(/Search in Drive|Starred|Open navigation drawer|GB|@/);
+  expect(await ask("Press Search in Drive")).toContain("couldn’t find");
+  await submit("Press Storage");
+  await phone.locator('[data-proto-id="drive-storage-view"]').waitFor();
+  expect(await offer()).not.toMatch(/GB|@|Budget/);
+  await submit("Press Back");
   await action("openSearch").click();
-  await phone.getByRole("searchbox", { name: "Search in Drive" }).fill("Budget");
+  const search = phone.getByRole("searchbox", { name: "Search in Drive" });
+  await search.fill("Budget");
   await phone.locator('[data-proto-id="drive-search-results"]').getByText("Q4 Budget & Forecast", { exact: true }).waitFor();
+  const filters = await offer();
+  expect(filters).toMatch(/Back.*Type.*People.*Modified/);
+  expect(filters).not.toMatch(/Budget|Forecast|field|Starred|Open navigation drawer/);
+  expect(await ask("Fill Search in Drive with private")).toContain("couldn’t find");
+  for (const name of ["Type", "People", "Modified"]) {
+    await submit("Press " + name);
+    const sheet = await offer();
+    expect(sheet).toContain("Close " + name + " filter");
+    expect(sheet).not.toMatch(/Back|Budget|Alex|@|Documents|Today|Start date/);
+    await submit("Press Close " + name + " filter");
+    expect(await search.inputValue()).toBe("Budget");
+  }
+  await submit("Press Back");
+  await submit("Press Files");
+  expect(await offer()).toContain("Files · My Drive");
   await page.reload();
   await scenario("offline");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Drive");
   await phone.getByRole("button", { name: "View Offline files" }).waitFor();
   expect(await action("openSearch").isDisabled()).toBe(true);
+  await page.reload();
+  await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Drive");
+  expect(await offer()).toContain("can’t use this screen");
 });
 
 it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {
