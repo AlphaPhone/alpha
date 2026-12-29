@@ -96,6 +96,7 @@ function initialRemindersState() {
     view: "Overview", // "Overview" | "Smart:Today" | "Smart:Scheduled" | "Smart:All" | "Smart:Overdue" | "Smart:Flagged" | "Smart:Completed" | "List:<id>"
     searchQuery: "",
     sortBy: "due", // "due" | "priority" | "title" | "created"
+    sortDescending: false,
     filterPriority: "all", // "all" | "high" | "medium" | "low"
     showCompleted: false,
     sortMenuOpen: false,
@@ -1049,6 +1050,9 @@ function renderRemindersView(S) {
     const q = rem.searchQuery.trim().toLowerCase();
     const searchHits = q ? rem.items.filter((i) => i.title.toLowerCase().includes(q) || i.notes.toLowerCase().includes(q)) : [];
     const hasCustomLists = rem.lists.some((l) => !l.isDefault);
+    const listAvailable = uncovered && !rem.syncError && !rem.searchQuery && blankQuickAdd;
+    const newList = ui.button({ label: "New list", size: "sm", variant: "ghost", icon: "plus", act: "rem-list-new",
+      attrs: ui.native(listAvailable && "New list"), id: "rem-new-list-btn" });
     const smarts = [
       { id: "Smart:Overdue", label: "Overdue", count: activeItems.filter((i) => i.overdue).length, overdue: true },
       { id: "Smart:Today", label: "Today", count: activeItems.filter((i) => i.dueDate === "2026-12-09").length, overdue: false },
@@ -1133,13 +1137,12 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
 
             ${hasCustomLists ? `<div class="prod-row-between" style="padding-top:0.25rem">
               <h2 class="list-heading" style="padding-left:0.25rem">Lists</h2>
-              ${ui.button({ label: "New list", size: "sm", variant: "ghost", icon: "plus", act: "rem-list-new", id: "rem-new-list-btn" })}
+              ${newList}
             </div>
 
             ${ui.listGroup({
               id: "rem-my-lists",
               rows: rem.lists.map((l, index) => {
-                const available = uncovered && !rem.syncError && !rem.searchQuery && blankQuickAdd;
                 const cnt = activeItems.filter((i) => i.listId === l.id).length;
                 return `<div data-proto-id="rem-list-wrap-${esc(l.id)}">
                   <div style="display:flex;align-items:center">
@@ -1150,7 +1153,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
                         leading: `<span class="rem-list-badge rem-color-${esc(l.color)}">${ui.icon(listIconName(l.icon), "ico-sm")}</span>`,
                         trailing: `<span class="tabular prod-meta">${cnt}</span>`,
                         act: "rem-open-view",
-                        attrs: { "data-view": `List:${l.id}`, ...ui.native(available && (l.isDefault ? "Reminders" : `Open list in position ${index + 1}`)) },
+                        attrs: { "data-view": `List:${l.id}`, ...ui.native(listAvailable && (l.isDefault ? "Reminders" : `Open list in position ${index + 1}`)) },
                       })}
                     </div>
                     ${!l.isDefault ? `<div style="padding-right:0.5rem">${ui.iconBtn({ icon: "more", ariaLabel: `Manage ${l.name}`, act: "rem-list-manage", attrs: { "data-id": l.id }, id: `rem-list-mng-${l.id}` })}</div>` : ""}
@@ -1162,7 +1165,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
                 </div>`;
               }),
             })}` : `<div class="prod-row" style="justify-content:flex-end">
-              ${ui.button({ label: "New list", size: "sm", variant: "ghost", icon: "plus", act: "rem-list-new", id: "rem-new-list-btn" })}
+              ${newList}
             </div>`}
           ` : ""}
         </div>
@@ -1178,10 +1181,13 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
   const listObj = listId ? rem.lists.find((l) => l.id === listId) : null;
   const title = isListView ? (listObj?.name || "List") : rem.view.slice(6);
   const canOpen = !rem.sortMenuOpen && (isListView ? !!listObj : rem.view.startsWith("Smart:")) && (isCompletedView || blankQuickAdd);
+  const reverseSort = rem.sortDescending ? "Sort ascending" : "Sort descending";
+  const canShowCompleted = P.nativeSuite ? isListView || rem.view === "Smart:All" : !isCompletedView;
+  const completedLabel = P.nativeSuite && rem.showCompleted ? "Hide completed" : "Show completed";
 
   let rows = rem.items.filter((i) => {
     if (isCompletedView) return i.done;
-    if (!rem.showCompleted && i.done) return false;
+    if (i.done && (!rem.showCompleted || !canShowCompleted)) return false;
     if (rem.view === "Smart:Today") return i.dueDate === "2026-12-09";
     if (rem.view === "Smart:Scheduled") return Boolean(i.dueDate);
     if (rem.view === "Smart:Overdue") return i.overdue && !i.done;
@@ -1194,7 +1200,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
   }
   const prioRank = { High: 3, Medium: 2, Low: 1, None: 0 };
   rows = [...rows].sort((a, b) => {
-    if (rem.sortBy === "priority") return prioRank[b.priority] - prioRank[a.priority];
+    if (rem.sortBy === "priority") return (P.nativeSuite ? 1 : -1) * (prioRank[a.priority] - prioRank[b.priority]);
     if (rem.sortBy === "title") return a.title.localeCompare(b.title);
     if (rem.sortBy === "created") return a.createdOrder - b.createdOrder;
     return (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || (a.dueTime || "99").localeCompare(b.dueTime || "99");
@@ -1220,13 +1226,15 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
         ${rem.sortMenuOpen ? `<div class="prod-inline-panel" data-proto-id="rem-sort-panel">
           <div class="prod-field-label">Sort by</div>
           <div class="prod-wrap">
-            ${[["due", "Due date"], ["priority", "Priority"], ["title", "Title"], ["created", "Created"]].map(([k, lbl]) => ui.chip({
-              label: lbl,
-              active: rem.sortBy === k,
-              act: "rem-set-sort",
-              attrs: { "data-sort": k, ...ui.native(lbl) },
-              id: `rem-sort-${k}`,
-            })).join("")}
+            ${[["due", "Due date"], ["priority", "Priority"], ["title", "Title"], ["created", "Created"]].map(([key, label]) => {
+              const active = rem.sortBy === key;
+              const chip = ui.chip({ label, active, act: "rem-set-sort", attrs: { "data-sort": key, ...ui.native(label) }, id: "rem-sort-" + key });
+              if (!P.nativeSuite || !active) return chip;
+              return `<div class="prod-row">${chip}${ui.iconBtn({
+                icon: rem.sortDescending ? "arrowDown" : "arrowUp", ariaLabel: reverseSort, act: "rem-set-sort",
+                attrs: { "data-sort": key, ...ui.native(reverseSort) }, id: "rem-reverse-sort",
+              })}</div>`;
+            }).join("")}
           </div>
           <div class="prod-field-label">Priority filter</div>
           <div class="prod-wrap">
@@ -1238,9 +1246,9 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
               id: `rem-fprio-${k}`,
             })).join("")}
           </div>
-          ${!isCompletedView ? `<div class="prod-row-between">
-            <span style="font-size:var(--text-sm)">Show completed</span>
-            ${ui.switchEl({ checked: rem.showCompleted, ariaLabel: "Show completed", act: "rem-toggle-show-done", id: "rem-show-done-sw" })}
+          ${canShowCompleted ? `<div class="prod-row-between">
+            <span style="font-size:var(--text-sm)">${completedLabel}</span>
+            ${ui.switchEl({ checked: rem.showCompleted, ariaLabel: completedLabel, act: "rem-toggle-show-done", attrs: ui.native(completedLabel), id: "rem-show-done-sw" })}
           </div>` : ""}
         </div>` : ""}
 
@@ -1277,25 +1285,32 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
   </div>`;
 }
 
+let nextListVisit = 0;
+function editListDraft(rem, patch) {
+  if (rem.listDialog) rem.listDialog = { ...rem.listDialog, ...patch };
+}
+
 function renderReminderDialogs(rem) {
   let html = "";
   if (rem.listDialog) {
     const ld = rem.listDialog;
+    const native = P.nativeSuite && !ld.id && rem.view === "Overview" && !rem.searchQuery.trim() && !rem.sortMenuOpen && !rem.syncError;
     html += ui.dialog({
       id: "rem-list-dialog",
       title: ld.id ? "Edit list" : "New list",
       scrimAct: "rem-list-dialog-close",
-      body: `<div class="prod-stack" style="padding:0">
+      body: `<div class="prod-stack" style="padding:0"${native ? ' data-native-title="New list"' : ""}>
         <div class="prod-row" style="justify-content:center">
           <span class="rem-list-badge rem-color-${esc(ld.color)}" style="width:3rem;height:3rem">${ui.icon(listIconName(ld.icon), "ico-md")}</span>
+          ${native ? ui.iconBtn({ icon: "x", ariaLabel: "Close list editor", act: "rem-list-dialog-close", attrs: ui.native("Close list editor", true), id: "rem-ld-close" }) : ""}
         </div>
-        <input class="field" placeholder="List name" value="${esc(ld.name)}" data-input="rem-list-name" data-proto-id="rem-ld-name" aria-label="List name">
+        <input class="field" placeholder="List name" value="${esc(ld.name)}" data-input="rem-list-name" data-proto-id="rem-ld-name" aria-label="List name"${native ? ' data-native-control="List name" data-native-review="true"' : ""}>
         <div class="prod-wrap" data-proto-id="rem-ld-colors">
           ${REM_COLORS.map((c) => ui.chip({
             label: c.label,
             active: ld.color === c.id,
             act: "rem-ld-color",
-            attrs: { "data-color": c.id },
+            attrs: { "data-color": c.id, ...ui.native(native && c.label) },
             id: `rem-ld-col-${c.id}`,
           })).join("")}
         </div>
@@ -1305,13 +1320,13 @@ function renderReminderDialogs(rem) {
             icon: ic.icon,
             active: ld.icon === ic.id,
             act: "rem-ld-icon",
-            attrs: { "data-icon": ic.id },
+            attrs: { "data-icon": ic.id, ...ui.native(native && ic.label) },
             id: `rem-ld-ico-${ic.id}`,
           })).join("")}
         </div>
       </div>`,
       actions: [
-        ui.button({ label: "Cancel", variant: "secondary", act: "rem-list-dialog-close", id: "rem-ld-cancel" }),
+        ui.button({ label: "Cancel", variant: "secondary", act: "rem-list-dialog-close", attrs: ui.native(native && "Cancel", true), id: "rem-ld-cancel" }),
         ui.button({ label: ld.id ? "Save list" : "Create list", act: "rem-list-dialog-save", disabled: !ld.name.trim(), id: "rem-ld-save" }),
       ].join(""),
     });
@@ -1643,7 +1658,7 @@ P.registerDomain("clock-reminders", {
     "rem-set-sort": (S, el) => {
       const key = el.dataset.sort || "due";
       if (P.nativeSuite) {
-        S.rem.sortDescending = key === S.rem.sortBy ? !S.rem.sortDescending : key === "created";
+        S.rem.sortDescending = key === S.rem.sortBy ? !S.rem.sortDescending : key === "created" || key === "priority";
         S.rem.sortMenuOpen = false;
       }
       S.rem.sortBy = key;
@@ -1652,7 +1667,10 @@ P.registerDomain("clock-reminders", {
       S.rem.filterPriority = el.dataset.prio || "all";
       if (P.nativeSuite) S.rem.sortMenuOpen = false;
     },
-    "rem-toggle-show-done": (S) => { S.rem.showCompleted = !S.rem.showCompleted; },
+    "rem-toggle-show-done": (S) => {
+      S.rem.showCompleted = !S.rem.showCompleted;
+      if (P.nativeSuite) S.rem.sortMenuOpen = false;
+    },
     "rem-quick-day": (S, el) => { S.rem.quickDay = S.rem.quickDay === el.dataset.day ? "none" : el.dataset.day; },
     "rem-quick-submit": (S, _el, ctx) => {
       const title = S.rem.quickTitle.trim();
@@ -1776,14 +1794,14 @@ P.registerDomain("clock-reminders", {
       ctx.showToast(`Deleted "${snap.title}"`, "Undo", () => { S.rem.items = [snap, ...S.rem.items]; });
     },
     "rem-list-manage": (S, el) => { S.rem.manageListId = S.rem.manageListId === el.dataset.id ? null : el.dataset.id; },
-    "rem-list-new": (S) => { S.rem.listDialog = { id: null, name: "", color: "blue", icon: "list" }; },
+    "rem-list-new": (S) => { S.rem.listDialog = { id: null, name: "", color: "blue", icon: "list", visit: ++nextListVisit }; },
     "rem-list-edit": (S, el) => {
       const l = S.rem.lists.find((x) => x.id === el.dataset.id);
       if (l) { S.rem.listDialog = { id: l.id, name: l.name, color: l.color, icon: l.icon }; S.rem.manageListId = null; }
     },
     "rem-list-dialog-close": (S) => { S.rem.listDialog = null; },
-    "rem-ld-color": (S, el) => { if (S.rem.listDialog) S.rem.listDialog.color = el.dataset.color; },
-    "rem-ld-icon": (S, el) => { if (S.rem.listDialog) S.rem.listDialog.icon = el.dataset.icon; },
+    "rem-ld-color": (S, el) => editListDraft(S.rem, { color: el.dataset.color }),
+    "rem-ld-icon": (S, el) => editListDraft(S.rem, { icon: el.dataset.icon }),
     "rem-list-dialog-save": (S, _el, ctx) => {
       const ld = S.rem.listDialog;
       if (!ld || !ld.name.trim()) return;
@@ -1861,7 +1879,7 @@ P.registerDomain("clock-reminders", {
     "rem-search": (S, el) => { S.rem.searchQuery = el.value; },
     "rem-quick": (S, el) => { S.rem.quickTitle = el.value; },
     "rem-ed": (S, el) => { if (S.rem.editor) S.rem.editor[el.dataset.field] = el.value; },
-    "rem-list-name": (S, el) => { if (S.rem.listDialog) S.rem.listDialog.name = el.value; },
+    "rem-list-name": (S, el) => editListDraft(S.rem, { name: el.value }),
   },
 
   changes: {

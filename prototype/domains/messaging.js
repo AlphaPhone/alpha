@@ -1245,7 +1245,7 @@ function renderSlack(S) {
         </div>
         ${renderChatComposer({
           prefix: "sl-thread",
-          placeholder: "Reply in thread…",
+          placeholder: P.nativeSuite ? "Message" : "Reply in thread…",
           value: draft,
           nativeVisit: active,
           alphaAct: "sl-ask-alpha",
@@ -1322,7 +1322,7 @@ function renderSlack(S) {
 
         ${renderChatComposer({
           prefix: "sl-ch",
-          placeholder: `Message ${chTitle} (or /status …)`,
+          placeholder: P.nativeSuite ? "Message" : `Message ${chTitle} (or /status …)`,
           value: draft,
           nativeVisit: active,
           editBanner: editTarget ? editTarget.text : null,

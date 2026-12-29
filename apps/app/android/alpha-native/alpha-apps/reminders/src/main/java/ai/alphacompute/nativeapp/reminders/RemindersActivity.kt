@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.openScopedAlert
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -174,6 +175,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private var notice: LayoutCoordinates? = null
     private var editorViewport: Pair<Long, LayoutCoordinates>? = null
     private var displayedListDraft: ReminderListDraft? = null
+    private val listControls = ScreenPlacements(0L) { currentScreen() }
     private var listWindow: View? = null
     private var savingDraft = false
 
@@ -330,6 +332,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onOpenListEditor = store::openListEditor,
                 onCloseListEditor = store::closeListEditor,
                 onSaveList = { draft -> sessionScope.launch { store.saveListDraft(draft) } },
+                listControls = listControls,
                 onListRendered = { draft, root ->
                     displayedListDraft = draft
                     listWindow = root
@@ -339,11 +342,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onClearCompleted = { sessionScope.launch { store.clearCompleted() } },
                 onClearNotice = store::clearStatusNotice,
                 reportControl = { label, coordinates, current ->
-                    val owner = when (label) {
-                        REMINDERS_LIST_HEADING, REMINDERS_LIST_NAME_LABEL, REMINDERS_CLOSE_LIST_LABEL -> uiState.listDraft?.visit
-                        else -> uiState.editorDraft?.visit
-                    }
-                    placedControls[label] = PlacedControl(owner, coordinates, current)
+                    placedControls[label] = PlacedControl(uiState.editorDraft?.visit, coordinates, current)
                     currentScreen()
                 },
                 reportRow = { row, coordinates, current ->
@@ -452,7 +451,9 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
         }
         val quickAdd = state != null && visit == null && state.navView != ReminderNavView.Overview &&
             state.navView != ReminderNavView.Smart(ReminderSmartView.COMPLETED) && !state.sortMenuOpen
-        val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
+        val visible = if (state == null) emptySet() else if (state.listDraft != null) {
+            listControls.visible(state.listDraft.visit) { _, bounds -> bounds.bottom <= availableBottom }
+        } else placedControls.filter { (label, placement) ->
             val (owner, coordinates, current) = placement
             if (owner != visit || !coordinates.isAttached || !current()) return@filter false
             val bounds = coordinates.boundsInWindow()
@@ -464,7 +465,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 bounds.height + 1 >= coordinates.size.height && bounds.bottom <= availableBottom
             inWindow && (state.editorDraft == null || label == REMINDERS_BACK_LABEL || bounds.insideReminderEditor(viewport, rowBottom))
         }.keys
-        val drawn = state?.takeIf { it.listDraft == null || REMINDERS_LIST_HEADING in visible }
+        val drawn = state?.takeIf { it.listDraft == null || visible.isNotEmpty() }
         val today = if (quickAdd) store.editorToday() else displayedToday
         return screenFrames.capture(drawn, visible, today, rows).also { frame ->
             screenRendered(frame)

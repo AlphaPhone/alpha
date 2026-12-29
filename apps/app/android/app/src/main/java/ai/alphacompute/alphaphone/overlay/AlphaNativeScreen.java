@@ -194,9 +194,15 @@ final class AlphaNativeScreen {
     private static final String REMINDERS_FILTERS = "reminders-filters";
     private static final Set<String> REMINDER_SORTS = Set.of("Due date", "Priority", "Title", "Created");
     private static final Set<String> REMINDER_PRIORITIES = Set.of("All priorities", "High priority", "Medium priority", "Low priority");
-    private static final Set<Control> REMINDER_COMPLETION = Set.of(new Control("button", "Show completed"), new Control("button", "Hide completed"));
+    private static final Set<Control> REMINDER_COMPLETION = withButtons(Set.of(), "Show completed", "Hide completed");
     private static final String REMINDERS_NEW_LIST = "reminders-new-list";
-    private static final Control REMINDERS_CLOSE_LIST = new Control("button", "Close list editor");
+    private static final Set<Control> REMINDER_LIST_EXITS = withButtons(Set.of(), "Close list editor", "Cancel");
+    private static final Set<Control> REMINDER_DIRECTIONS = withButtons(Set.of(), "Sort ascending", "Sort descending");
+    private static final Map<String, List<Set<String>>> REMINDER_CHOICES = Map.of(
+        REMINDERS_FILTERS, List.of(REMINDER_SORTS, REMINDER_PRIORITIES),
+        REMINDERS_NEW_LIST, List.of(
+            Set.of("Accent", "Blue", "Green", "Amber", "Rose", "Violet"),
+            Set.of("List", "Home", "Work", "Shopping", "Personal", "Star", "Bookmark", "Quick")));
     private static final String REMINDERS_EDITOR = "reminders-editor";
     private static final String REMINDERS_PICK_LIST = "reminders-editor-list";
     private static final Pattern REMINDER_DESTINATION = Pattern.compile("Select list in position " + ROW_ORDINAL);
@@ -542,10 +548,10 @@ final class AlphaNativeScreen {
                 new Control("button", "Reminders"),
                 new Control("button", "Today"), new Control("button", "Scheduled"), new Control("button", "All"),
                 new Control("button", "Overdue"), new Control("button", "Completed"), new Control("button", "New list"))),
-            Map.entry(REMINDERS_NEW_LIST, Set.of(REMINDERS_CLOSE_LIST, new Control("field", "List name"))),
+            Map.entry(REMINDERS_NEW_LIST, withField(REMINDER_LIST_EXITS, "List name")),
             Map.entry(REMINDERS_SEARCH, Set.of(REMINDERS_NEW, SEARCH_REMINDERS, REMINDERS_CLEAR)),
             Map.entry(REMINDERS_LIST, Set.of(REMINDERS_NEW, REMINDERS_BACK, new Control("button", "Sort and filter"), new Control("field", "New reminder..."))),
-            Map.entry(REMINDERS_FILTERS, REMINDER_COMPLETION),
+            Map.entry(REMINDERS_FILTERS, reminderFilters()),
             Map.entry(REMINDERS_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry(REMINDERS_EDIT_EDITOR, REMINDERS_EDITOR_CONTROLS),
             Map.entry(REMINDERS_PICK_LIST, REMINDERS_EDITOR_PAGE),
@@ -682,6 +688,12 @@ final class AlphaNativeScreen {
         return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events", "Refresh");
     }
 
+    private static Set<Control> reminderFilters() {
+        var controls = new HashSet<>(REMINDER_COMPLETION);
+        controls.addAll(REMINDER_DIRECTIONS);
+        return Set.copyOf(controls);
+    }
+
     private static Set<Control> mapsSearchControls() {
         var controls = new HashSet<>(MAPS_SEARCH);
         controls.add(MAPS_INFO);
@@ -806,7 +818,7 @@ final class AlphaNativeScreen {
         }
         if (NATIVE_REMINDERS.equals(app.activity())) {
             if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
-            if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control) || "field".equals(control.role());
+            if (REMINDERS_NEW_LIST.equals(layer)) return REMINDER_LIST_EXITS.contains(control) || "field".equals(control.role());
             if (REMINDERS_LIST.equals(layer) && REMINDER_QUICK_DAYS.contains(control.label())) return true;
             return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
                 && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
@@ -1032,9 +1044,10 @@ final class AlphaNativeScreen {
                     continue;
                 }
                 Set<String> group = null;
-                if (NATIVE_REMINDERS.equals(activity) && REMINDERS_FILTERS.equals(place)) {
-                    if (REMINDER_SORTS.contains(label)) group = REMINDER_SORTS;
-                    if (REMINDER_PRIORITIES.contains(label)) group = REMINDER_PRIORITIES;
+                if (NATIVE_REMINDERS.equals(activity)) {
+                    for (var options : REMINDER_CHOICES.getOrDefault(place, List.of())) {
+                        if (options.contains(label)) group = options;
+                    }
                 } else if (NATIVE_CLOCK.equals(activity) && CLOCK_SNOOZE.equals(place) && SNOOZE_MINUTES.contains(label)) {
                     group = SNOOZE_MINUTES;
                 } else if (NATIVE_CONTACTS.equals(activity) && CONTACTS_NEW.equals(place)) {
@@ -1199,7 +1212,10 @@ final class AlphaNativeScreen {
                 if (REMINDERS_OVERVIEW.equals(layer) && byControl.containsKey(REMINDERS_CLEAR)) return null;
                 if (!byControl.containsKey(REMINDERS_SEARCH.equals(layer) || REMINDERS_OVERVIEW.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             }
-            if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
+            if (REMINDERS_FILTERS.equals(layer)) {
+                if (byControl.keySet().containsAll(REMINDER_COMPLETION) || byControl.keySet().containsAll(REMINDER_DIRECTIONS)) return null;
+                if (!selectedGroups.contains(REMINDER_SORTS) && REMINDER_DIRECTIONS.stream().anyMatch(byControl::containsKey)) return null;
+            }
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
             if ((NATIVE_NOTE_RECORDING.equals(layer) || NATIVE_NOTE_KEEP.equals(layer)) && byControl.size() != 1) return null;
             if (NATIVE_NOTE_OPTIONS.equals(layer) && byControl.keySet().containsAll(NOTE_PIN_ACTIONS)) return null;
@@ -1662,7 +1678,7 @@ final class AlphaNativeScreen {
                     || SuiteScreenObservation.selectsReminderList(layer, control.role(), control.label())) {
                     return "Reminders\n\n" + control.label() + " for this draft. The reminder stays unsaved.";
                 }
-                if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
+                if (REMINDERS_NEW_LIST.equals(layer) && REMINDER_LIST_EXITS.contains(control)) {
                     return "Reminders\n\nClosing the list editor discards the unsaved list.";
                 }
                 if ("reminders".equals(app) && REMINDERS_BACK.equals(control)) {

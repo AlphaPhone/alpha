@@ -101,6 +101,9 @@ public final class NativeAppScreensTest {
         } else if ("messages-thread".equals(layer) && button("Load earlier messages").equals(control)) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             actions.add(action(view, layer, button("Back")));
+        } else if ("reminders-filters".equals(layer) && Set.of("Sort ascending", "Sort descending").contains(control.label())) {
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            actions.add(action(view, layer, selected("Due date")));
         } else if ("maps".equals(view) && button("Recenter").equals(control)) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             actions.add(action(view, layer, field("Search")));
@@ -323,6 +326,27 @@ public final class NativeAppScreensTest {
         assertNull(parse("reminders", "reminders-list", button("Reminders")));
         assertNull(parse("reminders", "reminders-overview", field("Reminders")));
         assertNull(parse("reminders", "reminders-overview", button("Private errands")));
+        String list = "reminders-new-list";
+        var draft = parse("reminders", list, selected("Blue"), button("Green"), selected("List"), button("Personal"), field("List name"));
+        assertTrue(draft.summary().contains("Blue (selected)"));
+        assertTrue(draft.summary().contains("List (selected)"));
+        var press = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616").put("role", "button");
+        for (String current : List.of("Blue", "List")) {
+            assertNull(draft.measured(AlphaNativeScreen.Operation.parse(press.put("label", current))));
+        }
+        for (String option : List.of("Green", "Personal")) {
+            assertNotNull(draft.measured(AlphaNativeScreen.Operation.parse(press.put("label", option))));
+            assertTrue(draft.summary(available, "Reminders").contains(option));
+            assertNull(parse("reminders", "reminders-list", button(option)));
+            assertNull(parse("reminders", list, selected("Blue"), selected("List"), selected(option)));
+        }
+        assertNull(parse("reminders", list, button("Create list")));
+        assertNull(parse("reminders", list, selected("Private list")));
+        var direction = button("Sort descending");
+        assertNotNull(parse("reminders", "reminders-filters", selected("Title"), direction));
+        assertNull(parse("reminders", "reminders-filters", selected("High priority"), direction));
+        assertNull(parse("reminders", "reminders-filters", selected("Title"), direction, button("Sort ascending")));
+        assertNull(parse("reminders", list, direction));
         assertNotNull(parse("maps", "maps-place-detail", button("Dismiss"), button("Rename")));
         assertNull(parse("maps", "maps-place-name", button("Dismiss"), field("Place name"), button("Cancel")));
         assertNotNull(parse("maps", "maps-main", field("Search"), button("Search Maps")));
@@ -488,6 +512,9 @@ public final class NativeAppScreensTest {
         for (String layer : List.of("clock-new-alarm", "clock-edit-alarm", "calendar-new-event", "calendar-edit-event",
             "contacts-new", "contacts-edit")) checkReview(layer, button("Cancel"));
         for (String layer : List.of("reminders-editor", "reminders-edit-editor", "reminders-list")) checkReview(layer, button("Back"));
+        for (String label : List.of("Cancel", "Close list editor")) {
+            assertTrue(checkReview("reminders-new-list", button(label)).contains("discards"));
+        }
         assertTrue(checkReview("files-tools", button("Open a file")).contains("read access"));
         assertTrue(checkReview("files-tools", button("Scan document")).contains("scanner"));
         assertNull(parse("files", "files-home", button("Open a file")));

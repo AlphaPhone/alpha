@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.reminders
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
@@ -106,6 +108,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -203,8 +206,7 @@ private fun remindersPalette(isDark: Boolean): RemindersPalette = if (isDark) {
     )
 }
 
-private val LIST_COLORS = listOf("accent", "blue", "green", "amber", "rose", "violet")
-private val LIST_ICONS = listOf("list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt")
+private val reminderIconRows = reminderListIcons.chunked(4)
 
 private fun alertLabelFor(minutes: Int?): String =
     reminderAlertChoices.firstOrNull { it.minutes == minutes }?.label
@@ -224,15 +226,6 @@ private fun listColorBadge(colorKey: String, isDefault: Boolean, palette: Remind
     }
 }
 
-private fun listColorLabel(colorKey: String): String = when (colorKey.lowercase()) {
-    "blue" -> "Blue"
-    "green" -> "Green"
-    "amber" -> "Amber"
-    "rose" -> "Rose"
-    "violet" -> "Violet"
-    else -> "Accent"
-}
-
 private fun listIconVector(iconKey: String): ImageVector = when (iconKey.lowercase()) {
     "home" -> Icons.Rounded.Home
     "work" -> Icons.Rounded.WorkOutline
@@ -242,17 +235,6 @@ private fun listIconVector(iconKey: String): ImageVector = when (iconKey.lowerca
     "bookmark" -> Icons.Rounded.Bookmark
     "bolt" -> Icons.Rounded.Bolt
     else -> Icons.Rounded.Checklist
-}
-
-private fun listIconLabel(iconKey: String): String = when (iconKey.lowercase()) {
-    "home" -> "Home"
-    "work" -> "Work"
-    "shopping" -> "Shopping"
-    "heart" -> "Personal"
-    "star" -> "Star"
-    "bookmark" -> "Bookmark"
-    "bolt" -> "Quick"
-    else -> "List"
 }
 
 private fun smartViewBadge(view: ReminderSmartView, palette: RemindersPalette): Triple<ImageVector, Color, Color> =
@@ -298,6 +280,7 @@ internal fun RemindersScreen(
     onUpdateListDraft: (Long, (ReminderListDraft) -> ReminderListDraft) -> Unit,
     onCloseListEditor: (ReminderListDraft) -> Unit,
     onSaveList: (ReminderListDraft) -> Unit,
+    listControls: ScreenPlacements<Long>,
     onListRendered: (ReminderListDraft?, android.view.View?) -> Unit,
     onDeleteList: (String, ListDeleteMode) -> Unit,
     onClearCompleted: () -> Unit,
@@ -432,7 +415,7 @@ internal fun RemindersScreen(
                     onSelectPriorityFilter = onSetPriorityFilter,
                     onClearCompleted = { confirmClearCompleted = true },
                     onNewReminder = onOpenNewEditor,
-                    onControlPlaced = onControlPlaced,
+                    reportControl = reportControl,
                     onCoverChanged = onCoverChanged,
                 )
             } else {
@@ -806,7 +789,7 @@ internal fun RemindersScreen(
             onUpdate = { onUpdateListDraft(listDraft.visit, it) },
             onDismiss = { onCloseListEditor(listDraft) },
             onSave = { onSaveList(listDraft) },
-            onControlPlaced = onControlPlaced,
+            listControls = listControls,
             onListRendered = onListRendered,
         )
     }
@@ -879,9 +862,13 @@ private fun RemindersTopHeader(
     onSelectPriorityFilter: (ReminderPriority) -> Unit,
     onClearCompleted: () -> Unit,
     onNewReminder: () -> Unit,
-    onControlPlaced: (String, LayoutCoordinates) -> Unit,
+    reportControl: (String, LayoutCoordinates, () -> Boolean) -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
+    val sortScroll = rememberScrollState()
+    val onControlPlaced: (String, LayoutCoordinates) -> Unit = { label, coordinates ->
+        reportControl(label, coordinates) { !sortScroll.isScrollInProgress }
+    }
 
     Row(
         modifier = Modifier
@@ -939,10 +926,12 @@ private fun RemindersTopHeader(
                 DropdownMenu(
                     expanded = sortMenuExpanded,
                     onDismissRequest = { onSetSortMenuOpen(false) },
+                    scrollState = sortScroll,
                     containerColor = if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFFFFFFF),
                 ) {
                     TrackRemindersCover(RemindersCover.FILTERS, onCoverChanged)
                     ReminderSortKey.entries.forEach { key ->
+                        val direction = if (key == sortKey) reverseSortLabel(sortAscending) else null
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -965,7 +954,12 @@ private fun RemindersTopHeader(
                                 null
                             },
                             onClick = { onSelectSort(key) },
-                            modifier = Modifier.onRemindersControlPlaced(key.label, onControlPlaced),
+                            modifier = Modifier.onGloballyPositioned {
+                                onControlPlaced(key.label, it)
+                                if (direction != null) onControlPlaced(direction, it)
+                            }.semantics {
+                                if (direction != null) onClick(label = direction, action = null)
+                            },
                         )
                     }
                     HorizontalDivider(color = palette.border)
@@ -2544,7 +2538,7 @@ private fun ListEditorDialog(
     onUpdate: ((ReminderListDraft) -> ReminderListDraft) -> Unit,
     onDismiss: () -> Unit,
     onSave: () -> Unit,
-    onControlPlaced: (String, LayoutCoordinates) -> Unit,
+    listControls: ScreenPlacements<Long>,
     onListRendered: (ReminderListDraft?, android.view.View?) -> Unit,
 ) {
     val creating = draft.editingListId == null
@@ -2559,6 +2553,11 @@ private fun ListEditorDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         val root = LocalView.current.rootView
+        val scroll = rememberScrollState()
+        @Composable
+        fun Modifier.listControl(label: String) = screenPlacement(listControls, draft.visit, label) {
+            creating && !scroll.isScrollInProgress
+        }
         DisposableEffect(draft, root) {
             onListRendered(draft, root)
             onDispose { onListRendered(null, null) }
@@ -2574,7 +2573,7 @@ private fun ListEditorDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(horizontal = 20.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -2585,7 +2584,6 @@ private fun ListEditorDialog(
                 ) {
                     Text(
                         text = if (creating) REMINDERS_NEW_LIST_LABEL else "Edit list",
-                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_LIST_HEADING, onControlPlaced),
                         color = palette.foreground,
                         fontFamily = FontFamily.Default,
                         fontWeight = FontWeight.SemiBold,
@@ -2594,7 +2592,7 @@ private fun ListEditorDialog(
                     )
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_CLOSE_LIST_LABEL, onControlPlaced).size(36.dp),
+                        modifier = Modifier.listControl(REMINDERS_CLOSE_LIST_LABEL).size(36.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -2627,7 +2625,7 @@ private fun ListEditorDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Name",
+                        text = REMINDERS_LIST_NAME_LABEL,
                         color = palette.mutedForeground,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -2636,7 +2634,7 @@ private fun ListEditorDialog(
                         value = name,
                         onValueChange = { value -> onUpdate { it.copy(name = value) } },
                         placeholder = REMINDERS_LIST_NAME_LABEL,
-                        modifier = Modifier.onRemindersControlPlaced(REMINDERS_LIST_NAME_LABEL, onControlPlaced),
+                        modifier = Modifier.listControl(REMINDERS_LIST_NAME_LABEL),
                         palette = palette,
                         singleLine = true,
                         imeAction = ImeAction.Done,
@@ -2658,11 +2656,12 @@ private fun ListEditorDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        LIST_COLORS.forEach { swatch ->
-                            val (swatchBg, _) = listColorBadge(swatch, isDefault = false, palette = palette)
-                            val selected = color == swatch
+                        reminderListColors.forEach { swatch ->
+                            val (swatchBg, _) = listColorBadge(swatch.key, isDefault = false, palette = palette)
+                            val selected = color == swatch.key
                             Box(
                                 modifier = Modifier
+                                    .listControl(swatch.label)
                                     .size(42.dp)
                                     .clip(CircleShape)
                                     .then(
@@ -2673,9 +2672,9 @@ private fun ListEditorDialog(
                                         },
                                     )
                                     .selectable(selected = selected, role = Role.RadioButton) {
-                                        onUpdate { it.copy(color = swatch) }
+                                        onUpdate(swatch.applyTo)
                                     }
-                                    .semantics { contentDescription = listColorLabel(swatch) },
+                                    .semantics { contentDescription = swatch.label },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
@@ -2700,29 +2699,29 @@ private fun ListEditorDialog(
                         modifier = Modifier.selectableGroup(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (rowIndex in LIST_ICONS.indices step 4) {
+                        for (row in reminderIconRows) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                for (col in 0 until 4) {
-                                    val choice = LIST_ICONS[rowIndex + col]
-                                    val selected = icon == choice
+                                for (choice in row) {
+                                    val selected = icon == choice.key
                                     Surface(
                                         modifier = Modifier
+                                            .listControl(choice.label)
                                             .weight(1f)
                                             .height(44.dp)
                                             .clip(CircleShape)
                                             .selectable(selected = selected, role = Role.RadioButton) {
-                                                onUpdate { it.copy(icon = choice) }
+                                                onUpdate(choice.applyTo)
                                             }
-                                            .semantics { contentDescription = listIconLabel(choice) },
+                                            .semantics { contentDescription = choice.label },
                                         shape = CircleShape,
                                         color = if (selected) palette.alphaBlue else palette.secondary,
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = listIconVector(choice),
+                                                imageVector = listIconVector(choice.key),
                                                 contentDescription = null,
                                                 tint = if (selected) palette.onAlphaBlue else palette.foreground,
                                                 modifier = Modifier.size(19.dp),
@@ -2749,9 +2748,9 @@ private fun ListEditorDialog(
                             containerColor = palette.secondary,
                             contentColor = palette.foreground,
                         ),
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        modifier = Modifier.listControl(REMINDERS_CANCEL_LIST_LABEL).heightIn(min = 48.dp),
                     ) {
-                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                        Text(REMINDERS_CANCEL_LIST_LABEL, fontWeight = FontWeight.SemiBold)
                     }
                     Button(
                         onClick = onSave,

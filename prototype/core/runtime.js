@@ -844,6 +844,8 @@ function bootPrototype(config = {}) {
           !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
       const bounds = el.getBoundingClientRect();
       if (!fullyPlaced(el, viewport, bounds)) continue;
+      if (native && el.dataset.protoId === "rem-reverse-sort" &&
+          !controls.some(c => c.el.dataset.act === action && c.el.dataset.sort === el.dataset.sort && c.detail === "selected")) continue;
       if (el.hasAttribute("data-list-search") && el.value !== el.defaultValue) continue;
       if (el.dataset.clearInput && !controls.some(c => !c.disabled && c.el.dataset.input === el.dataset.clearInput && c.el.value)) continue;
       const tile = !native && el.matches(".mw-photo-tile");
@@ -883,7 +885,9 @@ function bootPrototype(config = {}) {
         if (native) continue;
       }
       if (native && controls.length >= limit) break;
-      const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
+      const choice = action === "rem-set-sort" || action === "rem-set-prio" ||
+        native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
+        action === "rem-ld-color" || action === "rem-ld-icon" || action === "rem-toggle-show-done" ||
         action === "cam-set-zoom" || action === "note-tint" ||
         action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-choice-pick");
       const checked = action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
@@ -973,13 +977,16 @@ function bootPrototype(config = {}) {
     const requested = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
     const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
       (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
-      !(c.detail === "selected" && (view.native || c.el.matches('[role="tab"]'))));
+      !(c.detail === "selected" && (view.native || c.el.matches('[role="tab"],[data-act="rem-set-sort"],[data-act="rem-set-prio"]'))));
     const target = find(seen);
     if (!target) return "I couldn’t find that available control on this screen.";
     const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
       target.field && target.el.dataset.input === "ph-video-seek" && target.label === "Video position";
     if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(fill[2])) return "Use seconds to the nearest tenth.";
     const value = videoPosition ? String(Number(fill[2])) : fill?.[2];
+    if (seen.native && target.el.dataset.input === "maps-rename-input" && !P.validPlaceName(value)) {
+      return "That value doesn’t fit this field.";
+    }
     if (seen.response && !seen.response.accepts(target.label, value)) return "That value doesn’t fit this field.";
     const alarm = S.view === "Clock" && target.el.id === "clk-ed-label" && S.clk.alarmEditor;
     const listSearch = target.el.hasAttribute("data-list-search");
@@ -1000,6 +1007,8 @@ function bootPrototype(config = {}) {
         (value.length > 255 || ["", ".", ".."].includes(value.trim()) || /[\\/\p{Cc}]/u.test(value))) {
       return "That value doesn’t fit this field.";
     }
+    const activeDraft = () => S.view === "Reminders" ? S.rem.listDialog : S.view === "Maps" ? S.maps.renameDraft : null;
+    const reviewedDraft = activeDraft();
     const apply = ({ el, label, chooser, clockRow, browserTab, media }) => {
       S.assistantDetent = "Bar";
       if (press) {
@@ -1007,6 +1016,10 @@ function bootPrototype(config = {}) {
         const view = S.view;
         const reminder = el.dataset.act === "rem-open-editor" && S.rem.items.find(item => item.id === el.dataset.id);
         const preset = el.dataset.act === "rem-ed-preset" && S.rem.editor;
+        const filtering = seen.native && seen.title === "Sort and filter" && S.view === "Reminders";
+        const sorting = filtering && S.rem.sortBy === el.dataset.sort;
+        const descending = sorting && S.rem.sortDescending;
+        const place = seen.native && S.view === "Maps" && S.maps.selectedPlaceId;
         const resume = el.dataset.act === "cal-draft-resume";
         const resumed = resume && P.captureCalendarResume(S, el);
         if (resume && !resumed) return "The screen changed. Ask again.";
@@ -1015,9 +1028,21 @@ function bootPrototype(config = {}) {
         const after = screenControls();
         if (media && !media.arrived(after?.page)) return "I couldn’t confirm that action.";
         if (browserTab && !browserTab.arrived(after)) return "I couldn’t confirm that action.";
-        if (seen.native && (el.dataset.act === "cam-set-zoom" || el.dataset.act === "note-tint") &&
-            !after?.controls.some(c => c.label === label && c.detail === "selected" &&
-              c.el.dataset.act === el.dataset.act && c.el.dataset.id === el.dataset.id)) return "I couldn’t confirm that action.";
+        if (seen.native && ["cam-set-zoom", "note-tint", "rem-ld-color", "rem-ld-icon"].includes(el.dataset.act) &&
+            (activeDraft()?.visit !== reviewedDraft?.visit || !after?.controls.some(c => c.label === label && c.detail === "selected" &&
+              c.el.dataset.act === el.dataset.act && c.el.dataset.id === el.dataset.id))) return "I couldn’t confirm that action.";
+        if (filtering && (!after?.controls.some(c => c.el.dataset.act === "rem-sort-toggle") ||
+            (el.dataset.sort && (S.rem.sortBy !== el.dataset.sort || (sorting && S.rem.sortDescending === descending))) ||
+            (el.dataset.prio && S.rem.filterPriority !== el.dataset.prio) ||
+            (el.dataset.act === "rem-toggle-show-done" && String(S.rem.showCompleted) === el.getAttribute("aria-checked")))) {
+          return "I couldn’t confirm that action.";
+        }
+        if (seen.native && el.dataset.act === "rem-list-dialog-close" &&
+            (S.rem.listDialog || !after?.controls.some(c => c.el.dataset.act === "rem-list-new"))) return "I couldn’t confirm that action.";
+        if (place && el.dataset.act === "maps-toggle-rename" && (S.maps.selectedPlaceId !== place ||
+            (reviewedDraft ? S.maps.renameDraft || after?.title !== "Place details" : after?.title !== "Rename place"))) return "I couldn’t confirm that action.";
+        if (place && el.dataset.act === "maps-dismiss-pin" &&
+            (S.maps.selectedPlaceId !== place || S.maps.pinNotice || after?.title !== seen.title)) return "I couldn’t confirm that action.";
         if (resumed && !resumed(after?.page)) return "I couldn’t confirm that action.";
         if (el.dataset.clearInput) {
           const cleared = after?.controls.some(c => c.el.dataset.input === el.dataset.clearInput && c.el.value === "");
@@ -1078,6 +1103,8 @@ function bootPrototype(config = {}) {
       const matches = chooser ? fieldNow?.dataset.screenChoice === el.dataset.screenChoice && fieldNow.value.toLowerCase() === next.trim().toLowerCase()
         : fieldNow?.value === next;
       if (listSearch && find(after)?.el !== fieldNow) return "I couldn’t confirm that edit.";
+      if (seen.native && (el.dataset.input === "maps-rename-input" || el.dataset.input === "rem-list-name") &&
+          (activeDraft()?.visit !== reviewedDraft?.visit || find(after)?.el !== fieldNow)) return "I couldn’t confirm that edit.";
       if (seen.response && (!seen.response.current(1) || find(after)?.el !== fieldNow)) return "I couldn’t confirm that edit.";
       if (alarm?.id && (find(after)?.el !== fieldNow || S.clk.alarmEditor !== alarm ||
           S.clk.alarmRevision !== revision + 1 || JSON.stringify(alarm) !== expected)) return "I couldn’t confirm that edit.";
@@ -1114,6 +1141,9 @@ function bootPrototype(config = {}) {
       id: "screen-review",
       title: (clear ? "Clear" : fill ? "Fill" : "Press") + " “" + label + "”?",
       description: opensMail ? "Opening this email may mark it as read in Gmail and load remote images."
+        : seen.native && el.dataset.act === "rem-list-dialog-close" ? "Closing the editor discards this unsaved list."
+        : seen.native && el.dataset.act === "maps-toggle-rename" ? "Canceling discards the unsaved place name."
+        : seen.native && el.dataset.act === "fl-open-document" ? "You choose the file to open. Files can keep read access to the file you select."
         : seen.native && el.dataset.act === "note-pin" ? (label === "Pin note"
           ? "This pins the open note and saves the change. An empty note gets a default title."
           : "This unpins the open note and saves the change.")
@@ -1125,7 +1155,7 @@ function bootPrototype(config = {}) {
       onConfirm: () => {
         const current = screenControls();
         const control = find(current);
-        const sameDraft = seen.response ? seen.response.current() : !alarm || S.clk.alarmEditor === alarm;
+        const sameDraft = seen.response ? seen.response.current() : activeDraft() === reviewedDraft && (!alarm || S.clk.alarmEditor === alarm);
         showToast(sameDraft && currentMail() && control && identity(current, control) === original ? apply(control) : "The screen changed. Ask again.");
       },
     });

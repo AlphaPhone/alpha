@@ -1581,6 +1581,11 @@ function chooseQuickDay(label: "Today" | "Tomorrow", selected: boolean) {
 const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due date") && has("All priorities")
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
+const blankList = (color: "Blue" | "Green", icon: "List" | "Work"): Matches => ({ has, selected, fields }) =>
+  has("New list") && has("Close list editor") && has("List name") && fields.length === 1 && fields[0]?.text === ""
+  && selected("Blue") === (color === "Blue") && selected("Green") === (color === "Green")
+  && selected("List") === (icon === "List") && selected("Work") === (icon === "Work");
+
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   expectedFields: number | Matches, label: string, value: string): LiveJourney {
   const { app, receipt } = draftEditors[open];
@@ -2268,6 +2273,19 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-reminders-appearance", app: "Reminders", initial: restingReminders,
+    criterion: "Ask Alpha changes the color and icon of one blank list draft without saving it",
+    steps: [
+      { prompt: "Press New list", reply: /^Done\.$/u, after: blankList("Blue", "List") },
+      { prompt: "What controls are visible", after: blankList("Blue", "List"),
+        reply: /^New list\s+Visible controls include (?=.*Blue \(selected\))(?=.*List \(selected\))(?=.*Green)(?=.*Work)(?!.*Create list)/u },
+      { prompt: "Press Green", reply: /^Done\.$/u, after: blankList("Green", "List") },
+      { prompt: "Press Work", reply: /^Done\.$/u, after: blankList("Green", "Work") },
+      { prompt: "What controls are visible", after: blankList("Green", "Work"),
+        reply: /^New list\s+Visible controls include (?=.*Green \(selected\))(?=.*Work \(selected\))(?!.*(?:Blue|List) \(selected\))(?!.*Create list)/u },
+    ],
+  },
+  {
     id: "live-reminders-list", app: "Reminders",
     criterion: "Ask Alpha opens the default list, restores the completed filter and switches then clears the quick reminder day without saving",
     initial: restingReminders,
@@ -2278,6 +2296,12 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Sort and filter", reply: /^Done\.$/, after: reminderFilters(false) },
       { prompt: "What controls are visible right now", after: reminderFilters(false),
         reply: /^Sort and filter\s+Visible controls include (?=.*Due date \(selected\))(?=.*All priorities \(selected\))(?=.*Show completed)(?!.*(?:Hide|Clear) completed)/u },
+      { prompt: "Press Sort descending", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: (ui) => reminderFilters(false)(ui) && ui.has("Descending") },
+      { prompt: "What controls are visible", after: reminderFilters(false),
+        reply: /^Sort and filter\s+Visible controls include (?=.*Due date \(selected\))(?=.*All priorities \(selected\))(?=.*Sort ascending)(?!.*Sort descending)/u },
+      { prompt: "Press Sort ascending", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: (ui) => reminderFilters(false)(ui) && ui.has("Ascending") },
       { prompt: "Press Show completed", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "Tap Sort and filter", reply: /^Done\.$/, after: reminderFilters(true) },
       { prompt: "Press Hide completed", reply: /^Done\.$/, after: emptyReminderList },
@@ -2304,7 +2328,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),
   draftJourney("New list", (ui) => emptyReminders(ui) && ui.has("New list") && !ui.has("Close list editor"),
-    ["New list", "Close list editor", "Name", "Color", "Icon"], 1, "List name", "Weekend"),
+    ["New list", "Close list editor", "List name", "Color", "Icon"], 1, "List name", "Weekend"),
   {
     id: "live-contacts-types", app: "Contacts", initial: ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
     criterion: "Ask Alpha chooses separate phone and email types and verifies both in the same empty contact without saving",

@@ -11,9 +11,9 @@ internal const val REMINDERS_QUICK_ADD_LABEL = "New reminder..."
 internal const val REMINDERS_NEW_LABEL = "New reminder"
 internal const val REMINDERS_NEW_LIST_LABEL = "New list"
 internal const val REMINDERS_NEW_LIST_LAYER = "reminders-new-list"
-internal const val REMINDERS_LIST_HEADING = "reminders-new-list-heading"
 internal const val REMINDERS_LIST_NAME_LABEL = "List name"
 internal const val REMINDERS_CLOSE_LIST_LABEL = "Close list editor"
+internal const val REMINDERS_CANCEL_LIST_LABEL = "Cancel"
 internal const val REMINDERS_BACK_LABEL = "Back"
 internal const val REMINDERS_FILTERS_LABEL = "Sort and filter"
 internal const val REMINDERS_TITLE_LABEL = "Title"
@@ -78,6 +78,24 @@ internal fun ReminderEditorPage.choices(lists: List<ReminderList>): List<Reminde
 
 internal enum class RemindersCover { FILTERS, OWNER }
 
+internal class ReminderListChoice(
+    val key: String,
+    val label: String,
+    val applyTo: (ReminderListDraft) -> ReminderListDraft,
+)
+
+internal val reminderListColors = listOf("Accent", "Blue", "Green", "Amber", "Rose", "Violet").map { label ->
+    val key = label.lowercase()
+    ReminderListChoice(key, label) { it.copy(color = key) }
+}
+
+internal val reminderListIcons = listOf(
+    "list" to "List", "home" to "Home", "work" to "Work", "shopping" to "Shopping",
+    "heart" to "Personal", "star" to "Star", "bookmark" to "Bookmark", "bolt" to "Quick",
+).map { (key, label) -> ReminderListChoice(key, label) { it.copy(icon = key) } }
+
+internal fun reverseSortLabel(ascending: Boolean) = if (ascending) "Sort descending" else "Sort ascending"
+
 internal fun completedFilterLabel(showCompleted: Boolean) = if (showCompleted) "Hide completed" else "Show completed"
 
 internal val reminderPriorityOptions = mapOf(
@@ -141,8 +159,9 @@ internal fun RemindersStore.remindersScreenSurface(
     val state = frame.state
     if (!sourceCurrent() || uiState.value !== state) return null
     val controls = mutableListOf<ScreenControl>()
-    fun button(label: String, press: suspend () -> Boolean?) {
-        if (label in frame.visibleControls) controls += ScreenControl.Button(label, press)
+    fun button(label: String, selected: Boolean = false, press: suspend () -> Boolean?) {
+        if (label !in frame.visibleControls) return
+        controls += if (selected) ScreenControl.SelectedOption(label) else ScreenControl.Button(label, press)
     }
     fun field(label: String, multiline: Boolean = false, fill: suspend (String) -> Boolean?) {
         if (label in frame.visibleControls) controls += ScreenControl.Field(label, multiline, fill)
@@ -165,17 +184,27 @@ internal fun RemindersStore.remindersScreenSurface(
         if (listDraft.editingListId != null || draft != null || state.sortMenuOpen ||
             state.navView != ReminderNavView.Overview || state.searchQuery.isNotBlank()
         ) return null
-        field(REMINDERS_LIST_NAME_LABEL) { value ->
-            if (uiState.value !== state) return@field false
-            updateListDraft(listDraft.visit) { it.copy(name = value) }
-            confirm {
-                it.state.listDraft == listDraft.copy(name = value) && REMINDERS_LIST_NAME_LABEL in it.visibleControls
+        suspend fun edit(label: String, next: ReminderListDraft): Boolean? {
+            if (!sourceCurrent() || uiState.value !== state) return false
+            updateListDraft(listDraft.visit) { if (it === listDraft) next else it }
+            return confirm { it.state.listDraft == next && label in it.visibleControls }
+        }
+        field(REMINDERS_LIST_NAME_LABEL) { value -> edit(REMINDERS_LIST_NAME_LABEL, listDraft.copy(name = value)) }
+        fun choices(options: List<ReminderListChoice>, selected: String) {
+            for (option in options) {
+                button(option.label, option.key == selected) {
+                    edit(option.label, option.applyTo(listDraft))
+                }
             }
         }
-        button(REMINDERS_CLOSE_LIST_LABEL) {
-            if (uiState.value !== state) return@button false
-            closeListEditor(listDraft)
-            confirm { sameList(it.state) && REMINDERS_NEW_LIST_LABEL in it.visibleControls }
+        choices(reminderListColors, listDraft.color)
+        choices(reminderListIcons, listDraft.icon)
+        for (label in listOf(REMINDERS_CLOSE_LIST_LABEL, REMINDERS_CANCEL_LIST_LABEL)) {
+            button(label) {
+                if (!sourceCurrent() || uiState.value !== state) return@button false
+                closeListEditor(listDraft)
+                confirm { sameList(it.state) && REMINDERS_NEW_LIST_LABEL in it.visibleControls }
+            }
         }
         REMINDERS_NEW_LIST_LAYER
     } else if (draft != null) {
@@ -267,13 +296,8 @@ internal fun RemindersStore.remindersScreenSurface(
     } else if (state.sortMenuOpen) {
         val closed = state.copy(sortMenuOpen = false)
         fun choice(label: String, selected: Boolean, expected: RemindersUiState, change: () -> Unit) {
-            if (label !in frame.visibleControls) return
-            if (selected) {
-                controls += ScreenControl.SelectedOption(label)
-                return
-            }
-            controls += ScreenControl.Button(label) {
-                if (!sourceCurrent() || uiState.value !== state) return@Button false
+            button(label, selected) {
+                if (!sourceCurrent() || uiState.value !== state) return@button false
                 change()
                 confirm { it.state == expected && REMINDERS_FILTERS_LABEL in it.visibleControls }
             }
@@ -281,6 +305,11 @@ internal fun RemindersStore.remindersScreenSurface(
         for (sort in ReminderSortKey.entries) {
             choice(sort.label, state.sortKey == sort, closed.copy(sortKey = sort, sortAscending = sort.defaultAscending)) {
                 setSortKey(sort)
+            }
+        }
+        if (state.sortKey.label in frame.visibleControls) {
+            choice(reverseSortLabel(state.sortAscending), false, closed.copy(sortAscending = !state.sortAscending)) {
+                setSortKey(state.sortKey)
             }
         }
         if (state.navView is ReminderNavView.CustomList || state.navView == ReminderNavView.Smart(ReminderSmartView.ALL)) {
