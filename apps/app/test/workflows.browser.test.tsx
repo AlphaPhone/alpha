@@ -96,6 +96,7 @@ it('Ask to go Back from a saved routine to the filtered Launcher list (spec/app/
     await expect.poll(() => screenRunNow(operation, false, visit())).toBe("ControlRunsNow");
     await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
     await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Back");
+    world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Going back."];
     world.ask.nextActions = id === operationId ? () => bindDirect(world, review) : proposeDirect(world, review, id, operation);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
