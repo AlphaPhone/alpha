@@ -975,6 +975,7 @@ it('Open routine after cancelling and confirming a rename (spec/app/workflows/in
   expect(names).toEqual([proposal]);
 });
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it.each([
   { olderExecutions: 0, layer: "workflows-detail", running: false },
   { olderExecutions: 1, layer: "workflows-run-history", running: false },
@@ -999,6 +1000,42 @@ it.each([
   const { bridge, fields, handle, perform } = workflowScreen();
   const routine = list.getByText(original.name, { exact: true });
   await expect.element(routine).toBeVisible();
+  if (olderExecutions === 0) {
+    const label = "Search workflows";
+    const search = page.getByRole("searchbox", { name: label, exact: true });
+    const query = "Monthly";
+    await perform(label, query);
+    await expect.element(search).toHaveValue(query);
+    await expect.element(routine).toBeVisible();
+    await expect.element(list.getByText("Desk check", { exact: true })).not.toBeInTheDocument();
+    const filtered = fields();
+    expect(filtered?.layer).toBe("workflows-list");
+    expect(filtered?.controls.find((control) => control.label === label)).toEqual({ label, role: "field", id: expect.any(String) as unknown });
+    for (const secret of [query, original.name, id, versionId]) expect(JSON.stringify(filtered)).not.toContain(secret);
+    for (const target of [label, "Clear search", "Open routine in position 1"]) {
+      const stale = handle(target);
+      await search.fill(`${query} `);
+      await expect.element(search).toHaveValue(`${query} `);
+      await search.fill(query);
+      expect(bridge?.perform(stale, target === label ? "Retired search" : undefined)).toBe("refused");
+      await expect.element(search).toHaveValue(query);
+      await expect.element(routine).toBeVisible();
+    }
+    const missing = "Private unmatched workflow";
+    for (const clear of ["Clear search", "Clear search (2)"]) {
+      await perform(label, missing);
+      await expect.element(search).toHaveValue(missing);
+      await expect.element(list).not.toBeInTheDocument();
+      expect(seeScreen(document)?.controls.find(({ control }) => control.label === label)?.control).not.toHaveProperty("value");
+      const empty = fields();
+      expect(JSON.stringify(empty)).not.toContain(missing);
+      expect(empty?.controls.some((control) => control.label.startsWith("Open routine"))).toBe(false);
+      await perform(clear);
+      await expect.element(search).toHaveValue("");
+      await expect.element(routine).toBeVisible();
+      await expect.element(list.getByText("Desk check", { exact: true })).toBeVisible();
+    }
+  }
   routine.element().scrollIntoView({ block: "center" });
   const position = list.getByRole("listitem").elements().findIndex((item) => item.contains(routine.element())) + 1;
   const open = `Open routine in position ${position}`;

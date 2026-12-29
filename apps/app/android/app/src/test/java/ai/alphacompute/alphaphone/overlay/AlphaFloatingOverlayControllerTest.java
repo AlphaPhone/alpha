@@ -1289,6 +1289,7 @@ public final class AlphaFloatingOverlayControllerTest {
         final VoiceInteractionSession.ActivityId id = activityId();
         final AtomicBoolean permitted = new AtomicBoolean(true);
         final AlphaFloatingOverlayController overlay;
+        final AlphaVoiceInteractionSession session;
         final AlphaVoiceInteractionSession.CoreAssistVisit visit;
         final AlphaNativeScreen screen;
         final EditText field;
@@ -1309,7 +1310,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var role = new VoiceInteractionSession(host) {
                 @Override public int getUserDisabledShowContext() { return permitted.get() ? 0 : SHOW_WITH_ASSIST; }
             };
-            var session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
+            session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
             screen = new AlphaNativeScreen(role, host, new android.os.Handler(Looper.getMainLooper()), unused -> {});
             setField(session, "nativeScreen", screen);
             visibility = callConstructor(Class.forName(AlphaNativeScreen.class.getName() + "$Visibility")
@@ -1338,6 +1339,12 @@ public final class AlphaFloatingOverlayControllerTest {
             if (!listening) field.setText("What controls are available?");
             setField(overlay, "inputField", field);
             setField(overlay, "voiceListening", listening);
+        }
+
+        void attachScreenshot() {
+            var image = new AlphaOverlayAttachments.AttachmentItem("saved", "Screenshot.png", "image/png", "AQ==", true);
+            boolean added = callInstanceMethod(overlay, "addPendingAttachment", from(AlphaOverlayAttachments.AttachmentItem.class, image));
+            assertTrue(added);
         }
 
         AlphaNativeScreen.ControlInstance repeat() {
@@ -1407,6 +1414,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Config(shadows = NativeActions.class)
     @Test public void repeatedKeyboardEventsKeepOnlyTheSignedInstanceAndNeverRetargetTheDraft() throws Exception {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             for (String app : List.of("calendar", "settings", "wallet", "workflows")) {
@@ -1417,6 +1425,8 @@ public final class AlphaFloatingOverlayControllerTest {
                 var retained = standalone.repeat();
                 assertNotNull(retained);
                 standalone.field.setText("What controls are available?");
+                assertSame(retained, standalone.repeat());
+                standalone.attachScreenshot();
                 assertSame(retained, standalone.repeat());
                 assertTrue(retained.accepts(component, standalone.id));
                 assertFalse(retained.accepts(component, activityId()));
@@ -1431,6 +1441,45 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertNull(standalone.repeat());
                 assertFalse(standalone.visit.hasAdmittedOwnedApp());
                 standalone.overlay.chatClientForTest().close();
+            }
+            for (boolean protectedWindow : List.of(false, true)) {
+                var photo = new ComposingControls(activity.get(), false);
+                photo.field.setText("");
+                assertFalse(photo.field.hasFocus());
+                photo.attachScreenshot();
+                var retained = photo.repeat();
+                assertNotNull(retained);
+                assertSame(retained, photo.repeat());
+                NativeActions android = org.robolectric.shadow.api.Shadow.extract(getField(photo.screen, "session"));
+                assertTrue(android.reads.isEmpty());
+                AlphaFloatingOverlayController previous = getStaticField(AlphaFloatingOverlayController.class, "instance");
+                setStaticField(AlphaFloatingOverlayController.class, "instance", photo.overlay);
+                try {
+                    long now = SystemClock.uptimeMillis();
+                    setField(photo.visit, "screenRefresh", new AlphaVoiceInteractionSession.ScreenRefresh(
+                        "visit", photo.app.getPackageName(), now, retained.current(), true, photo.app));
+                    photo.session.onHandleAssist(fakeAssistState(photo.id, photo.app, now, now, 1, protectedWindow));
+                    var descriptions = new ArrayList<AlphaNativeScreen.Description>();
+                    photo.visit.describe(ScreenRead.NONE, () -> true, descriptions::add);
+                    if (protectedWindow) {
+                        assertFalse(photo.visit.hasAdmittedOwnedApp());
+                        assertTrue(android.reads.isEmpty());
+                        assertEquals(java.util.Collections.singletonList(null), descriptions);
+                    } else {
+                        assertTrue(descriptions.isEmpty());
+                        android.reads.remove(0).reply().accept(List.of(nativeAction("calendar", "calendar-search", "field", "Search events")));
+                        assertEquals(1, descriptions.size());
+                        var fresh = descriptions.get(0);
+                        assertEquals("calendar-search", fresh.metadata().getJSONObject("screen").getString("layer"));
+                        assertTrue(fresh.current().getAsBoolean());
+                        photo.visibility.onInvisible(photo.id);
+                        assertFalse(fresh.current().getAsBoolean());
+                    }
+                    assertTrue(android.presses.isEmpty());
+                } finally {
+                    setStaticField(AlphaFloatingOverlayController.class, "instance", previous);
+                    photo.overlay.chatClientForTest().close();
+                }
             }
             var task = new ComposingControls(activity.get(), false);
             var identity = task.repeat();
@@ -1515,6 +1564,12 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals("Press Threads", task.field.getText().toString());
                 task.overlay.chatClientForTest().close();
             }
+            var attached = new ComposingControls(activity.get(), false, app);
+            assertNotNull(attached.repeat());
+            attached.attachScreenshot();
+            assertNull(attached.repeat());
+            assertFalse(attached.visit.hasAdmittedOwnedApp());
+            attached.overlay.chatClientForTest().close();
         }
     }
 

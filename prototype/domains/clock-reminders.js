@@ -92,6 +92,7 @@ function initialClockState() {
 
 function initialRemindersState() {
   const rem = {
+    owner: "alex@alphacompute.ai",
     view: "Overview", // "Overview" | "Smart:Today" | "Smart:Scheduled" | "Smart:All" | "Smart:Overdue" | "Smart:Flagged" | "Smart:Completed" | "List:<id>"
     searchQuery: "",
     sortBy: "due", // "due" | "priority" | "title" | "created"
@@ -129,7 +130,6 @@ function initialRemindersState() {
     ],
   };
   if (P.nativeSuite) {
-    rem.owner = "alex@alphacompute.ai";
     rem.items.forEach(item => { item.revision = 1; });
     const expense = rem.items.find(r => r.id === "r-5");
     expense.repeat = "None";
@@ -880,13 +880,14 @@ function listIconName(iconId) {
   return (REM_ICONS.find((i) => i.id === iconId) || REM_ICONS[0]).icon;
 }
 
-function renderReminderRow(rem, item, showListPill) {
+function renderReminderRow(rem, item, showListPill, position) {
   const list = rem.lists.find((l) => l.id === item.listId);
   return `<div class="rem-row-wrap" data-proto-id="rem-row-${esc(item.id)}">
-    <button type="button" class="rem-check-btn${item.done ? " checked" : ""}${item.overdue && !item.done ? " overdue" : ""}" data-act="rem-toggle-done" data-id="${esc(item.id)}" aria-label="${item.done ? "Reopen" : "Complete"} ${esc(item.title)}" data-proto-id="rem-chk-${esc(item.id)}">
+    <button type="button" class="rem-check-btn${item.done ? " checked" : ""}${item.overdue && !item.done ? " overdue" : ""}" data-act="rem-toggle-done" data-id="${esc(item.id)}" aria-label="${item.done ? "Reopen" : "Complete"} ${esc(item.title)}" data-proto-id="rem-chk-${esc(item.id)}" data-screen-withheld>
       ${item.done ? ui.icon("check", "ico-xs") : ""}
     </button>
-    <button type="button" class="rem-row-main" data-act="rem-open-editor" data-id="${esc(item.id)}" data-proto-id="rem-open-${esc(item.id)}">
+    <button type="button" class="rem-row-main" data-act="rem-open-editor" data-id="${esc(item.id)}" data-proto-id="rem-open-${esc(item.id)}"
+      ${position && position <= 200 ? `data-screen-label="Open reminder in position ${position}"` : "data-screen-withheld"}>
       <div class="${item.done ? "rem-row-done" : ""}" style="font-size:var(--text-md);font-weight:var(--weight-medium)">
         ${priorityMark(item.priority)}${esc(item.title)}
       </div>
@@ -1023,6 +1024,10 @@ function renderRemindersView(S) {
 
   const activeItems = rem.items.filter((i) => !i.done);
   const completedItems = rem.items.filter((i) => i.done);
+  const current = !P.nativeSuite && confirmedReminders(S) && !rem.listDialog && !rem.deleteListId && !rem.manageListId && !rem.dueAlertId;
+  const blankQuickAdd = rem.quickTitle === "" && rem.quickDay === "none";
+  const reminderRows = (items, showList, available) => items.map((item, index) =>
+    renderReminderRow(rem, item, showList, current && available && index + 1));
 
   if (rem.view === "Overview") {
     const q = rem.searchQuery.trim().toLowerCase();
@@ -1061,11 +1066,11 @@ function renderRemindersView(S) {
             : ui.listGroup({
               id: "rem-search-results",
               heading: `${searchHits.length} ${searchHits.length === 1 ? "match" : "matches"}`,
-              rows: searchHits.map((it) => renderReminderRow(rem, it, hasCustomLists)),
+              rows: reminderRows(searchHits, hasCustomLists, q !== ""),
             })) : ""}
 
           ${S.scenario !== "loading" && !q ? `
-            ${rem.agentProposal && rem.agentProposal.status === "Waiting" ? `<div class="decision-card" data-proto-id="rem-agent-proposal">
+            ${rem.agentProposal && rem.agentProposal.status === "Waiting" ? `<div class="decision-card" data-proto-id="rem-agent-proposal" data-screen-withheld>
               <div class="decision-body">
                 <div class="prod-row-between">
                   <span class="decision-title">Alpha proposed reminder</span>
@@ -1107,7 +1112,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
               title: completedItems.length > 0 ? "All clear" : "No reminders",
             }) : ui.listGroup({
               id: "rem-overview-list",
-              rows: sortedActive.map((it) => renderReminderRow(rem, it, hasCustomLists)),
+              rows: reminderRows(sortedActive, hasCustomLists, rem.searchQuery === "" && blankQuickAdd),
             })}
 
             ${hasCustomLists ? `<div class="prod-row-between" style="padding-top:0.25rem">
@@ -1155,6 +1160,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
   const listId = isListView ? rem.view.slice(5) : null;
   const listObj = listId ? rem.lists.find((l) => l.id === listId) : null;
   const title = isListView ? (listObj?.name || "List") : rem.view.slice(6);
+  const canOpen = !rem.sortMenuOpen && (isListView ? !!listObj : rem.view.startsWith("Smart:")) && (isCompletedView || blankQuickAdd);
 
   let rows = rem.items.filter((i) => {
     if (isCompletedView) return i.done;
@@ -1246,7 +1252,7 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
           detail: isCompletedView ? "Completed reminders appear here." : "Nothing left on this list.",
         }) : ui.listGroup({
           id: "rem-detail-list",
-          rows: rows.map((it) => renderReminderRow(rem, it, !isListView)),
+          rows: reminderRows(rows, !isListView, canOpen),
         })}
       </div>
     </div>

@@ -2699,7 +2699,7 @@ public final class AlphaFloatingOverlayController implements
         if (!assistant && !typing && !composerBusy()) return false;
         var component = new ComponentName(pkg, foregroundActivity);
         if (!AlphaNativeScreen.requiresAppControls(component)) return false;
-        boolean composing = !turnInFlight && (assistant || typing
+        boolean composing = !turnInFlight && (assistant || typing || !pendingAttachments.isEmpty()
             || voiceListening || voicePaused || voiceTranscribing);
         long generation = interactionGeneration.get();
         BooleanSupplier permitted = currentAssistConsent(visit);
@@ -2707,8 +2707,8 @@ public final class AlphaFloatingOverlayController implements
             && sheetPresentation == presentation && generation == interactionGeneration.get()
             && pkg.equals(foregroundPackage) && component.getClassName().equals(foregroundActivity)
             && isRootVisible() && !sheetDismissing && !keyguardHidden && !isDeviceLocked() && !isSensitiveHidden()
-            && (assistant ? sheetOverAssistant && assistantForegroundHidden : !assistantForegroundHidden)
-            && !systemOverlayHidden && !controlActive && !pickerHidden && !screenConsentHidden && pendingAttachments.isEmpty()
+            && (assistant ? sheetOverAssistant && assistantForegroundHidden && pendingAttachments.isEmpty() : !assistantForegroundHidden)
+            && !systemOverlayHidden && !controlActive && !pickerHidden && !screenConsentHidden
             && quotedMessageText.isEmpty() && editingMessageId.isEmpty() && pendingLease == null && pendingScreenReview == null);
     }
 

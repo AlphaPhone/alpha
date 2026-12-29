@@ -40,7 +40,7 @@ import { useMachine as useDigestSchedules } from "../../gen/app__digests__schedu
 import { Digests, digestDraftLayer, digestListLayer, readyDigest } from "./Digests.tsx";
 import type { DigestWords } from "./digests.vibe";
 import { ApprovalWords } from "./approvals.vibe";
-import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
+import { suiteListSearch, suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
@@ -437,12 +437,25 @@ function WorkflowsApprovalsBanner({ count, onReview }: { readonly count: number;
   );
 }
 
-function WorkflowsSearchBar({ value, onChange }: { readonly value: string; readonly onChange: (next: string) => void }) {
+function visibleWorkflowRows(rows: readonly WorkflowRow[], kind: Listing["kind"], status: Listing["status"], query: string) {
+  return rows.filter((row) => passes(row.kind, row.on, row.removed, kind, status) && (query === ""
+    || row.title.toLocaleLowerCase().includes(query)
+    || row.line.toLocaleLowerCase().includes(query)
+    || row.summary.toLocaleLowerCase().includes(query)))
+    .toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title));
+}
+
+function WorkflowsSearchBar({ value, onChange, search }: {
+  readonly value: string;
+  readonly onChange: (next: string) => void;
+  readonly search: ReturnType<typeof suiteListSearch> | undefined;
+}) {
   return (
     <div className="relative mx-2 mb-1 flex items-center">
       <Search aria-hidden className="pointer-events-none absolute left-3 size-4 text-muted-foreground" />
       <Input
         type="search"
+        {...search?.field}
         aria-label="Search workflows"
         placeholder="Search workflows"
         value={value}
@@ -454,6 +467,7 @@ function WorkflowsSearchBar({ value, onChange }: { readonly value: string; reado
           type="button"
           variant="ghost"
           size="icon"
+          {...search?.clear}
           aria-label="Clear search"
           className="absolute right-1 size-8 rounded-full text-muted-foreground hover:text-foreground"
           onClick={() => onChange("")}
@@ -525,13 +539,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const trimmedSearch = searchQuery.trim().toLocaleLowerCase();
   const rows = useMemo(
     () => kind !== undefined && status !== undefined && snapshot !== undefined
-      ? snapshot.rows.filter((row) => {
-          if (!passes(row.kind, row.on, row.removed, kind, status)) return false;
-          if (trimmedSearch === "") return true;
-          return row.title.toLocaleLowerCase().includes(trimmedSearch)
-            || row.line.toLocaleLowerCase().includes(trimmedSearch)
-            || row.summary.toLocaleLowerCase().includes(trimmedSearch);
-        }).toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title))
+      ? visibleWorkflowRows(snapshot.rows, kind, status, trimmedSearch)
       : [],
     [snapshot, kind, status, trimmedSearch],
   );
@@ -560,8 +568,12 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     bindWorkflowFilterClose(button, filterVisit, readListing, screenRef, filterOpenerRef);
   const listPainted = standalone && state && listing && !state.sheet && state.list.status === "Loaded"
     && snapshot?.rows.length === state.count ? listReadVisit(state) : undefined;
-  const rowVisit = useMemo(() => listPainted === undefined ? undefined : { stamp: listPainted, source: rowsSnapshot, rows },
-    [listPainted, rowsSnapshot, rows]);
+  const rowVisit = useMemo(() => listPainted === undefined ? undefined : { stamp: listPainted, source: rowsSnapshot, rows, searchQuery },
+    [listPainted, rowsSnapshot, rows, searchQuery]);
+  const search = rowVisit && suiteListSearch({
+    layer: "workflows-list", visit: rowVisit, query: searchQuery, change: setSearchQuery,
+    current: () => readListing() === state && runtime.runSync(Rows).snapshot() === rowsSnapshot,
+  });
   const read = (source: RefreshSource) => {
     const proposed = proposedReadRef.current?.source === source ? proposedReadRef.current : undefined;
     proposedReadRef.current = undefined;
@@ -639,7 +651,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
               ? () => dispatch({ type: "openRow", row: waitingRows[0].number }) : undefined}
           />
         )}
-        {state.owner > 0 && <WorkflowsSearchBar value={searchQuery} onChange={setSearchQuery} />}
+        {state.owner > 0 && <WorkflowsSearchBar search={search} value={searchQuery} onChange={setSearchQuery} />}
         <div className="mx-2 flex min-h-12 items-center justify-between gap-3">
           <Button ref={filterOpenerRef} variant="ghost" className="h-12 min-w-0 gap-1.5 rounded-lg px-0 text-sm font-normal" aria-label="Filter workflows"
             aria-haspopup="dialog" data-alpha-suite-control="workflows-filters" disabled={!can(filter)} onClick={() => dispatch(filter)}>
@@ -668,7 +680,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
             icon={<Workflow />}
             title={!state.complete ? "Couldn’t load" : trimmedSearch !== "" ? "No matches" : state.status === "Removed" ? "No removed workflows" : state.kind === "AllKinds" && state.status === "AnyStatus" ? "No workflows" : "No matches"}
           >
-            {trimmedSearch !== "" ? <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+            {trimmedSearch !== "" ? <Button {...search?.clear} variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
               : state.complete && state.kind === "AllKinds" && state.status === "AnyStatus" && can(add)
                 ? <Button size="sm" onClick={() => dispatch(add)}>Create workflow</Button> : null}
           </EmptyState>
