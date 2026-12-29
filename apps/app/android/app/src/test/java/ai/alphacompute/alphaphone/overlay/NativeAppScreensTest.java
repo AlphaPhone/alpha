@@ -10,6 +10,7 @@ import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.NativeSettingsScreen;
 import android.app.DirectAction;
 import android.content.ComponentName;
 import android.os.Bundle;
@@ -265,6 +266,34 @@ public final class NativeAppScreensTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() throws Exception {
+        var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
+        var read = AlphaIpcContract.screenRead("Which buttons can I tap?");
+        assertEquals(AlphaIpcContract.ScreenRead.AVAILABLE_BUTTONS, read);
+        var notifications = NativeSettingsScreen.Panel.NOTIFICATIONS.layer;
+        var back = action("settings", notifications, button("Back"));
+        back.getExtras().putStringArray(NativeSettingsScreen.CHOICES,
+            new String[] { "+Notification summaries", "-Smart bundles", "-Eliza Cloud fallback" });
+        var panel = AlphaNativeScreen.Offer.parse(settings, List.of(back, action("settings", notifications, button("Smart bundles"))), 1);
+        var switches = screen(panel).getJSONArray("controls");
+        assertTrue(switches.getJSONObject(1).getBoolean("disabled"));
+        assertEquals("on", switches.getJSONObject(1).getString("value"));
+        assertFalse(switches.getJSONObject(2).optBoolean("disabled"));
+        assertTrue(switches.getJSONObject(3).getBoolean("disabled"));
+        assertTrue(panel.summary(read, "Settings").contains("Button “Smart bundles”"));
+        assertFalse(panel.summary(read, "Settings").contains("Notification summaries"));
+        var themes = NativeSettingsScreen.Panel.THEMES.layer;
+        var close = action("settings", themes, button("Back"));
+        close.getExtras().putStringArray(NativeSettingsScreen.CHOICES,
+            new String[] { "+Ink Dark", "-Tokyo Night", "-Focused Home & Back" });
+        for (boolean local : List.of(true, false)) {
+            var actions = local ? List.of(close, action("settings", themes, button("Tokyo Night"))) : List.of(close);
+            var theme = AlphaNativeScreen.Offer.parse(settings, actions, 1);
+            var options = screen(theme).getJSONArray("controls");
+            assertEquals("selected", options.getJSONObject(1).getString("value"));
+            assertEquals(!local, options.getJSONObject(2).optBoolean("disabled"));
+            assertTrue(options.getJSONObject(3).getBoolean("disabled"));
+            assertEquals(local, theme.summary(read, "Settings").contains("Tokyo Night"));
+        }
         var available = AlphaIpcContract.screenRead("What buttons are available?");
         var zoom = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616").put("role", "button");
         for (String layer : List.of("camera-photo", "camera-video")) {

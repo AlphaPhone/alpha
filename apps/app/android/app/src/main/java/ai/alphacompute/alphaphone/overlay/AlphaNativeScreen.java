@@ -939,10 +939,11 @@ final class AlphaNativeScreen {
                         || !("option".equals(control.role()) || "toggle".equals(control.role()) || "tab".equals(control.role()))) continue;
                 }
                 String value = "field".equals(control.role()) ? "" : Objects.toString(action.value(), "");
-                String state = action.disabled() ? "disabled" : switch (value) {
+                String state = switch (value) {
                     case "on", "off", "selected" -> action.value();
                     default -> "";
                 };
+                if (action.disabled()) state = state.isEmpty() ? "disabled" : state + ", disabled";
                 String label = read.role() == null ? control.label()
                     : ("field".equals(read.role()) ? "Field" : "Button") + " “" + control.label() + "”";
                 controls.add(state.isEmpty() ? label : label + " (" + state + ")");
@@ -1233,9 +1234,9 @@ final class AlphaNativeScreen {
                     var button = byControl.remove(new Control("button", choice.label()));
                     String role = panel.role(choice.label());
                     String value = "toggle".equals(role) ? (choice.selected() ? "on" : "off") : choice.selected() ? "selected" : null;
-                    boolean ownerControl = panel == NativeSettingsScreen.Panel.PHONE_USE || panel == NativeSettingsScreen.Panel.SANDBOXED_PLAY;
+                    boolean unavailable = button == null && (!"selected".equals(value) || panel == NativeSettingsScreen.Panel.PHONE_USE);
                     visible.put(new Control(role, choice.label()), new OfferedAction(button == null ? null : button.action(),
-                        null, null, null, ownerControl && button == null, value));
+                        null, null, null, unavailable, value));
                 }
                 if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
                 byControl.putAll(visible);
