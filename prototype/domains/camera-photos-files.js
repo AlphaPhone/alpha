@@ -1056,7 +1056,7 @@ function renderPhotos(S, ctx) {
       ${ui.tabs({
         items: P.nativeSuite
           ? [["Library", "photos"], ["Albums", "layers"], ["Videos", "play"]].map(([tab, glyph]) =>
-              [tab, tab, glyph, ui.native(browsing && Ph.tab !== tab && tab)])
+              [tab, tab, glyph, ui.native(browsing && tab)])
           : [["Library", "Library", "photos"], ["Albums", "Albums", "layers"], ["Memory", "Memory", "sparkles"]],
         active: Ph.tab,
         act: "ph-set-tab",

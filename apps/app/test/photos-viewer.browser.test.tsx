@@ -915,6 +915,13 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
         ...(ownedAlbum ? [{ role: "button", label: "Rename album", id: expect.any(String) as unknown }] : [])] });
     await pressOffered("Select");
     await expect.element(emptySelection).toBeVisible();
+    const expectPrivateSelection = () => {
+      const seen = seeScreen(document);
+      expect(seen?.controls.some(({ control }) => control.label === "Cancel selection")).toBe(true);
+      expect(JSON.stringify([seen?.text, seen?.controls.map(({ control }) => control)]))
+        .not.toMatch(/Camera\.jpg|Clip\.mp4|Original\.jpg|data:image|external_primary|blob:/u);
+    };
+    expectPrivateSelection();
     const selecting = bridge?.read();
     expect(selecting?.offer).toMatchObject({ view: "photos", layer: "photos-selection",
       controls: [{ role: "button", label: "Cancel selection", id: expect.any(String) as unknown }] });
@@ -925,6 +932,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
     expect(bridge?.perform(retiredCancel)).toBe("refused");
     await expect.element(cancel).toBeEnabled();
+    expectPrivateSelection();
     const picked = offer();
     expect(picked).toMatchObject({ view: "photos", layer: "photos-selected-items", controls: [
       { role: "button", label: "Cancel selection", id: expect.any(String) as unknown },

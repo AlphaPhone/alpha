@@ -163,7 +163,7 @@ const ThumbnailLine = memo(function ThumbnailLine({ line, members, index, observ
     {present ? line.map((tile, offset) =>
       <Tile key={tile.number} number={tile.number} row={tile.row} image={images?.get(tile.number)} selected={selection?.has(tile.number)} trashed={trashed} captureTime={tile.captureTime}
         daysLeft={now !== undefined && tile.row.kind === "phone" ? trashDaysLeft(tile.row.item.expiresAt, now) : undefined} interactive={interactive} focus={focus}
-        privateLabels={screen !== undefined} position={index + offset + 1} screen={screen?.(tile, index + offset)} />)
+        position={index + offset + 1} screen={screen?.(tile, index + offset)} />)
       : <span aria-hidden className="aspect-square" />}
   </div>;
 });
@@ -178,7 +178,6 @@ type TileProps = {
   readonly captureTime?: string;
   readonly interactive: boolean;
   readonly focus: (button: HTMLButtonElement | null) => void;
-  readonly privateLabels: boolean;
   readonly position: number;
   readonly screen?: ReturnType<MediaGridScreen>;
 };
@@ -203,7 +202,7 @@ export function trashDaysLabel(days: number): string {
   return `${days} ${days === 1 ? "day" : "days"} left`;
 }
 
-const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLeft, captureTime, interactive, focus, privateLabels, position, screen }: TileProps) {
+const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLeft, captureTime, interactive, focus, position, screen }: TileProps) {
   const video = row.kind === "phone" ? row.item.kind === "video" : row.item.mimeType.startsWith("video/");
   const kind = video ? "Video" : "Photo";
   const name = row.item.name?.trim() || (captureTime === undefined ? kind : `${kind}, ${captureTime}`);
@@ -226,7 +225,7 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
       {daysLeft !== undefined && <span aria-hidden
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the expiry badge stays readable on a photo in either theme
         className="dark absolute bottom-1 left-1.5 rounded-sm bg-background/60 px-0.5 text-caption font-bold text-foreground">{daysLeft}d</span>}
-      {video && <span data-screen-withheld={privateLabels ? "" : undefined}
+      {video && <span data-screen-withheld=""
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": video length stays white on a dark plate over any frame
         className="dark absolute right-1.5 bottom-1.25 flex items-center gap-0.75 rounded-lg bg-background/70 px-1 py-0.5 text-badge font-semibold text-foreground tabular-nums"><Play aria-hidden className="size-2.75 fill-current" />{timing(row.item.duration ?? 0)}</span>}
       {selected !== undefined && <span aria-hidden
@@ -239,7 +238,7 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
       data-story='spec/app/photos/viewer.md, "Story: Look at a photo or video"' data-quint="openItem"
       data-alpha-media-position={position} data-screen-label={screen.label} data-alpha-suite-control={screen.destination}
       data-screen-press-receipt="" data-screen-fully-visible="">{content}</button>
-  ) : <button {...tile} ref={focus} data-screen-withheld={privateLabels ? "" : undefined}>{content}</button>;
+  ) : <button {...tile} ref={focus} data-screen-withheld="">{content}</button>;
 });
 
 const sizes = {
