@@ -518,7 +518,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || SuiteScreenObservation.retriesWorkflowRun(profile, layer, role, label)
             || SuiteScreenObservation.clearsPhotoFilter(profile, layer, role, label)
             || SuiteScreenObservation.opensBuiltInPhotoAlbum(profile, layer, role, label)
-            || SuiteScreenObservation.opensPhotoAlbumMedia(profile, layer, role, label)
+            || SuiteScreenObservation.opensPhotoGridMedia(profile, layer, role, label)
             || (SuiteScreenObservation.APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
                 && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
                 && "photos-album-grid".equals(layer) && "button".equals(role) && "Back to albums".equals(label))

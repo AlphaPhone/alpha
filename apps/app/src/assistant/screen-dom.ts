@@ -172,7 +172,11 @@ function inViewport(element: Element, complete = false): boolean {
     const top = viewport?.offsetTop ?? 0;
     const right = left + (viewport?.width ?? view.innerWidth);
     const bottom = top + (viewport?.height ?? view.innerHeight);
-    if (scroll && (box.top < scroll.top || box.left < scroll.left || box.bottom > scroll.bottom || box.right > scroll.right)) return false;
+    if (scroll) {
+      if (box.top < scroll.top || box.left < scroll.left || box.bottom > scroll.bottom || box.right > scroll.right) return false;
+      const heading = element.closest("section")?.firstElementChild;
+      if (heading?.hasAttribute("data-screen-sticky") && box.top < heading.getBoundingClientRect().bottom) return false;
+    }
     return box.width > 0 && box.height > 0
       && box.top >= top - viewportRoundingStep(top) && box.left >= left - viewportRoundingStep(left)
       && box.bottom <= bottom + viewportRoundingStep(bottom)

@@ -2888,7 +2888,7 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Photo album", visibleItems.publicTitle());
         assertEquals(List.of("Back to albums", "Photos tools", mediaLabel, lastLabel), visibleItems.controls().stream().map(SuiteScreenObservation.Control::label).toList());
         assertEquals(new SuiteScreenObservation.Control(mediaId, "button", mediaLabel, null, false), visibleItems.controls().get(2));
-        assertTrue(SuiteScreenObservation.opensPhotoAlbumMedia(photos, visibleItems.layer(), "button", mediaLabel));
+        assertTrue(SuiteScreenObservation.opensPhotoGridMedia(photos, visibleItems.layer(), "button", mediaLabel));
         assertNull(SuiteScreenObservation.offer(otherCarrier, albumWithMedia));
         var capture = SuiteScreenObservation.profileFor(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY);
         assertNull(SuiteScreenObservation.offer(capture, albumWithMedia));
@@ -2916,6 +2916,35 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(maximum);
         assertEquals(60, maximum.controls().size());
         assertNull(SuiteScreenObservation.offer(photos, offered.replace("[]", "[" + String.join(",", controls) + "]")));
+
+        String library = "{\"role\":\"tab\",\"label\":\"Library\"}";
+        String albums = back.replace("Back to albums", "Albums").replace("button", "tab");
+        String clear = back.replace("Back to albums", "Clear filter").replace(handle, "bdeca617-7afb-4242-905f-ca38754fbceb");
+        String items = String.join(",", controls.subList(2, 58));
+        String libraryPage = offered.replace("photos-album-grid", "photos-sections").replace("[]", "[%s]");
+        String tabs = String.join(",", library, albums);
+        String tabbed = libraryPage.formatted(String.join(",", tools, tabs, clear, items));
+        String noTabs = libraryPage.replace("photos-sections", "photos-library-grid").formatted(String.join(",", tools, clear, items));
+        for (String page : List.of(tabbed, noTabs)) {
+            var grid = SuiteScreenObservation.offer(photos, page);
+            assertNotNull(grid);
+            int headerSize = page.equals(tabbed) ? 4 : 2;
+            assertEquals(maximum.controls().subList(2, 58), grid.controls().subList(headerSize, grid.controls().size()));
+            assertTrue(SuiteScreenObservation.opensPhotoGridMedia(photos, grid.layer(), "button", mediaLabel));
+            assertNull(SuiteScreenObservation.offer(otherCarrier, page));
+            assertNull(SuiteScreenObservation.offer(capture, page));
+            assertNull(SuiteScreenObservation.offer(photos, page.replace(items, media.replace(mediaLabel, "Open media in position 01"))));
+            assertNull(SuiteScreenObservation.offer(photos, page.replace(items, media.replace("\"id\":", "\"uri\":\"content://private\",\"id\":"))));
+            assertNull(SuiteScreenObservation.offer(photos, page.replace(items, media.replace("button", "field"))));
+        }
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(items, items + "," + lastMedia)));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(clear, clear.replace("Clear filter", "Open Favorites album"))));
+        String albumTabs = String.join(",", albums.replace("Albums", "Library"), library.replace("Library", "Albums"));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(tabs, albumTabs)));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(library, library.replace("}", ",\"disabled\":true}"))));
+        assertNull(SuiteScreenObservation.offer(photos, tabbed.replace(albums, library.replace("Library", "Albums"))));
+        assertNull(SuiteScreenObservation.offer(photos, libraryPage.formatted(media)));
+        assertNull(SuiteScreenObservation.offer(photos, noTabs.replace(clear, tabs)));
     }
 
     @Test public void photosNewAlbumOffersOnlyItsCurrentLocalDraft() {

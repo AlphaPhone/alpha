@@ -41,8 +41,8 @@ public final class SuiteScreenObservation {
     private static final String PHOTO_ALBUM_GRID = "photos-album-grid";
     private static final String NOTE_POSITION = "Open note in position";
     private static final Pattern NOTE_POSITION_LABEL = Pattern.compile(NOTE_POSITION + " [1-9][0-9]{0,8}");
-    private static final String PHOTO_ALBUM_MEDIA_POSITION = "Open media in position";
-    private static final Pattern PHOTO_ALBUM_MEDIA_POSITION_LABEL = Pattern.compile(PHOTO_ALBUM_MEDIA_POSITION + " [1-9][0-9]{0,8}");
+    private static final String PHOTO_MEDIA_POSITION = "Open media in position";
+    private static final Pattern PHOTO_MEDIA_POSITION_LABEL = Pattern.compile(PHOTO_MEDIA_POSITION + " [1-9][0-9]{0,8}");
     public static final String WORKFLOWS_AUTOMATION_DRAFT = "workflows-automation-draft";
     private static final Map<String, Integer> AUTOMATION_TEXT_LIMITS = Map.of("Name", 80, "Instructions", 2_000);
     private static final String WORKFLOWS_CLOCK = "workflows-clock-alarms";
@@ -666,10 +666,11 @@ public final class SuiteScreenObservation {
             && "button".equals(role) && label != null && PHOTO_BUILT_IN_ALBUMS.contains(label);
     }
 
-    public static boolean opensPhotoAlbumMedia(Profile profile, String layer, String role, String label) {
+    public static boolean opensPhotoGridMedia(Profile profile, String layer, String role, String label) {
         return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
-            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId()) && PHOTO_ALBUM_GRID.equals(layer)
-            && "button".equals(role) && label != null && PHOTO_ALBUM_MEDIA_POSITION_LABEL.matcher(label).matches();
+            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            && (PHOTO_ALBUM_GRID.equals(layer) || "photos-sections".equals(layer) || "photos-library-grid".equals(layer))
+            && "button".equals(role) && label != null && PHOTO_MEDIA_POSITION_LABEL.matcher(label).matches();
     }
 
     public static boolean opensVoicemail(Profile profile, String layer, String role, String label) {
@@ -1056,9 +1057,7 @@ public final class SuiteScreenObservation {
             if ((remindersOverview || remindersSortFilter)
                 && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
-            if (photoAlbum && !photos) return null;
-            if (photoSections && (!photos || controls.length() > 7)) return null;
-            if (photoLibrary && (!photos || controls.length() > 2)) return null;
+            if ((photoAlbum || photoSections || photoLibrary) && !photos) return null;
             if (photoLibrary && controls.length() == 0) return new Offer(revision.longValue(), layer, List.of(), "Photos");
             if ((photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
             if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
@@ -1236,6 +1235,7 @@ public final class SuiteScreenObservation {
             boolean videoSoundSeen = false;
             int scannerControls = 0;
             int browserTabPositions = 0;
+            int photoMediaPositions = 0;
             int lastEmail = 0;
             int lastMapResult = 0;
             int lastEvent = 0;
@@ -1373,8 +1373,11 @@ public final class SuiteScreenObservation {
                 boolean openPhotoAlbum = opensBuiltInPhotoAlbum(profile, layer, role, label);
                 if (PHOTO_BUILT_IN_ALBUMS.stream().anyMatch(label::equalsIgnoreCase)
                     && (!openPhotoAlbum || control.length() != 3 || id == null || disabled || consequence != null)) return null;
-                boolean photoAlbumPosition = label.stripLeading().regionMatches(true, 0, PHOTO_ALBUM_MEDIA_POSITION, 0, PHOTO_ALBUM_MEDIA_POSITION.length());
-                if (photoAlbumPosition && (!opensPhotoAlbumMedia(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
+                boolean photoPosition = label.stripLeading().regionMatches(true, 0, PHOTO_MEDIA_POSITION, 0, PHOTO_MEDIA_POSITION.length());
+                if (photoPosition) {
+                    if (!namedButton || !opensPhotoGridMedia(profile, layer, role, label)) return null;
+                    photoMediaPositions++;
+                }
                 if ((VIDEO_POSITION.equalsIgnoreCase(label.strip()) || "photos-clip-viewer".equals(layer) && "field".equals(role))
                     && (!videoPositionField(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 if (MUTE_VIDEO.equalsIgnoreCase(label) || UNMUTE_VIDEO.equalsIgnoreCase(label)) {
@@ -1607,9 +1610,9 @@ public final class SuiteScreenObservation {
                     || ((fileDestinationTitle != null || files && "Parent folder".equals(label))
                         && (fileDestinationTitle == null || id == null || disabled || consequence != null
                             || !"button".equals(role) || !("Cancel".equals(label) || readsFilesDestinationParent(profile, layer, role, label))))
-                    || (photoAlbum && !photoTools && !photoAlbumPosition && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
-                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter || openPhotoAlbum))
-                    || (photoLibrary && !(photoTools || clearPhotoFilter))
+                    || (photoAlbum && !photoTools && !photoPosition && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter || openPhotoAlbum || photoPosition))
+                    || (photoLibrary && !(photoTools || clearPhotoFilter || photoPosition))
                     || (photosApp && "Clear filter".equals(label) && !clearPhotoFilter)
                     || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
                     || ((photoSelection || photoSelectedItems || photoAlbumChooser) && (id == null || !"button".equals(role) || !photoSelectionControl(layer, label)))
@@ -1729,10 +1732,8 @@ public final class SuiteScreenObservation {
             if (lastEvent > 0 && "calendar-search".equals(layer) && !labels.contains("field Search events")) return null;
             if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
             if (pickingList && !labels.contains("press Back")) return null;
-            if (photoSections) {
-                boolean opensAlbum = allowed.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
-                if (opensAlbum ? !activePhotoAlbums(allowed) : allowed.size() > 4) return null;
-            }
+            if (photoSections && !validPhotoSections(allowed, photoMediaPositions)) return null;
+            if (photoLibrary && allowed.size() - photoMediaPositions > 2) return null;
             if (fileDestinationTitle != null && !labels.contains("press Cancel")) return null;
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
@@ -1783,8 +1784,16 @@ public final class SuiteScreenObservation {
         }
     }
 
-    private static boolean activePhotoAlbums(List<Control> controls) {
-        return controls.stream().anyMatch(control -> "Albums".equals(control.label()) && control.id() == null && !control.disabled())
+    private static boolean validPhotoSections(List<Control> controls, int mediaPositions) {
+        boolean opensAlbum = controls.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
+        if (mediaPositions > 0) {
+            return !opensAlbum && controls.size() - mediaPositions <= 4
+                && controls.stream().anyMatch(control -> "Library".equals(control.label()) && control.id() == null && !control.disabled())
+                && controls.stream().anyMatch(control -> "Albums".equals(control.label()) && control.id() != null);
+        }
+        if (!opensAlbum) return controls.size() <= 4;
+        return controls.size() <= 7
+            && controls.stream().anyMatch(control -> "Albums".equals(control.label()) && control.id() == null && !control.disabled())
             && controls.stream().noneMatch(control -> "Library".equals(control.label()) && control.id() == null);
     }
 

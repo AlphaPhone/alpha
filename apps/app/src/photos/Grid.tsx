@@ -211,6 +211,7 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
   return (
     <button ref={screen ? (button) => { focus(button); return screen.bind(button); } : focus} type="button"
       data-alpha-media-key={number} data-alpha-media-position={screen ? position : undefined} aria-label={name} aria-pressed={selected}
+      data-story={screen ? 'spec/app/photos/viewer.md, "Story: Look at a photo or video"' : undefined} data-quint={screen ? "openItem" : undefined}
       data-screen-label={screen?.label} data-alpha-suite-control={screen?.destination}
       data-screen-press-receipt={screen ? "" : undefined} data-screen-fully-visible={screen ? "" : undefined}
       data-screen-withheld={privateLabels && !screen ? "" : undefined}
@@ -414,7 +415,7 @@ export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, den
       onTouchStart={startPinch} onTouchMove={movePinch} onTouchEnd={endPinch} onTouchCancel={letGoPinch}>
       {groups.map(({ label, items, lines }, index) => (
         <section key={label} ref={index === 0 ? placeAnchor : undefined} aria-label={label || "Photos"}>
-          {label && <header className="sticky top-0 z-10 -mx-3 flex items-baseline justify-between gap-2 bg-background px-4 pt-2.5 pb-2"><h2 className="text-base font-semibold">{label}</h2><span className="text-xs text-muted-foreground tabular-nums">{items.length}</span></header>}
+          {label && <header data-screen-sticky="" className="sticky top-0 z-10 -mx-3 flex items-baseline justify-between gap-2 bg-background px-4 pt-2.5 pb-2"><h2 className="text-base font-semibold">{label}</h2><span className="text-xs text-muted-foreground tabular-nums">{items.length}</span></header>}
           {lines.map(({ line, members, index }) => {
             const first = line[0]?.number ?? 0;
             const present = (visibleLines === undefined ? index < thumbnailBatch : visibleLines === null || visibleLines.has(first))
