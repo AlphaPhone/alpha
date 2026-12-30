@@ -145,6 +145,7 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         self.assertIn('result.user != request.userHandle', saved)
         self.assertIn('actionIntentCreator.createAddToChat(result, request.packageNameString, checkEditor)', saved)
         self.assertIn('if (!draft.stillCurrent() || !draftIsCurrent())', saved)
+        self.assertIn('AlphaScreenshotActionPolicy.putEditorClaim(intent, claim, draft.at)', saved)
         self.assertIn('context.startServiceAsUser(intent, result.user)', saved)
         self.assertIn('Activity.RESULT_CANCELED -> offerDraft(result, draft, checkEditor = false)', saved)
         self.assertIn('if (answered) return', saved)

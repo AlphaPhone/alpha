@@ -45,7 +45,9 @@ receipts.
      Edit. Failure leaves the normal shelf in place without a retry or chooser.
    - On Core, the explicit `.overlay.AlphaSavedScreenshotService` has first
      access for the open editor. It receives the monotonic request time and a
-     one-shot `ResultReceiver`. Only an explicit `RESULT_CANCELED` indicating
+     one-shot `ResultReceiver`. The intent carries the framework receiver so
+     Core can answer without loading a private SystemUI class. Only an explicit
+     `RESULT_CANCELED` indicating
      no active editor permits a fallback. No response, an unknown result or a
      duplicate response never starts a second handoff.
    - Without that service or after its explicit decline, SystemUI resolves
@@ -70,6 +72,11 @@ python3 fetch.py
 python3 prepare.py
 python3 test_screenshot_action.py
 ```
+
+On an Android build with this patch applied, run `atest AlphaScreenshotClaimTest`
+to check both editor replies through a framework-only extras class loader.
+The test exercises the Android parcel boundary. Verifying that the system
+keys create one removable draft still requires the running Alpha image.
 
 For read-only source admission on a reviewed `frameworks/base` checkout:
 

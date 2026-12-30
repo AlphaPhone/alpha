@@ -4,7 +4,7 @@
   "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
   "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
   "patch": "alpha-screenshot-action.patch",
-  "patchSha256": "75b3b8df6018a1507718d11aa41efa0a659862a2b48daa1ec7162c01acd0b101",
+  "patchSha256": "4ed3a4f4a2f584067c6cb7b531add6bf765c40897fd1891930c864232d93bbbf",
   "files": [
     {
       "path": "core/java/android/window/ScreenCaptureInternal.java",
@@ -24,7 +24,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/AlphaScreenshotActionPolicy.java",
       "beforeSha256": null,
-      "afterSha256": "9cd475581fb93fa9ab37e6860e03bc9fe20d22eab5fbba50484ef9ac2c5c79aa"
+      "afterSha256": "8162c01e6d7972020b618f98ffc74bdfb21a5b7886ef4959972428ede9a9352b"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsController.kt",
@@ -34,7 +34,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotActionsProvider.kt",
       "beforeSha256": "20308e68529a7ccd788a4e40d5ac61e99329aedba1036473e6f6c3d7554d6029",
-      "afterSha256": "f84cf97f83ef5d99a64a0be1c641d3114129c959c37372a276a5d00b0d4296f2"
+      "afterSha256": "751eef5d4e2a75657c329fd7a99b2c930ccfc5c237ca0bceea8dd09ae21f4186"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/ScreenshotData.kt",
@@ -50,6 +50,11 @@
       "path": "packages/SystemUI/src/com/android/systemui/screenshot/policy/ScreenshotPolicy.kt",
       "beforeSha256": "1b14348bbcb9f8e5d6efb1126eafa434b47673f2f00181af163e836f9eb524b1",
       "afterSha256": "939ac8f316b45a6a28c72d01cfce2279a0f46a58c217863b911b9c9b63bb082d"
+    },
+    {
+      "path": "packages/SystemUI/tests/src/com/android/systemui/screenshot/AlphaScreenshotClaimTest.java",
+      "beforeSha256": null,
+      "afterSha256": "783b2a4c3e06e29ba3dd0eb3b4bb1c723448c5665635fcd9074ecd8df6ed2bd2"
     },
     {
       "path": "services/core/java/com/android/server/wm/AlphaScreenshotExclusionPolicy.java",
