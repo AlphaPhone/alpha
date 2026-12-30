@@ -2039,10 +2039,14 @@ final class AlphaNativeScreen {
             && current(offered.target()) && selectionCurrent(offered.target(), offered.offer(), offered.selection());
     }
 
+    private static String activeContext(Offer offer) {
+        return offer.selectionVisit() == null ? null : AlphaContextRegistryService.currentActiveContextJson();
+    }
+
     private static boolean selectionCurrent(Target target, Offer offer, JSONObject selected) {
         if (selected == null) return true;
         var current = selectedObjectFromActiveContext(target.app().activity().getPackageName(), offer,
-            AlphaContextRegistryService.currentActiveContextJson(), System.currentTimeMillis());
+            activeContext(offer), System.currentTimeMillis());
         return current != null && selected.toString().equals(current.toString());
     }
 
@@ -2061,8 +2065,8 @@ final class AlphaNativeScreen {
         }
         Prefetched captured = prefetched;
         prefetched = null;
-        if (captured != null && lease == captured.lease() && hasLease(lease.id())) {
-            if (!captured.current().getAsBoolean()) {
+        if (captured != null) {
+            if (lease != captured.lease() || !captured.current().getAsBoolean() || !hasLease(captured.lease().id())) {
                 clearLease();
                 reply.accept(new JSONObject());
                 return;
@@ -2073,7 +2077,9 @@ final class AlphaNativeScreen {
         clearLease();
         requestOffer(target, live, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
-                lease = newLease(target, offer, SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS, null);
+                var selected = selectedObjectFromActiveContext(target.app().activity().getPackageName(), offer,
+                    activeContext(offer), System.currentTimeMillis());
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS, selected);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
@@ -2106,10 +2112,7 @@ final class AlphaNativeScreen {
             }
             try {
                 long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : SuiteScreenObservation.ACTION_TURN_LIMIT_MS);
-                boolean shareContext = offer.selectionVisit() != null && unlockedOwner() && !PasswordSurfaces.visible()
-                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0;
-                String activeContextJson = shareContext ? AlphaContextRegistryService.currentActiveContextJson() : null;
-                var context = metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis());
+                var context = metadata(offer, target.app().activity().getPackageName(), activeContext(offer), System.currentTimeMillis());
                 var selected = context.getJSONObject("observation").optJSONObject("selectedObject");
                 if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires, selected);
@@ -2365,8 +2368,7 @@ final class AlphaNativeScreen {
         Consumer<Boolean> reply, Runnable unconfirmed) {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
-        if (offered == null || operation == null || !offered.id().equals(operation.lease())
-            || SystemClock.elapsedRealtime() >= offered.expires() || !current(offered.target()) || cancelAction != null || cameraTransition != null) {
+        if (offered == null || operation == null || !hasLease(operation.lease()) || cancelAction != null || cameraTransition != null) {
             reply.accept(false);
             return;
         }
