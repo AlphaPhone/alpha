@@ -266,6 +266,7 @@ export function ChatComposer({
         <Textarea
           ref={fieldRef}
           data-alpha-suite-control={offersDraft ? "" : undefined}
+          data-consequence={offersDraft ? "destructive" : undefined}
           aria-label={fieldLabel}
           placeholder={placeholder}
           rows={1}
