@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.awaitConnectionAttempt
 import ai.alphacompute.nativeapp.common.ipc.retryWhileWaiting
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenDock
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.dockInsetPx
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -138,10 +139,10 @@ fun Modifier.ownerComposerPadding(visit: Any, clearance: Dp): Modifier {
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun rememberAppBarOwnerInsets(visit: Any): WindowInsets {
+fun rememberAppBarOwnerInsets(visit: Any, dock: ScreenDock = ScreenDock.STOWED_ABOVE_BAR): WindowInsets {
     val density = LocalDensity.current
     val nav = WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.displayCutout).getBottom(density)
-    val bottom = dockInsetPx(nav, density.density, aboveAppBar = true)
+    val bottom = dockInsetPx(nav, density.density, dock)
     return rememberOwnerIme(visit).union(WindowInsets(bottom = bottom))
 }
 
@@ -266,7 +267,7 @@ fun AlphaSearchTriggerPill(
 fun alphaSheetInsets(): WindowInsets {
     val density = LocalDensity.current
     val system = WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.displayCutout)
-    val dock = dockInsetPx(system.getBottom(density), density.density, aboveAppBar = false)
+    val dock = dockInsetPx(system.getBottom(density), density.density, ScreenDock.WIDE)
     return system.union(rememberOwnerIme(Unit)).union(WindowInsets(bottom = dock))
 }
 

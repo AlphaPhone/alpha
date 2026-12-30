@@ -559,7 +559,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aCoreScreenTurnDoesNotReopenItsDeadlineWhilePreparingAnAction() throws JSONException {
         var visible = new AtomicBoolean(true);
         var shown = new AtomicBoolean(false);
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", () -> true, visible::get,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title",
+            new AlphaNativeScreen.Description(new JSONObject(), "Photos", visible::get), () -> true, visible::get,
             ignored -> {}, (title, detail, callback) -> shown.set(true), () -> () -> {});
         ShadowSystemClock.advanceBy(Duration.ofMillis(127_600));
         assertTrue(turn.onScreen());
@@ -618,7 +619,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aNoteDraftReviewIsOnlyForTheExactOfferedEditAndCanRunOnce() throws JSONException {
         var choose = new AtomicReference<Consumer<Boolean>>();
         var results = new ArrayList<Boolean>();
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true, () -> true,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title",
+            new AlphaNativeScreen.Description(new JSONObject(), "Notes", () -> true), () -> true, () -> true,
             ignored -> {}, (title, detail, callback) -> choose.set(callback), () -> () -> {});
         var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
             .put("label", "Title").put("value", "First draft");

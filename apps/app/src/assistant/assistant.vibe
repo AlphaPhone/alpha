@@ -344,13 +344,6 @@ function messagingPlatformOf(view: View | undefined): MessagingPlatform | undefi
   return view === "Telegram" ? "Telegram" : view === "Slack" ? "Slack" : view === "Signal" ? "Signal" : undefined
 }
 
-function showingPlatform(shown: Conversation.Showing): MessagingPlatform | undefined {
-  return match (shown) {
-    when { tag: "App", let view }: messagingPlatformOf(view);
-    default: undefined;
-  }
-}
-
 function messagingAppOf(platform: MessagingPlatform | undefined): Locator.MessagingApp {
   return platform === "Telegram" ? "OnTelegram" : platform === "Slack" ? "OnSlack" : platform === "Signal" ? "OnSignal" : "NoMessaging"
 }
@@ -359,12 +352,17 @@ function shareOf(platform: MessagingPlatform): Prefs.Share {
   return platform === "Telegram" ? "TelegramContext" : platform === "Slack" ? "SlackContext" : "SignalContext"
 }
 
-function screenShareAllowed(platform: MessagingPlatform | undefined, prefs: Prefs.Preferences): boolean {
-  return platform === undefined || Prefs.allows(prefs, shareOf(platform))
+function screenSharing(shown: Conversation.Showing, prefs: Prefs.Preferences) {
+  const platform = shown.tag === "App" ? messagingPlatformOf(shown.view) : undefined
+  return {
+    platform,
+    shareAllowed: platform === undefined || Prefs.allows(prefs, shareOf(platform)),
+    askBeforeActing: Prefs.asksBeforeActing(prefs, "WebAction"),
+  }
 }
 
 effect function screenReadingAllowed(context: Conversation.Context): boolean!!Prefs.Machine {
-  return !screenSensitive(viewOf(context.showing), context.sensitive || !screenShareAllowed(showingPlatform(context.showing), try (try Prefs.Machine).get()))
+  return !screenSensitive(viewOf(context.showing), context.sensitive || !screenSharing(context.showing, try (try Prefs.Machine).get()).shareAllowed)
 }
 
 const wireChatHeight: Record<Locator.ChatHeight, ChatHeight> = {
@@ -381,7 +379,7 @@ function observed(
   context: Conversation.Context,
   location: LocationObservation | undefined,
   bridge: MessagingBridgeApi,
-  prefs: Prefs.Preferences,
+  sharing: ReturnType<typeof screenSharing>,
   reviewWaits: boolean,
   selected?: RendererNote | CalendarObject | MapsSelected | SmsSelection["observation"] | ReturnType<typeof documentObservation> | { readonly kind: "settings"; readonly id: string },
   front?: PageInFront,
@@ -392,9 +390,8 @@ function observed(
   ownerWords?: string,
 ) {
   if (!told) return undefined
-  const platform = showingPlatform(context.showing)
-  const shareAllowed = screenShareAllowed(platform, prefs)
-  const raw = platform === undefined ? undefined : bridge.contextOf(platform)
+  const { platform, shareAllowed, askBeforeActing } = sharing
+  const raw = platform === undefined || !shareAllowed ? undefined : bridge.contextOf(platform)
   const bounded = boundedMessagingContext(raw)
   const peer = { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }
   const sendMessaging = platform !== undefined
@@ -415,7 +412,7 @@ function observed(
       view, revision: context.revision, sensitive, timeZone,
       ...(sensitive || context.day <= 0 ? {} : { calendarDay: { date: dateOfDay(context.day), timeZone } }),
       ...(selectedObject === undefined ? {} : { selectedObject }),
-      ...(location === undefined ? {} : { location }),
+      ...(sensitive || location === undefined ? {} : { location }),
       ...(carriesChatHeight ? { chatHeight } : {}),
     },
     ...(front === undefined || sensitive ? {} : { browserPage: front.page }),
@@ -423,7 +420,6 @@ function observed(
     ...(carriesEmail && email !== undefined ? { reviewedEmail: email } : {}),
     ...(carriesTranscript ? { useSelectedVoiceNoteTranscript: true } : {}),
   }, { optionalFields: told })
-  const askBeforeActing = Prefs.asksBeforeActing(prefs, "WebAction")
   const withMessaging = sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
   return { metadata: askBeforeActing ? { ...withMessaging, askBeforeActing: true } : withMessaging, captured: encoded.screen === undefined ? undefined : screen }
 }
@@ -489,7 +485,7 @@ effect function safariFrontOf(revision: number, now: number): (PageInFront | und
   const url = status?.activeTabUrl ?? undefined
   if (url === undefined || !url.startsWith("https://") || isSensitiveSafariUrl(url)) return undefined
   const pages = safari.capturedPages(status?.activeTabTitle ?? "", 1) catch () => []
-  const summary = pages[0]?.summary ?? ""
+  const summary = pages.find((page) => page.url === url)?.summary ?? ""
   const rev = String(revision)
   const decoded = remoteBrowserPage({
     tabId: "safari-active",
@@ -534,6 +530,7 @@ effect function turnRead(locate: boolean, words?: string): TurnRead!!(Shell | Lo
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
+  readonly atSend?: TurnContext!!
   readonly metadata: (TurnContext & { readonly askBeforeActing?: boolean; readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
   readonly captured: CapturedScreen | undefined
   readonly sms: MessageSmsRequest | undefined
@@ -546,21 +543,25 @@ const noteFolderUtterance = /\b(?:notes?|folders?|notebooks?|save|write\s+(?:tha
 
 effect function screenTold(told: boolean, context: Conversation.Context, reviewWaits: boolean, reading: TurnRead, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer, ownerWords?: string): ScreenTold!!ScreenContext {
   const bridge = try MessagingBridge
-  const prefState = try (try Prefs.Machine).get()
+  const prefs = try Prefs.Machine
+  const prefState = try prefs.get()
   const shellState = try (try Shell).get()
   const layerState = try (try Layers).get()
   const dockState = try (try Dock.Machine).get()
-  const overlayContext = currentSurface().mode === "overlay" ? (try OverlayScreen).snapshot() : undefined
+  const overlay = currentSurface().mode === "overlay" ? try OverlayScreen : undefined
+  const overlayContext = overlay?.snapshot()
   const chatHeight = wireChatHeight[Locator.chatHeightOf(
     shellState.assistant,
     Dock.chatHidden(shellState, dockState.stow),
   )]
   const view = viewOf(context.showing)
-  const seeSelection = told && !context.sensitive
+  const sharing = screenSharing(context.showing, prefState)
+  const seeSelection = told && !context.sensitive && sharing.shareAllowed
   const wantsNotesFolders = seeSelection && !reading.opening && (view === "notes" || ownerWords === undefined || noteFolderUtterance.test(ownerWords))
   const browserShareAllowed = Prefs.allows(prefState, "BrowserPage")
   const now = try (try Time).now()
-  const isOverlay = currentSurface().mode === "overlay"
+  const isOverlay = overlay !== undefined
+  const readPage = seeSelection && view === "browser" && attachedPage === undefined && browserShareAllowed
   const [nativeScreen, seen, selection, file, place, localFront, folders, status] = try Effect.all([
     seeSelection && isOverlay ? getNativeScreen() : succeed(undefined),
     seeSelection && view === "notes"
@@ -570,13 +571,13 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     seeSelection && view === "files" ? effect { return try (try FileContext).selected() } : succeed(undefined),
     // spec/app/assistant/context.md, "Story: Let my agent see what Maps shows when I ask about it"
     seeSelection && view === "maps" ? effect { return try (try MapsContext).selected() } : succeed(undefined),
-    seeSelection && view === "browser" ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
+    readPage ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
     wantsNotesFolders ? notesFolders() : succeed(undefined),
     seeSelection ? phoneStatus(ownerWords, reading.opening) : succeed(undefined),
   ], { concurrency: "unbounded" })
   const [attachment, safariFront] = try Effect.all([
     file === undefined ? succeed(undefined) : effect { return try (try FileContext).read(file) },
-    localFront === undefined && seeSelection && view === "browser" && browserShareAllowed ? safariFrontOf(context.revision, now) : succeed(undefined),
+    localFront === undefined && readPage ? safariFrontOf(context.revision, now) : succeed(undefined),
   ], { concurrency: "unbounded" })
   const sensitive = screenSensitive(view, context.sensitive, nativeScreen)
   const location = !seeSelection || reading.opening ? undefined : try whereabouts(reading.locationTicket, sensitive)
@@ -588,18 +589,38 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   const note = (seen?.kind === "saved-note" && !context.selected ? undefined : seen) ?? remoteNote
   const event = seeSelection && view === "calendar" && context.selected ? subjectNow().event : undefined
   const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
-  const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, browserShareAllowed, now) : undefined)
-  const observation = observed(told, context, location, bridge, prefState, reviewWaits, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight, nativeScreen, attachment?.mimeType === "text/plain" ? undefined : ownerWords)
+  const front = explicitFront ?? localFront ?? safariFront ?? (readPage ? remoteFrontOf(overlayContext, context.revision, browserShareAllowed, now) : undefined)
+  const observation = observed(told, context, location, bridge, sharing, reviewWaits, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight, nativeScreen, attachment?.mimeType === "text/plain" ? undefined : ownerWords)
   const turnContext = observation?.metadata
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
-  const foldered = turnContext === undefined ? undefined : {
+  const optional = turnContext?.observation?.sensitive === false ? {
+    ...(folders === undefined ? {} : { notesFolders: folders }),
+    ...(status !== undefined && Locator.sendsPhoneStatus(turnContext.observation.sensitive, true, {
+      takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined,
+    }) ? { phoneStatus: status } : {}),
+  } : {}
+  const metadata = turnContext === undefined ? undefined : {
     ...turnContext,
     ...(agenda === undefined ? {} : { clientDevice: { calendarAgendaSource: agenda } }),
-    ...(folders === undefined ? {} : { notesFolders: folders }),
+    ...optional,
   }
-  const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(sensitive, true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
-  return { metadata, captured: observation?.captured, sms, attachment }
+  const result = { metadata, captured: observation?.captured, sms, attachment }
+  if (metadata?.observation?.sensitive !== false
+    || (attachedPage === undefined && view !== "browser" && sharing.platform === undefined)) return result
+  const atSend = effect {
+    const latest = try prefs.get()
+    const permission = screenSharing(context.showing, latest)
+    const allowed = permission.shareAllowed && (explicitFront !== undefined || front === undefined || Prefs.allows(latest, "BrowserPage"))
+    if (allowed && (localFront === undefined || localFront.current()) && overlay?.snapshot() === overlayContext
+      && !screenSensitive(view, context.sensitive, nativeScreen)) return metadata
+    return {
+      observation: { view, revision: context.revision, sensitive: true },
+      ...(metadata.reviewedEmail === undefined ? {} : { reviewedEmail: metadata.reviewedEmail }),
+      ...(permission.askBeforeActing || sharing.askBeforeActing ? { askBeforeActing: true } : {}),
+    }
+  }
+  return { ...result, atSend }
 }
 
 // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"
@@ -619,7 +640,7 @@ export const spokenScreen = started(effect {
   const changes = Stream.mergeAll([Stream.as(chats.changes, undefined), Stream.as(conversation.changes, undefined), Stream.as(composer.changes, undefined), boardChanges(board)], { concurrency: "unbounded" })
   memory.chat = { context: chatContext, writer, free, changes, begin: (session, turn, current) => Effect.provideContext(spokenChat(session, turn, current), chatContext) }
   memory.screen = (shown, reviewWaits, ownerWords) => Effect.provideContext(effect {
-    const reading = try turnRead(!shown.sensitive, ownerWords)
+    const reading = try turnRead(try screenReadingAllowed(shown), ownerWords)
     return try screenTold(true, shown, reviewWaits, reading, undefined, undefined, undefined, ownerWords)
   }, context)
   memory.screenAllowed = (shown) => Effect.provideContext(screenReadingAllowed(shown), context)
@@ -1128,7 +1149,6 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   ticket: number,
   text: string,
   context: Conversation.Context,
-  attachedPage: unknown,
   openFile: F | undefined,
   files: readonly { readonly id: string }[],
   captured: Parameters<typeof screenReadCommand>[1],
@@ -1145,8 +1165,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   const attachesOpenFile = Locator.sendsOpenDocument("Typed", {
     filesShowing, readable: readableOpenFile !== undefined, sensitive: context.sensitive, currentTurn: true,
   })
-  const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.reviewed === undefined))
-    && attachedPage === undefined && !attachesOpenFile
+  const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.reviewed === undefined)) && !attachesOpenFile
   const screenRead = plainScreen ? mountedRead ?? screenReadCommand(text, captured, context.showing) : undefined
   const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
     && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
@@ -1303,19 +1322,20 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     if (known === undefined || (text.trim() === "" && files.length === 0 && !held.mail && !held.transcript) || (held.quote > 0 && quoted === undefined) || expectedFiles !== files.length) {
       return try endRefused(queue, ticket, false)
     }
-    const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
     const attachedPage = request === undefined && sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
+    const plainWords = choice === undefined && request === undefined && attachedPage === undefined
+      && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
     const views = try Views
     const shownViews = try views.shown()
     if (!(try ownsSeat(board, seat))) return try endRefused(queue, ticket, false)
-    const reading = try turnRead(choice === undefined && told && !context.sensitive, request !== undefined && reviewed === undefined ? text : plainWords)
+    const reading = try turnRead(choice === undefined && told && (try screenReadingAllowed(context)), request !== undefined && reviewed === undefined ? text : plainWords)
     const review = try MediaReview
     const transcript = staged?.transcript
     const needsStructured = held.mail || held.transcript || attachedPage !== undefined
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     const view = viewOf(context.showing)
     const surface = currentSurface().mode
-    const candidate = told && plainWords !== undefined && attachedPage === undefined && localPanel === undefined
+    const candidate = told && plainWords !== undefined && localPanel === undefined
       && !context.sensitive && view !== "files" && (surface === "launcher" || surface === "integrated")
       && publicScreenFocus(plainWords, view) !== undefined ? try conversation.get() : undefined
     const mounted = candidate?.observing === true && candidate.context.revision === context.revision && !candidate.context.sensitive
@@ -1352,7 +1372,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
     const turnScreen: ScreenTold = local === undefined
-      ? try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, reading, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
+      ? try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, reading, transcript?.offered, mailReview.email, attachedPage?.offered, plainWords)
       : { captured: mounted, metadata: undefined, sms: undefined, attachment: undefined }
     const { metadata: screen, captured, sms, attachment: openFile } = turnScreen
     const visit = screenVisit(captured, choice === undefined && request === undefined ? text : "")
@@ -1379,7 +1399,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
     // spec/app/assistant/index.md, "A screen command from Messages, Phone or Contacts can finish on this phone"
     const { readableOpenFile, attachesOpenFile, command, finish } = phoneCommandForTurn(
-      plainWords, request, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn, local,
+      plainWords, request, current, ticket, text, context, openFile, files, captured, localPanel, pendingBeforeTurn, local,
     )
     if (local !== undefined && command?.kind !== "screen") return try endRefused(queue, ticket, true)
     const mine = outgoingLine(ticket, text, quoted?.text, files, command !== undefined)
@@ -1441,14 +1461,20 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const store = try KeyValueStore.KeyValueStore
     const mark = { revision: currentComposer.draft.base, length: board.outgoing.length }
     const sent = effect (direct: boolean) => {
+      const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
+      const outgoing = turnScreen.atSend === undefined ? screen : try turnScreen.atSend
+      if (attachedPage !== undefined) {
+        const active = try conversation.get()
+        if (outgoing?.browserPage === undefined || board.snapshot().page !== attachedPage || board.draftSeat !== seat
+          || active.context.sensitive || active.context.revision !== context.revision) return "PageUnavailable" as const
+      }
       const metadata = {
-        ...screen,
+        ...outgoing,
         ...(choice !== undefined && told ? { askBeforeActing: true } : {}),
         ...(effectiveTold ? delivery(views.clientId, shownViews, direct ? "direct-files-v1" : undefined) : {}),
         ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
         ...(quoted === undefined ? {} : { replyToMessageId: quoted.id }),
       }
-      const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
       const stopWaiting = marked === undefined ? undefined : (try Turns).beforePost(text, (id) => Effect.runPromise(keepSendKey(store, marked, { ...mark, id })))
       const posting = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(headers === undefined ? {} : { headers }) }))
       const withMaps = currentSurface().mode !== "overlay" && context.showing.tag === "App" && context.showing.view === "Maps" && !context.sensitive
@@ -1470,8 +1496,13 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
     if (targetsFiber !== undefined) try addFinalizer(() => Fiber.interrupt(targetsFiber))
     const first = try sent(asksDirect)
-    const directFiles = asksDirect && !resendWithoutMode(first, asksDirect)
-    const result = directFiles || !asksDirect ? first : try sent(false)
+    const resend = first !== "PageUnavailable" && asksDirect && resendWithoutMode(first, asksDirect)
+    const result = resend ? try sent(false) : first
+    if (result === "PageUnavailable") {
+      board.drop(pageTicket, mine)
+      return try endRefused(queue, ticket, true, Conversation.canRefuse(try conversation.get(), ticket))
+    }
+    const directFiles = asksDirect && !resend
     const untold = result?.kind === "Replied" ? try untoldReplied(known.record.id, result.reply, !(try Turns).streamed(result.clientMessageId)) : []
     if (!(try seatStillRunning(board, seat))) { Queue.offerUnsafe(queue, { type: "lose", ticket }); Queue.endUnsafe(queue); return }
     const event = ended(ticket, wasHeard(), result)
@@ -1498,7 +1529,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         ? [undefined, undefined]
         : try Fiber.join(targetsFiber)
       try settleReplied({
-        newNote: plainWords !== undefined && !context.sensitive && attachedPage === undefined && openFile === undefined
+        newNote: plainWords !== undefined && !context.sensitive && openFile === undefined
           && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),
         ticket, told: choice === undefined && (told || lateSupport), context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn,

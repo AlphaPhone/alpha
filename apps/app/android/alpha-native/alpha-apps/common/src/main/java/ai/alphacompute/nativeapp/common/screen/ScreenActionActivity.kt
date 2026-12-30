@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.common.screen
 
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.ForegroundSystemSheet
+import ai.alphacompute.ipc.NativeSelection
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import android.app.DirectAction
@@ -25,12 +26,31 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+
+private const val SELECTION_VISIT = "selectionVisit"
+
+private fun ForegroundContextSnapshot.selectionLayer(): String? {
+    val selected = selectedObject ?: return null
+    if (sensitive || !NativeSelection.accepts(
+            view, screen, selected.kind, selected.id, selected.revision, selected.accountId,
+            selected.sourceRevision, selected.occurrenceId,
+        )
+    ) return null
+    return when (screen) {
+        "editor" -> "notes-editor"
+        "event_detail" -> "calendar-event-detail"
+        "place-detail" -> "maps-place-detail"
+        "directions" -> "maps-directions"
+        else -> null
+    }
+}
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 internal class TopResumedContext(
@@ -41,6 +61,20 @@ internal class TopResumedContext(
     var visit by mutableStateOf<Visit?>(null)
         private set
     private var published: AlphaContextPublisher? = null
+
+    private class Selection(
+        val snapshot: ForegroundContextSnapshot,
+        val layer: String,
+        val matches: () -> Boolean,
+        var witness: String?,
+    ) {
+        fun registered(): ForegroundContextSnapshot {
+            val id = witness ?: return snapshot
+            return snapshot.copy(metadata = snapshot.metadata + (SELECTION_VISIT to id))
+        }
+    }
+
+    private var selection: Selection? = null
 
     fun setTopResumed(top: Boolean, topSinceNanos: Long = 0L) {
         if (top == (visit != null)) return
@@ -53,6 +87,7 @@ internal class TopResumedContext(
         val secure = secureWindow()
         if (secure == from.secure) return
         visit = Visit(from.topSinceNanos, secure, from.foreground)
+        selection = null
         if (secure) published?.protectCurrentVisit(from.topSinceNanos)
         retireOffers()
     }
@@ -67,19 +102,53 @@ internal class TopResumedContext(
         publisher: AlphaContextPublisher,
         snapshot: ForegroundContextSnapshot?,
         force: Boolean = false,
+        selectionMatches: (() -> Boolean)? = null,
     ) {
         windowChanged()
         if (from !== visit || (from.secure && snapshot?.sensitive == false)) return
         if (publisher !== published) release()
         if (snapshot == null) {
+            published?.let(::clear)
+            return
+        }
+        published = publisher
+        val previous = selection
+        selection = if (selectionMatches == null) null else snapshot.selectionLayer()?.let { layer ->
+            val same = previous?.takeIf { it.snapshot == snapshot && it.matches() }
+            val token = if (selectionMatches()) same?.witness ?: UUID.randomUUID().toString() else null
+            Selection(snapshot, layer, selectionMatches, token)
+        }
+        if (previous?.witness != selection?.witness) retireOffers()
+        publisher.publish(selection?.registered() ?: snapshot, from.topSinceNanos, force)
+    }
+
+    fun frameChanged() {
+        val bound = selection ?: return
+        val current = visit ?: return
+        if (!bound.matches()) {
+            if (bound.witness == null) return
+            bound.witness = null
             published?.clear()
-        } else {
-            published = publisher
-            publisher.publish(snapshot, from.topSinceNanos, force)
+        } else if (bound.witness == null) {
+            bound.witness = UUID.randomUUID().toString()
+            published?.publish(bound.registered(), current.topSinceNanos)
         }
     }
 
+    fun selectionVisit(offer: ScreenActions.Offer): String? = selection?.takeIf {
+        it.snapshot.view == offer.view && it.layer == offer.layer && it.matches()
+    }?.witness
+
+    fun clear(publisher: AlphaContextPublisher) {
+        if (published === publisher && selection != null) {
+            selection = null
+            retireOffers()
+        }
+        publisher.clear()
+    }
+
     private fun release() {
+        selection = null
         published?.clear(release = true)
         published = null
     }
@@ -100,6 +169,8 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     protected open fun screenDescription(state: State): Bundle? = null
     protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
 
+    protected fun clearScreenContext(publisher: AlphaContextPublisher) = screenContext.clear(publisher)
+
     protected fun reportScreenContext(
         publisher: AlphaContextPublisher,
         snapshot: ForegroundContextSnapshot,
@@ -116,11 +187,15 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         snapshot: ForegroundContextSnapshot?,
         source: Any? = null,
         force: Boolean = false,
+        selectionMatches: ((State) -> Boolean)? = null,
         current: () -> Boolean = { true },
     ) {
         val visit = screenContext.visit ?: return
         LaunchedEffect(visit, publisher, resumed, snapshot, source) {
-            screenContext.publish(visit, publisher, snapshot?.takeIf { resumed && current() }, force = force)
+            screenContext.publish(
+                visit, publisher, snapshot?.takeIf { resumed && current() }, force,
+                selectionMatches?.let { matches -> { current() && rendered?.let(matches) == true } },
+            )
         }
     }
 
@@ -141,11 +216,13 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     protected fun keyboardViewportBottom() = window.decorView.height - (ownerImeAtBlur ?: keyboardInset())
 
+    protected open val screenDock: ScreenDock = ScreenDock.WIDE
+
     protected fun rowViewportBottom(): Float {
         val root = window.decorView
         val bars = WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
         val nav = ViewCompat.getRootWindowInsets(root)?.getInsetsIgnoringVisibility(bars)?.bottom ?: 0
-        return rowViewportBottomPx(root.height, nav, keyboardViewportBottom(), resources.displayMetrics.density)
+        return rowViewportBottomPx(root.height, nav, keyboardViewportBottom(), resources.displayMetrics.density, screenDock)
     }
 
     private fun retireScreenOffer() {
@@ -154,8 +231,10 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 
     protected fun screenRendered(state: State?) {
-        if (rendered !== state) retireScreenOffer()
+        if (rendered === state) return
+        retireScreenOffer()
         rendered = state
+        screenContext.frameChanged()
     }
 
     override fun startActivity(intent: Intent, options: Bundle?) {
@@ -217,7 +296,8 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
         val offer = if (caller == null || cancellationSignal.isCanceled) null else screenActions.offer(caller, state)
         val description = if (offer == null) null else state?.let(::screenDescription)
-        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target, description) }.orEmpty())
+        val selectionVisit = offer?.let(screenContext::selectionVisit)
+        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target, description, selectionVisit) }.orEmpty())
     }
 
     final override fun onPerformDirectAction(
@@ -267,9 +347,15 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         return caller
     }
 
-    private fun screenDirectAction(offer: ScreenActions.Offer, target: ScreenActions.Target, description: Bundle?): DirectAction =
+    private fun screenDirectAction(
+        offer: ScreenActions.Offer,
+        target: ScreenActions.Target,
+        description: Bundle?,
+        selectionVisit: String?,
+    ): DirectAction =
         DirectAction.Builder(target.id).setLocusId(LocusId(offer.layer)).setExtras(Bundle().apply {
             if (description != null) putAll(description)
+            if (selectionVisit != null) putString(SELECTION_VISIT, selectionVisit)
             putString("protocol", "ai.alphacompute.screen.v1")
             putString("view", offer.view)
             putString("layer", offer.layer)
@@ -293,18 +379,24 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 }
 
-internal fun dockInsetPx(nav: Int, density: Float, aboveAppBar: Boolean): Int {
+enum class ScreenDock { WIDE, STOWED_ABOVE_BAR, WIDE_ABOVE_BAR }
+
+internal fun dockInsetPx(nav: Int, density: Float, dock: ScreenDock): Int {
     fun dp(value: Int) = (value * density).roundToInt()
     val base = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) + dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP)
-    val bar = dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP) +
-        2 * dp(AlphaIpcContract.DOCK_RING_DP)
-    if (!aboveAppBar) return base + bar
-    val stowed = dp(AlphaIpcContract.DOCK_APP_BAR_CLEARANCE_DP) + dp(AlphaIpcContract.DOCK_STOWED_TOUCH_HEIGHT_DP)
-    return base + maxOf(stowed, bar) + dp(AlphaIpcContract.DOCK_SHADOW_TOP_DP)
+    val wide = dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP) + 2 * dp(AlphaIpcContract.DOCK_RING_DP)
+    val bar = dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) + wide
+    val raised = dp(AlphaIpcContract.DOCK_APP_BAR_CLEARANCE_DP)
+    val shadow = dp(AlphaIpcContract.DOCK_SHADOW_TOP_DP)
+    return base + when (dock) {
+        ScreenDock.WIDE -> bar
+        ScreenDock.STOWED_ABOVE_BAR -> maxOf(raised + dp(AlphaIpcContract.DOCK_STOWED_TOUCH_HEIGHT_DP), bar) + shadow
+        ScreenDock.WIDE_ABOVE_BAR -> raised + wide + shadow
+    }
 }
 
-internal fun rowViewportBottomPx(height: Int, nav: Int, keyboardBottom: Int, density: Float): Float =
-    minOf(height - dockInsetPx(nav, density, aboveAppBar = false), keyboardBottom).toFloat()
+internal fun rowViewportBottomPx(height: Int, nav: Int, keyboardBottom: Int, density: Float, dock: ScreenDock = ScreenDock.WIDE): Float =
+    minOf(height - dockInsetPx(nav, density, dock), keyboardBottom).toFloat()
 
 internal suspend fun resolveDirectActionStatus(
     canExecute: Boolean,

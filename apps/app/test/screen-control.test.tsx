@@ -1041,11 +1041,14 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     });
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Wallet is private, so I can't see it."];
-    await askInHost("What do you see on Send?");
+    await askInHost("Does the recipient on Send match my notes?");
     await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
     const privateSent = world.ask.metadata?.[0] as TurnSent;
     expect(privateSent.observation).toMatchObject({ view: "wallet", sensitive: true });
     expect(privateSent.screen).toBeUndefined();
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    expect(privateSent).not.toHaveProperty("notesFolders");
+    expect(privateSent).not.toHaveProperty("phoneStatus");
     expect(JSON.stringify(privateSent)).not.toContain(privateRecipient);
   });
 

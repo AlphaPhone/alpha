@@ -69,6 +69,14 @@ public final class NativeAppScreensTest {
 
     private record Control(String role, String label) {}
 
+    private static final String SELECTION_VISIT = "cf2c0a6c-6394-4fe9-9515-180d9288d68b";
+
+    private static DirectAction selectedAction(String view, String layer, Control control) {
+        var direct = action(view, layer, control);
+        direct.getExtras().putString("selectionVisit", SELECTION_VISIT);
+        return direct;
+    }
+
     private static AlphaNativeScreen.Offer parse(String view, String layer, Control... controls) {
         var actions = new ArrayList<DirectAction>();
         for (var control : controls) actions.add(action(view, layer, control));
@@ -770,7 +778,9 @@ public final class NativeAppScreensTest {
     }
 
     @Test public void metadataAttachesValidatedSelectedObjectAndRedactsSensitiveOrProtectedContext() throws Exception {
-        var notesOffer = parse("notes", "notes-editor", button("Back"));
+        var back = selectedAction("notes", "notes-editor", button("Back"));
+        var title = selectedAction("notes", "notes-editor", field("Title"));
+        var notesOffer = AlphaNativeScreen.Offer.parse(component("notes"), List.of(back, title), 1);
         assertNotNull(notesOffer);
         String validCtx = new JSONObject()
             .put("packageName", "ai.alphacompute.native.notes")
@@ -780,6 +790,7 @@ public final class NativeAppScreensTest {
             .put("updatedAt", 1_000L)
             .put("expiresAt", 10_000L)
             .put("snapshot", new JSONObject().put("source", "native").put("screen", "editor")
+                .put("meta", new JSONObject().put("selectionVisit", SELECTION_VISIT))
                 .put("focusedEntityId", "note-42").put("selectedObject", new JSONObject()
                 .put("kind", "saved-note")
                 .put("id", "note-42")
@@ -794,6 +805,22 @@ public final class NativeAppScreensTest {
         assertEquals("note-42", selected.getString("id"));
         assertEquals("1700000000", selected.getString("revision"));
         assertFalse(selected.has("unexpectedField"));
+        assertFalse(enriched.toString().contains(SELECTION_VISIT));
+        var unbound = parse("notes", "notes-editor", button("Back"));
+        assertFalse(AlphaNativeScreen.metadata(unbound, "ai.alphacompute.native.notes", validCtx, 5_000L)
+            .getJSONObject("observation").has("selectedObject"));
+        var stale = new JSONObject(validCtx);
+        stale.getJSONObject("snapshot").getJSONObject("meta").put("selectionVisit", "09ccbb13-dad5-4902-bd5b-99fc90782bf4");
+        assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.notes", stale.toString(), 5_000L)
+            .getJSONObject("observation").has("selectedObject"));
+        title.getExtras().remove("selectionVisit");
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"), List.of(back, title), 1));
+        title.getExtras().putString("selectionVisit", "09ccbb13-dad5-4902-bd5b-99fc90782bf4");
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"), List.of(title, back), 1));
+        title.getExtras().putString("selectionVisit", "note-42");
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"), List.of(title), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"),
+            List.of(selectedAction("notes", "notes-trash", button("Close recently deleted"))), 1));
 
         var trash = parse("notes", "notes-trash", button("Close recently deleted"));
         assertNotNull(trash);
@@ -883,11 +910,13 @@ public final class NativeAppScreensTest {
     @Test public void nativeSelectionsAreBoundToTheCurrentCalendarOrMapsLayer() throws Exception {
         JSONObject selection = new JSONObject().put("kind", "calendar-event").put("id", "event-17")
             .put("revision", "W/\"etag\"").put("accountId", "grant-1");
-        JSONObject snapshot = new JSONObject().put("source", "native").put("screen", "event_detail").put("selectedObject", selection);
+        JSONObject snapshot = new JSONObject().put("source", "native").put("screen", "event_detail").put("selectedObject", selection)
+            .put("meta", new JSONObject().put("selectionVisit", SELECTION_VISIT));
         JSONObject active = new JSONObject().put("view", "calendar").put("packageName", "ai.alphacompute.native.calendar")
             .put("route", "alpha://calendar/event").put("sensitive", false).put("updatedAt", 1000L)
             .put("expiresAt", 10_000L).put("snapshot", snapshot);
-        var event = parse("calendar", "calendar-event-detail", button("Close event"));
+        var event = AlphaNativeScreen.Offer.parse(component("calendar"),
+            List.of(selectedAction("calendar", "calendar-event-detail", button("Close event"))), 1);
         assertNotNull(event);
         assertEquals("grant-1", AlphaNativeScreen.metadata(event, "ai.alphacompute.native.calendar", active.toString(), 5000L)
             .getJSONObject("observation").getJSONObject("selectedObject").getString("accountId"));
@@ -900,8 +929,10 @@ public final class NativeAppScreensTest {
         snapshot.put("screen", "directions");
         selection.remove("accountId");
         selection.put("kind", "map-route").put("id", "maps_9bb48a58-01de-4920-8a28-c6a5d71eb536").put("revision", "12");
-        var directions = parse("maps", "maps-directions", button("Close directions"));
-        var place = parse("maps", "maps-place-detail", button("Close place detail"));
+        var directions = AlphaNativeScreen.Offer.parse(component("maps"),
+            List.of(selectedAction("maps", "maps-directions", button("Close directions"))), 1);
+        var place = AlphaNativeScreen.Offer.parse(component("maps"),
+            List.of(selectedAction("maps", "maps-place-detail", button("Close place detail"))), 1);
         assertNotNull(directions);
         assertNotNull(place);
         assertTrue(AlphaNativeScreen.metadata(directions, maps, active.toString(), 5000L).getJSONObject("observation").has("selectedObject"));
