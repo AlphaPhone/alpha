@@ -523,9 +523,9 @@ async function screenTarget(
   if (observation?.sensitive === true && /^fill /iu.test(screenWords(request)) && /^fill /iu.test(screenWords(turn.ownerText))) {
     return { ...withheldFill, turn };
   }
-  if (observation?.sensitive !== false) return undefined;
+  const metadata = asRecord(turn.message.content.metadata);
+  if (observation?.sensitive !== false || (metadata.voiceUi !== undefined && voiceUi === undefined)) return undefined;
   if (systemCheck) {
-    const metadata = asRecord(turn.message.content.metadata);
     if (message.content.source !== "device" || turn.ownerText !== request || turn.message.content.text !== request
       || message.content.text !== request || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId
       || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript || metadata.quote !== undefined
@@ -536,7 +536,6 @@ async function screenTarget(
     };
   }
   if (homeEdit) {
-    const metadata = asRecord(turn.message.content.metadata);
     if (!screen || screen.view !== observation.view || turn.ownerText !== request || turn.message.content.text !== request
       || turn.message.content.source !== "device" || message.content.text !== request || turn.message.content.task
       || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId || message.roomId !== turn.message.roomId
@@ -557,7 +556,6 @@ async function screenTarget(
       || !schema.required.includes("view") || schema.required.some((key) => key !== "cue" && key !== "view")) return undefined;
     const view = opening.toLowerCase();
     if (!openUpdates && !filesView && !settingsView && guardedDestinations.has(view)) return undefined;
-    const metadata = asRecord(turn.message.content.metadata);
     const explicitDestination = openUpdates || filesView !== undefined;
     if ((blankNote || explicitDestination) && (!screen || screen.truncated || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript)) return undefined;
     if (explicitDestination) {
@@ -603,7 +601,6 @@ async function screenTarget(
   if (!screen) return undefined;
   if (sms || recipient) {
     const { content } = turn.message;
-    const metadata = asRecord(content.metadata);
     if (turn.signal.aborted || turn.message.agentId !== runtime.agentId || message.agentId !== runtime.agentId
       || message.entityId !== turn.message.entityId || message.roomId !== turn.message.roomId
       || content.source !== "device" || (message.content.source !== undefined && message.content.source !== "device")

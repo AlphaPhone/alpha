@@ -4084,11 +4084,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", linked)).toMatchObject(inference);
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         const blank = "Open Notes and press New note";
-        const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: declaredViews };
         // spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
         declaredViews.push("updates");
         // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"
         declaredViews.push("downloads", "all-files", "documents", "files-trash");
+        const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: [...declaredViews] };
         const inFiles = {
           view: "files", renderer: true, tools: linked.tools, reading: { text: "Files" }, rendererMetadata: { voiceUi: renderer },
           displayed: [{ role: "button", label: "Downloads" }, { role: "button", label: "Back" }],
@@ -4574,6 +4574,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         } } }] });
         expect(JSON.stringify(plannedReview)).not.toMatch(/sms_send|DECIDE_PENDING_REVIEW|"draft"/u);
         for (const unsafe of [{ smsCompose: false }, { signed: false }, { rendererMetadata: { pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiViews: ["sound settings"], agentActionMode: "direct-request-v1" } } },
           { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-request-v1" } } },
           { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-files-only-v1" } } }]) {
           expect(await ask(words, { ...deferredSms, hosted: true, ...unsafe })).toMatchObject({ toolChoice: "auto" });
