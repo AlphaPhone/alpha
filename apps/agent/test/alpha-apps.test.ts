@@ -2960,7 +2960,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
             readonly system?: string;
-            readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
+            readonly view?: "home" | "launcher" | "notes" | "phone" | "contacts" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
               | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera" | "slack" | "telegram";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
