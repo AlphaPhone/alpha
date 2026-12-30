@@ -1504,7 +1504,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record Prefetched(Lease lease, BooleanSupplier current) {}
+    private record Prefetched(Lease lease, Description description) {}
     private record Prepared(Lease lease, DirectAction action, String nonce) {}
 
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
@@ -2057,16 +2057,20 @@ final class AlphaNativeScreen {
         return pendingRead != null || cancelAction != null;
     }
 
-    void read(BooleanSupplier live, Consumer<JSONObject> reply) {
+    void read(Description expected, BooleanSupplier live, Consumer<JSONObject> reply) {
         Target target = foreground;
         if (!live.getAsBoolean() || !current(target) || target.app().localControlsOnly() || readBusy()) {
             reply.accept(new JSONObject());
             return;
         }
         Prefetched captured = prefetched;
+        if (expected != null && (captured == null || captured.description() != expected)) {
+            reply.accept(new JSONObject());
+            return;
+        }
         prefetched = null;
         if (captured != null) {
-            if (lease != captured.lease() || !captured.current().getAsBoolean() || !hasLease(captured.lease().id())) {
+            if (lease != captured.lease() || !target.equals(lease.target()) || !captured.description().current().getAsBoolean()) {
                 clearLease();
                 reply.accept(new JSONObject());
                 return;
@@ -2114,17 +2118,18 @@ final class AlphaNativeScreen {
                 long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : SuiteScreenObservation.ACTION_TURN_LIMIT_MS);
                 var context = metadata(offer, target.app().activity().getPackageName(), activeContext(offer), System.currentTimeMillis());
                 var selected = context.getJSONObject("observation").optJSONObject("selectedObject");
-                if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
-                    lease = newLease(target, offer, expires, selected);
-                    prefetched = new Prefetched(lease, request.current());
-                }
-                reply.accept(new Description(
+                var description = new Description(
                     context,
                     offer.summary(request.read(), target.app().name()),
                     () -> request.current().getAsBoolean() && generation == foregroundGeneration
                         && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
                         && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0
-                        && selectionCurrent(target, offer, selected)));
+                        && selectionCurrent(target, offer, selected));
+                if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
+                    lease = newLease(target, offer, expires, selected);
+                    prefetched = new Prefetched(lease, description);
+                }
+                reply.accept(description);
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }

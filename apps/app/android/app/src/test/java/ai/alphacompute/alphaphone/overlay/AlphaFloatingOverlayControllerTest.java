@@ -2708,7 +2708,21 @@ public final class AlphaFloatingOverlayControllerTest {
                     actions.reads.remove(0).reply().accept(List.of(more));
                     assertEquals("note-42", description.get().metadata().getJSONObject("observation").getJSONObject("selectedObject").getString("id"));
                     var reply = new AtomicReference<JSONObject>();
-                    if (withdrawal != Withdrawal.BEFORE_READ) task.screen.read(() -> true, reply::set);
+                    if (withdrawal == Withdrawal.NEVER) {
+                        var previous = description.getAndSet(null);
+                        task.screen.invalidate(task.id);
+                        assertFalse(previous.current().getAsBoolean());
+                        task.screen.read(previous, () -> true, reply::set);
+                        assertEquals(0, reply.getAndSet(null).length());
+                        assertTrue(actions.reads.isEmpty());
+                        task.visit.describe(ScreenRead.CURRENT, () -> true, description::set);
+                        actions.reads.remove(0).reply().accept(List.of(more));
+                        assertNotNull(description.get());
+                        task.screen.read(previous, () -> true, reply::set);
+                        assertEquals(0, reply.getAndSet(null).length());
+                        assertTrue(actions.reads.isEmpty());
+                    }
+                    if (withdrawal != Withdrawal.BEFORE_READ) task.screen.read(description.get(), () -> true, reply::set);
                     if (withdrawal != Withdrawal.NEVER) {
                         org.robolectric.shadows.ShadowBinder.setCallingUid(notesUid);
                         assertTrue(registry.clearForegroundContext(token, resumed, false));
@@ -2716,7 +2730,7 @@ public final class AlphaFloatingOverlayControllerTest {
                         assertFalse(description.get().current().getAsBoolean());
                     }
                     if (withdrawal == Withdrawal.BEFORE_READ) {
-                        task.screen.read(() -> true, reply::set);
+                        task.screen.read(description.get(), () -> true, reply::set);
                         assertNotNull(reply.get());
                         assertFalse(reply.get().has("screen"));
                         assertTrue(actions.reads.isEmpty());
@@ -2728,12 +2742,21 @@ public final class AlphaFloatingOverlayControllerTest {
                     assertEquals("note-42", selected.getString("id"));
                     assertEquals("1700000000", selected.getString("revision"));
                     assertFalse(screen.toString().contains(visit));
+                    if (withdrawal == Withdrawal.NEVER) {
+                        task.screen.read(description.get(), () -> true, reply::set);
+                        assertEquals(0, reply.get().length());
+                        assertTrue(actions.reads.isEmpty());
+                    }
                     var press = new JSONObject().put("lease", screen.getString("lease")).put("role", "button").put("label", "More options");
                     var results = new ArrayList<Boolean>();
                     task.screen.perform(press, null, () -> null, ignored -> false, () -> true, results::add, () -> results.add(null));
                     assertEquals(List.of(withdrawal == Withdrawal.NEVER), results);
                     assertEquals(withdrawal == Withdrawal.NEVER ? List.of(more) : List.of(), actions.presses);
                 }
+                var ordinary = new AtomicReference<JSONObject>();
+                task.screen.read(null, () -> true, ordinary::set);
+                actions.reads.remove(0).reply().accept(List.of(nativeAction("notes", "notes-editor", "button", "More options")));
+                assertTrue(ordinary.get().has("screen"));
             } finally {
                 org.robolectric.shadows.ShadowBinder.setCallingUid(caller);
                 service.destroy();
@@ -4529,7 +4552,8 @@ public final class AlphaFloatingOverlayControllerTest {
             assertDecisionTarget(oldApprove);
 
             View oldSend = reviewButton(messages, "Send");
-            var turn = new AlphaCoreScreenTurn("conversation", "room", "Press Done", () -> true, () -> true,
+            var turn = new AlphaCoreScreenTurn("conversation", "room", "Press Done",
+                new AlphaNativeScreen.Description(new JSONObject(), "Synthetic", () -> true), () -> true, () -> true,
                 ignored -> {}, overlay::onScreenReview, () -> () -> {});
             turn.review("Press Done?", "Synthetic", null, screenChoices::add);
             shadowOf(Looper.getMainLooper()).idle();
