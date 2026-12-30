@@ -34,6 +34,7 @@ final class AlphaCoreScreenTurn {
     private final Set<String> chatRoutes;
     private final String stopRoute;
     private final String id = UUID.randomUUID().toString();
+    final AlphaNativeScreen.Description description;
     final CompletableFuture<Result> result = new CompletableFuture<>();
     private final AtomicReference<Action> action = new AtomicReference<>(Action.NOT_SENT);
     private AlphaNativeScreen.ReviewPreview preparedReview;
@@ -41,8 +42,10 @@ final class AlphaCoreScreenTurn {
     private AlphaNativeScreen.Operation approvedAction;
     private Object reviewPresentation;
 
-    AlphaCoreScreenTurn(String conversation, String room, String text, BooleanSupplier alive, BooleanSupplier onScreen,
+    AlphaCoreScreenTurn(String conversation, String room, String text, AlphaNativeScreen.Description description,
+        BooleanSupplier alive, BooleanSupplier onScreen,
         Consumer<String> preview, Review review, Supplier<Runnable> yieldFocus) throws JSONException {
+        this.description = java.util.Objects.requireNonNull(description);
         this.alive = alive;
         this.onScreen = onScreen;
         this.preview = preview;

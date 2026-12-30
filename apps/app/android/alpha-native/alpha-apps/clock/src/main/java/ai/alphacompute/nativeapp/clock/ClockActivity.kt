@@ -202,6 +202,8 @@ internal fun ClockTab.canDiscoverAccount(foreground: Boolean, windowFocused: Boo
     this == ClockTab.WORLD || (foreground && windowFocused)
 
 class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
+    override val screenDock get() = resources.configuration.clockDock
+
     private val task by viewModels<ClockTask>()
     private val brokerProbe get() = task.probe
     private val store get() = task.storage.value.store
