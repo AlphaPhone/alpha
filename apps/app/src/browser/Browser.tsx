@@ -627,6 +627,21 @@ function buildBrowserTabCards(
   });
 }
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function browserDraftRef<Draft extends { readonly text: string }>(draft: Draft, replace: (text: string) => Draft, change: (next: Draft) => void) {
+  return (element: HTMLInputElement | HTMLButtonElement | null) => {
+    if (!element) return;
+    const release = bindScreenControlVisit(element, draft);
+    if (!(element instanceof HTMLInputElement)) return release;
+    const unfill = bindScreenFill(element, (text) => {
+      if (element.value !== draft.text || /[\r\n]/u.test(text)) return undefined;
+      const nextVisit = replace(text);
+      return { nextVisit, apply: () => change(nextVisit), confirmed: () => element.value === text };
+    });
+    return () => { unfill(); release(); };
+  };
+}
+
 type BrowserTabSurfaceProps = {
   runtime: BrowserProps["runtime"];
   state: OpenTabProps["state"];
@@ -635,6 +650,7 @@ type BrowserTabSurfaceProps = {
   findShown: boolean;
   privateTab: boolean;
   thinSearch: boolean;
+  toolbarVisit: string | undefined;
   privateNotice: string | undefined;
   safariCopilotAvailable: boolean;
   refusal: { readonly from: "Address" | "NewTab"; readonly message: string } | undefined;
@@ -649,10 +665,10 @@ type BrowserTabSurfaceProps = {
 };
 
 function BrowserTabSurface({
-  runtime, state, tabs, editing, findShown, privateTab, thinSearch, privateNotice, safariCopilotAvailable, refusal, recentSites, unavailable, shownAddress, nativeError, onRetry, onClearRefusal, onSubmit, onSearch,
+  runtime, state, tabs, editing, findShown, privateTab, thinSearch, toolbarVisit, privateNotice, safariCopilotAvailable, refusal, recentSites, unavailable, shownAddress, nativeError, onRetry, onClearRefusal, onSubmit, onSearch,
 }: BrowserTabSurfaceProps) {
   return (
-    <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div inert={tabs.layer !== "Uncovered"} data-alpha-subview={toolbarVisit} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
       {state.phase === "Blank"
         ? <>
             <BrowserNewTab
@@ -663,6 +679,7 @@ function BrowserTabSurface({
               refusal={state.refused && !editing && refusal?.from === "NewTab" ? refusal.message : undefined}
               recent={recentSites}
               onOpen={onSubmit}
+              queryRef={toolbarVisit === undefined ? undefined : (draft, change) => browserDraftRef(draft, (text) => ({ text }), change)}
               onQueryChange={onClearRefusal}
               onSubmit={onSubmit}
               onSearch={onSearch}
@@ -697,17 +714,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const replaceDraft = (current: AddressDraft, text: string) => ({ ...current, text, revision: current.revision + 1 });
   const changeDraft = (next: (current: AddressDraft) => AddressDraft) => { setDraft(next); setRefusal(undefined); };
   const typeAddress = (text: string) => changeDraft((current) => replaceDraft(current, text));
-  const bindDraft = (element: HTMLInputElement | HTMLButtonElement | null) => {
-    if (!element) return;
-    const release = bindScreenControlVisit(element, draft);
-    if (!(element instanceof HTMLInputElement)) return release;
-    const unfill = bindScreenFill(element, (text) => {
-      if (element.value !== draft.text || /[\r\n]/u.test(text)) return undefined;
-      const nextVisit = replaceDraft(draft, text);
-      return { nextVisit, apply: () => changeDraft((current) => current === draft ? nextVisit : current), confirmed: () => element.value === text };
-    });
-    return () => { unfill(); release(); };
-  };
+  const bindDraft = browserDraftRef(draft, (text) => replaceDraft(draft, text),
+    (next) => changeDraft((current) => current === draft ? next : current));
   const { review, support } = runtime.runSync(PageReading);
   const readingSupport = useSyncExternalStore(support.subscribe, support.snapshot, support.snapshot);
   const tab = tabs.selected;
@@ -886,7 +894,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       </div>
       <BrowserTabSurface
         runtime={runtime} state={state} tabs={tabs} editing={editing} findShown={findShown} privateTab={privateTab}
-        thinSearch={thinSearch} privateNotice={privateNotice} safariCopilotAvailable={safariCopilotAvailable}
+        thinSearch={thinSearch} toolbarVisit={toolbarVisit} privateNotice={privateNotice} safariCopilotAvailable={safariCopilotAvailable}
         refusal={refusal} recentSites={recentSites} unavailable={unavailable} shownAddress={shownAddress}
         nativeError={nativePage?.error} onRetry={retryFailedPage} onClearRefusal={() => setRefusal(undefined)}
         onSubmit={(query) => submit(query, "NewTab")} onSearch={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
