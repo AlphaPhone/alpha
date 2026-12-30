@@ -95,6 +95,7 @@ describe("Native screen controls", () => {
     let offer: unknown;
     const actions: unknown[] = [];
     const host = await mountCoreScreen(mine, {
+      askFirst: false,
       isCurrent: (asked) => asked === lease,
       getNativeScreen: () => offer,
       performNativeScreenAction: (asked) => { actions.push(asked); return { applied: false }; },
