@@ -1158,8 +1158,11 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
-const selectedFolder: Matches = ({ has, fields, selected }) => fields.length === 0 && selected("Row 01", "text") === true
-  && ["1 selected", "Cancel selection", "Details"].every(has) && !has("Location") && !has("Orchard") && !has("Files options");
+const markedFolders = (first: boolean, second: boolean): Matches => ({ has, fields, selected }) => fields.length === 0
+  && selected("Row 01", "text") === first && selected("Row 02", "text") === second
+  && has(first && second ? "2 selected" : "1 selected") && has("Details") === !(first && second)
+  && has("Cancel selection") && !has("Location") && !has("Orchard") && !has("Files options");
+const selectedFolder = markedFolders(true, false);
 const cancelSelection: LiveStep = {
   prompt: "Press Cancel selection", reply: /^Done\.$/u,
   after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard") && !ui.has("Cancel selection") && !ui.has("1 selected"),
@@ -1989,13 +1992,16 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-files-selection", app: "Files", initial: selectedFolder,
-    criterion: "Ask Alpha opens the selected folder's details, names only its actions and returns to the unchanged list",
+    criterion: "Ask Alpha inspects Details, marks the second folder, unmarks the first and cancels without changing storage or naming either folder",
     steps: [
-      { prompt: "What controls are visible", reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details\.$/u,
+      { prompt: "What controls are visible",
+        reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details, Toggle item in position 1, Toggle item in position 2(?:, Toggle item in position (?:[3-9]|1[0-3])){0,11}\.$/u,
         after: selectedFolder },
       { prompt: "Press Details", reply: /^Done\.$/u, after: selectedFolderDetails },
       { prompt: "What controls are available", reply: /^File details\s+Visible controls include Close, Rename\.$/u, after: selectedFolderDetails },
       { prompt: "Press Close", reply: /^Done\.$/u, after: selectedFolder },
+      { prompt: "Press Toggle item in position 2", reply: /^Done\.$/u, after: markedFolders(true, true) },
+      { prompt: "Press Toggle item in position 1", reply: /^Done\.$/u, after: markedFolders(false, true) },
       cancelSelection,
     ],
   },

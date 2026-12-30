@@ -1820,8 +1820,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     liveField("", "Orchard") + name, nestedField(name.replace("12,16", "11,16"), "Orchard")]) {
     expect(changeName.after(dialogWith(field))).toBe(false);
   }
-  const selection = (marked: string) => liveUi(pkg, liveNode("1 selected") + liveNode("Details") + liveNode("Cancel selection")
-    + ["Row 01", "Row 02"].map((row) => `<node clickable="true" checkable="true" checked="${marked === row}" enabled="true">`
+  const selection = (...marked: string[]) => liveUi(pkg, liveNode(`${marked.length} selected`) + (marked.length === 1 ? liveNode("Details") : "") + liveNode("Cancel selection")
+    + ["Row 01", "Row 02"].map((row) => `<node clickable="true" checkable="true" checked="${marked.includes(row)}" enabled="true">`
       + liveNode(row, 'enabled="true" clickable="false"') + "</node>").join(""));
   const selected = selection("Row 01");
   const restored = liveStep("files-rename", 2);
@@ -1837,6 +1837,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(readDetails.after(details("Row 02"))).toBe(false);
   expect(readDetails.reply.test("File details\nVisible controls include Close, Rename, Row 01.")).toBe(false);
   expect(liveStep("files-selection", 3).after(selected)).toBe(true);
+  const opening = liveStep("files-selection", 0);
+  const selectionSummary = "File selection\nVisible controls include Cancel selection, Select all, Details, Toggle item in position 1, Toggle item in position 2";
+  expect(opening.reply.test(selectionSummary + ".")).toBe(true);
+  expect(opening.reply.test(selectionSummary + ", Row 01.")).toBe(false);
+  const bothFolders = selection("Row 01", "Row 02");
+  const markSecond = liveStep("files-selection", 4);
+  expect(markSecond.after(selected)).toBe(false);
+  expect(markSecond.after(bothFolders)).toBe(true);
+  const unmarkFirst = liveStep("files-selection", 5);
+  expect(unmarkFirst.after(selected)).toBe(false);
+  expect(unmarkFirst.after(bothFolders)).toBe(false);
+  expect(unmarkFirst.after(selection("Row 02"))).toBe(true);
   expect(liveStep("files-selection").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
