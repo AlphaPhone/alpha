@@ -629,6 +629,10 @@ it.each(accountBuilds)('Opens and titles a new note in %s through Ask Alpha (spe
     await submit("Fill Note body with Pack snacks");
     expect(await body.inputValue()).toBe("Pack snacks");
     expect(await title.inputValue()).toBe("Weekend plans!");
+    await submit("Fill my Note body with Pack water");
+    await submit("Fill this Note title with Day trip");
+    expect(await body.inputValue()).toBe("Pack water");
+    expect(await title.inputValue()).toBe("Day trip");
   }
 });
 

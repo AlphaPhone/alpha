@@ -991,10 +991,13 @@ function bootPrototype(config = {}) {
         return command.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
           ? [{ label: c.label.toLowerCase(), value: command.slice(prefix.length) }] : [];
       });
-      let matches = fields("fill ");
-      if (!matches.length && !seen.native && S.view === "Notes") matches = fields("fill ", true);
+      const matchingFields = lead => {
+        const exact = fields(lead);
+        return !exact.length && !seen.native && S.view === "Notes" ? fields(lead, true) : exact;
+      };
+      let matches = matchingFields("fill ");
       const qualified = /^fill (?:the|my|this) /iu.exec(command)?.[0];
-      if (!matches.length && S.view !== "Home" && qualified) matches = fields(qualified);
+      if (!matches.length && S.view !== "Home" && qualified) matches = matchingFields(qualified);
       if (matches.length !== 1 || !matches[0].value.trim()) return unavailable;
       requested = matches[0].label;
       supplied = matches[0].value;
