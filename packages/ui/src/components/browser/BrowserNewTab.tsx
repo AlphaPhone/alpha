@@ -215,8 +215,8 @@ export function BrowserErrorOverlay({
     >
       <div className="flex w-full max-w-sm flex-col items-start gap-2.5 rounded-xl border border-border bg-card p-6 shadow-sm">
         <h2 className="text-lg font-semibold tracking-tight text-foreground">{title}</h2>
-        <p className="text-sm leading-relaxed text-muted-foreground">{message}</p>
-        {url && <p className="max-w-full truncate text-xs text-muted-foreground/80">{url}</p>}
+        <p data-screen-withheld="" className="text-sm leading-relaxed text-muted-foreground">{message}</p>
+        {url && <p data-screen-withheld="" className="max-w-full truncate text-xs text-muted-foreground/80">{url}</p>}
         {onRetry && (
           <Button type="button" onClick={onRetry} className="mt-2 rounded-full px-5">
             <RotateCw aria-hidden className="size-4" />
