@@ -3533,6 +3533,20 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(available).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(available)).toMatch(/Home.*Calendar.*Clock/u);
         expect(JSON.stringify(available)).not.toContain("4 waiting");
+        const visibleMessages = {
+          view: "messages", reading: { text: "Messages" }, renderer: true,
+          displayed: [{ role: "button", label: "Search messages" }, { role: "button", label: "New message" },
+            { role: "button", label: "Private contact" }],
+          hostScreen: 'view: messages\n- button "Search messages"\n- button "New message"\n- button "Private contact"',
+        } as const;
+        const limited = await ask(availableQuestion, { ...visibleMessages, hosted: true });
+        expect(JSON.stringify(limited)).toMatch(/current view is Messages.*Search messages.*New message/u);
+        expect(JSON.stringify(limited)).not.toContain("Private contact");
+        const messageControls = "[answer] The current view is Messages. Button “Search messages”. Button “New message”.";
+        expect(await ask(availableQuestion, visibleMessages)).toMatchObject({ text: messageControls, toolCalls: [] });
+        expect(await ask(availableQuestion, { ...visibleMessages, hosted: "generate" })).toBe(messageControls);
+        expect(await ask(availableQuestion, { ...visibleMessages, hosted: "generate", staleReadback: true }))
+          .toBe("[answer] The current screen description is unavailable.");
         const driveHome = await ask(availableQuestion, {
           hosted: true, renderer: true, view: "drive", reading: { layer: "Drive", tab: "Home", text: "Home" },
           displayed: [{ role: "button", label: "Search in Drive", disabled: true }, { role: "button", label: "Starred" }, { role: "button", label: "Shared" }],
