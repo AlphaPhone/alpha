@@ -125,6 +125,12 @@ function frontShellPage(doc: Document): Element | undefined {
   return doc.querySelector("[data-alpha-shell-page]") ?? undefined;
 }
 
+/** Whether the foreground page has marked its visible contents private. @throws {never} */
+export function privateScreenMounted(): boolean {
+  const doc = frontDocument();
+  return doc !== undefined && Boolean(frontShellPage(doc)?.querySelector(withheldView));
+}
+
 /** Whether `view` is one Alpha never describes or acts on for the agent. @throws {never} */
 export function screenWithheld(view: string): boolean {
   return withheldViews.has(view.toLowerCase());

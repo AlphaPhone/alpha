@@ -13,6 +13,8 @@ export type BrowserAddressBarProps = {
   onSubmit: () => void;
   /** Stops editing and uncovers the page. */
   onCancel?: () => void;
+  /** Binds the launcher's field and buttons to the address draft they show. */
+  draftRef?: RefCallback<HTMLInputElement | HTMLButtonElement>;
   /** The standalone control that returns from this address draft. */
   thinAddress?: { readonly revision: number; readonly clearRef: RefCallback<HTMLButtonElement> } & (
     { readonly returnTo: "browser-blank"; readonly tab: number }
@@ -21,10 +23,10 @@ export type BrowserAddressBarProps = {
 };
 
 /** The Browser's bar while its address is typed: the field, focused with what it held selected, and a way to stop. */
-export function BrowserAddressBar({ leading, value, onValueChange, onSubmit, onCancel, thinAddress }: BrowserAddressBarProps) {
+export function BrowserAddressBar({ leading, value, onValueChange, onSubmit, onCancel, draftRef, thinAddress }: BrowserAddressBarProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const loaded = thinAddress?.returnTo === "browser-blank" ? undefined : thinAddress;
-  const fieldRef = loaded?.fieldRef;
+  const fieldRef = draftRef ?? loaded?.fieldRef;
   const attachInput = useCallback((input: HTMLInputElement | null) => {
     inputRef.current = input;
     if (input && input.dataset.focused === undefined) {
@@ -46,17 +48,17 @@ export function BrowserAddressBar({ leading, value, onValueChange, onSubmit, onC
         <input
           ref={attachInput}
           data-alpha-suite-control={thinAddress === undefined ? undefined : ""}
-          data-screen-value-withheld={thinAddress === undefined ? undefined : ""}
+          data-screen-value-withheld=""
           aria-label="Address" placeholder="Search or type address" inputMode="url" enterKeyHint="go" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off"
           value={value} onChange={(event) => onValueChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") onCancel?.(); }}
           className="h-10.5 min-w-0 flex-1 border-0 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground"
         />
-        <Button ref={thinAddress?.clearRef} variant="ghost" size="icon" aria-label="Clear address"
+        <Button ref={draftRef ?? thinAddress?.clearRef} variant="ghost" size="icon" aria-label="Clear address"
           data-alpha-suite-control={thinAddress === undefined ? undefined : value === "" ? "" : loaded === undefined ? "browser-address" : "browser-loaded-address"}
-          data-alpha-suite-ready={loaded?.visit} data-consequence={thinAddress === undefined ? undefined : "none"}
+          data-alpha-suite-ready={loaded?.visit} data-consequence="none"
           className="h-13 w-11" onClick={() => { onValueChange(""); inputRef.current?.focus(); }}><X aria-hidden className="size-4.5" /></Button>
       </form>
-      <Button ref={loaded?.cancelRef} variant="ghost" size="icon" aria-label="Cancel editing"
+      <Button ref={draftRef ?? loaded?.cancelRef} variant="ghost" size="icon" aria-label="Cancel editing"
         data-alpha-suite-control={thinAddress?.returnTo} data-alpha-suite-ready={loaded?.visit} className="h-13 w-11"
         onClick={onCancel} disabled={onCancel === undefined}><X aria-hidden className="size-5" /></Button>
     </header>

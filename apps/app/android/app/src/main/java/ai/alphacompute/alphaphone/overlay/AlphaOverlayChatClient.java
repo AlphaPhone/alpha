@@ -2729,7 +2729,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         }
                         forkContext = takeFork(submission);
                         String request = applyQuoteAndForkContext(prompt, quotedText, forkContext);
-                        if (runCoreScreen(convId, request, speakReply, origin, turnCurrent, coreScreen)) return;
+                        if (runCoreScreen(convId, request, speakReply, origin, turnCurrent, coreScreen, description)) return;
                     }
                 }
             }
@@ -3345,11 +3345,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private boolean runCoreScreen(String conversation, String prompt, boolean speakReply,
-        AlphaHeadlessViewOpenHandler.ViewOrigin origin, BooleanSupplier turnCurrent, CoreScreenAccess access) throws Exception {
+        AlphaHeadlessViewOpenHandler.ViewOrigin origin, BooleanSupplier turnCurrent, CoreScreenAccess access,
+        AlphaNativeScreen.Description description) throws Exception {
         // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
         var settled = new AtomicReference<String>();
         BooleanSupplier sameChat = () -> origin.current() && conversation.equals(conversationId);
-        AlphaCoreScreenTurn turn = new AlphaCoreScreenTurn(conversation, conversationRoom, prompt,
+        AlphaCoreScreenTurn turn = new AlphaCoreScreenTurn(conversation, conversationRoom, prompt, description,
             () -> turnCurrent.getAsBoolean() && sameChat.getAsBoolean(), access.current(),
             text -> {
                 settled.set(text);

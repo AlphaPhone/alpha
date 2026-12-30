@@ -1,6 +1,6 @@
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports -- ConversationRecord is the schema `schema CoreTurn` decodes with, a value the projection ESLint reads does not show
-import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall, type TurnResult } from "@elizaos/agent"
+import { ConversationRecord, NOT_DISPATCHED, TurnController, decodeObservation, decodeScreen, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall, type TurnResult } from "@elizaos/agent"
 import { Agent, choicesDocument, getNativeScreen, isCloudFundsRefusal, performNativeScreenAction, preferenceKeys, relayedAgent, type NativeScreenAction } from "../platform/index.vibe"
 import { coreScreenEnrollment, proposedReview } from "./media-review.vibe"
 import { nativeScreenRequest, nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
@@ -132,6 +132,11 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true)
   const visit = screenVisit(captured, input.text)
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
+  const observation = try decodeObservation({
+    view: offer.view, revision: offer.revision, sensitive: false,
+    ...(offer.selectedObject === undefined ? {} : { selectedObject: offer.selectedObject }),
+  })
+  const screen = try decodeScreen(captured.description, observation)
   const target = nativeScreenRequest(offer, input.text)
   if (target === "unavailable") return (try tryPromise(current)) ? screenControlUnavailable : screenNoLongerCurrent
   const matchesRequest = (operation: ScreenOperation) => target === undefined || (operation.label === target.label
@@ -169,10 +174,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   try ignore(tryPromise(() => controller.bind(input.conversation)))
   if (!(try tryPromise(current))) return screenNoLongerCurrent
   setController(controller)
-  const metadata = encodeTurnContext({
-    observation: { view: offer.view, revision: offer.revision, sensitive: false },
-    screen: captured.description,
-  }, { optionalFields: true })
+  const metadata = encodeTurnContext({ observation, screen }, { optionalFields: true })
   const result = try tryPromise(() => controller.send({
     text: input.text,
     metadata: { ...metadata, ...(askBeforeActing ? { askBeforeActing: true } : {}) },

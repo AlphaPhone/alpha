@@ -21,8 +21,6 @@ export type BrowserBarProps = {
   tabs: number;
   /** Opens the address for editing; absent while it cannot be edited. */
   onEdit?: () => void;
-  /** Gives screen descriptions the address control's fixed name. */
-  privateScreenAddress?: boolean;
   /** Binds the address button to the current standalone Browser visit. */
   thinEdit?: { readonly ref: Ref<HTMLButtonElement> } & (
     | { readonly layer: "browser-address"; readonly visit?: never }
@@ -52,13 +50,13 @@ const pageControl = "h-13 w-11 rounded-full disabled:opacity-30";
  * A 44px address pill that says "Search or address" in the muted color while there is no page, back and forward
  * chevrons 40px wide at 0.3 opacity while there is no page that way, a 21px tab count and the menu.
  */
-export function BrowserBar({ leading, host, hint, path = "", secure = false, private: privateTab = false, tabs, onEdit, privateScreenAddress, thinEdit, onStop, onBack, onForward, onTabs, thinTabs, thinTabsVisit, onMenu, thinMenu }: BrowserBarProps) {
+export function BrowserBar({ leading, host, hint, path = "", secure = false, private: privateTab = false, tabs, onEdit, thinEdit, onStop, onBack, onForward, onTabs, thinTabs, thinTabsVisit, onMenu, thinMenu }: BrowserBarProps) {
   return (
     <header data-host-chrome="" className="relative z-10 flex h-13 shrink-0 items-center bg-background pr-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:h-14 in-data-[alpha-launcher]:gap-0.5 in-data-[alpha-launcher]:pr-1.5 in-data-[alpha-launcher]:pl-1.5">
       <div className="flex shrink-0 in-data-[alpha-launcher]:hidden [&>button]:size-13 [&>button]:rounded-lg">{leading}</div>
       <button ref={thinEdit?.ref} type="button" onClick={onEdit} disabled={onEdit === undefined}
         data-alpha-suite-control={thinEdit?.layer}
-        data-screen-label={thinEdit !== undefined || privateScreenAddress ? "Edit address" : undefined} data-alpha-suite-ready={thinEdit?.visit}
+        data-screen-label="Edit address" data-alpha-suite-ready={thinEdit?.visit}
         className={cn(focusRing, "mx-0.5 flex h-11 min-w-0 flex-1 items-center rounded-full bg-secondary px-3.5 text-sm")}>
         <span className="sr-only">Edit address</span>
         {privateTab && <PrivateMark className="mr-2 size-4.5 shrink-0" />}
