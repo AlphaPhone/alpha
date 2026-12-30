@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.common.ui
 
+import ai.alphacompute.nativeapp.common.screen.ScreenDock
 import ai.alphacompute.nativeapp.common.screen.dockInsetPx
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -28,8 +29,8 @@ class AlphaFilterAndSheetTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun sheetContentEndsBeforeTheAssistantAtPixelDensity() {
-        val inset = dockInsetPx(nav = 84, density = 2.625f, aboveAppBar = false)
+        val inset = dockInsetPx(84, 2.625f, ScreenDock.WIDE)
         assertTrue(2424 - inset <= 2131)
-        assertTrue(dockInsetPx(nav = 140, density = 2.625f, aboveAppBar = false) > inset)
+        assertTrue(dockInsetPx(140, 2.625f, ScreenDock.WIDE) > inset)
     }
 }

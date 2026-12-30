@@ -2,13 +2,14 @@ package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenDock
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
-import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -115,6 +116,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -130,6 +132,13 @@ import androidx.compose.ui.unit.sp
 import java.time.ZoneId
 
 internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
+
+internal val Configuration.clockDock: ScreenDock
+    get() = if (orientation == Configuration.ORIENTATION_LANDSCAPE) ScreenDock.WIDE else ScreenDock.WIDE_ABOVE_BAR
+
+@Composable
+private fun Modifier.clockDockPadding(visit: Any) =
+    windowInsetsPadding(rememberAppBarOwnerInsets(visit, LocalConfiguration.current.clockDock))
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
 
@@ -150,10 +159,10 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
             val bounds = placement.boundsInWindow()
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
-            if (!inWindow) continue
+            if (!inWindow || bounds.bottom > rowBottom) continue
             val row = token.row
             if (row != null) {
-                if (bounds.bottom > rowBottom || row.page != page) continue
+                if (row.page != page) continue
                 if (row.label != label && (row !is TimerRow || row.cardKey != label)) continue
                 if (put(label, token to bounds) != null) {
                     clear()
@@ -482,9 +491,7 @@ internal fun ClockScreen(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+                modifier = Modifier.clockDockPadding(Unit),
             ) { data ->
                 Snackbar(
                     snackbarData = data,
@@ -572,7 +579,8 @@ private fun ClockMainShell(
                 .fillMaxSize()
                 .background(palette.background)
                 .padding(innerPadding)
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .clockDockPadding(Unit),
         ) {
             if (!uiState.canScheduleExactAlarms && (uiState.selectedTab == ClockTab.ALARMS || uiState.selectedTab == ClockTab.TIMER)) {
                 ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
@@ -831,12 +839,10 @@ private fun WorldClockTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         item(key = "local-hero") {
             Surface(
@@ -1074,12 +1080,10 @@ private fun AlarmsTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         if (uiState.alarms.isEmpty() && onOpenAccount == null) {
             item(key = "alarms-empty") {
@@ -1336,12 +1340,10 @@ private fun TimerTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         item(key = "presets-row") {
             Row(
@@ -1690,8 +1692,7 @@ private fun NewTimerPage(
                 .background(palette.background)
                 .padding(innerPadding)
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .windowInsetsPadding(rememberAppBarOwnerInsets(visit)),
+                .clockDockPadding(visit),
         ) {
             Row(
                 modifier = Modifier
@@ -1876,12 +1877,10 @@ private fun StopwatchTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         item(key = "stopwatch-hero") {
             Surface(
@@ -2110,8 +2109,9 @@ private fun SnoozePicker(palette: ClockPalette, minutes: Int, finish: (Int?) -> 
         modifier = Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = if (palette.isDark) 0.65f else 0.32f))
             .clickable(remember { MutableInteractionSource() }, indication = null) { finish(null) }
-            .statusBarsPadding().navigationBarsPadding()
-            .padding(horizontal = 28.dp).padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+            .statusBarsPadding()
+            .clockDockPadding(Unit)
+            .padding(horizontal = 28.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(shape = RoundedCornerShape(24.dp), color = palette.popover) {
@@ -2217,9 +2217,7 @@ private fun AlarmEditorSheetOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .windowInsetsPadding(rememberOwnerIme(draft.visit))
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
+                    .clockDockPadding(draft.visit),
             ) {
                 Box(
                     modifier = Modifier
@@ -2671,9 +2669,7 @@ private fun AddWorldCitySheetOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .windowInsetsPadding(rememberOwnerIme(picker.visit))
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
+                    .clockDockPadding(picker.visit),
             ) {
                 Box(
                     modifier = Modifier
