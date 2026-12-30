@@ -554,6 +554,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and the single available lens switch, either Switch to front camera or Switch to back camera, without taking a photo |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
 | `live-maps-style` | Empty, unfocused Search on the main map with no place selected | Identifies Search and Search Maps, fills Search with Orchid, confirms Clear search, and clears it without submitting or taking keyboard focus |
+| `live-maps-saved` | On a disposable map, save a Dropped Pin, close its card and leave its chip fully visible in first position | Opens the first saved place by position, checks the saved card without naming the pin in chat and closes it without removing it |
 | `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on

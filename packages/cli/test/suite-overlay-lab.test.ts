@@ -1333,6 +1333,16 @@ test('live journeys distinguish missing Files access and focused or unlabelled M
   expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Save place"')))).toBe(true);
   expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Remove from saved places"')))).toBe(false);
   expect(cancelName.after(mapView(pin + liveNode("Saved")))).toBe(false);
+  // spec/app/maps/index.md, "Saved places open from the map or the search"
+  const savedPin = mapView(pin + liveNode("", 'content-desc="Remove from saved places"'));
+  const openPin = liveStep("maps-saved", 1);
+  expect(openPin.after(savedPin)).toBe(true);
+  expect(openPin.after(mapView(pin + liveNode("", 'content-desc="Save place"')))).toBe(false);
+  const reportedPin = liveStep("maps-saved", 0);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Search, Open saved place in position 1.")).toBe(true);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Search, Open saved place in position 10.")).toBe(false);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Open saved place in position 1, Dropped Pin.")).toBe(false);
+  expect(liveStep("maps-saved", 3).after(savedPin)).toBe(false);
   const messages = (labels: string[], field: string, draft = "") => liveUi("ai.alphacompute.native.messages",
     labels.map((text) => liveNode(text)).join("") + liveField(field, draft));
   const older = liveStep("messages-inbox", 1);

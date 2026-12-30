@@ -1728,6 +1728,9 @@ const mapMain = (query = ""): Matches => ({ has, field }) =>
   && !has("Zoom in") && !has("Zoom out") && !has("Light map") && !has("Dark map");
 const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
   && has("Save place") && !has("Remove from saved places") && !has("Rename place");
+const savedPinChip: Matches = (ui) => mapMain()(ui) && ui.has("Dropped Pin") && !ui.has("Close place detail");
+const savedPinCard: Matches = ({ has }) => has("Dropped Pin") && has("Close place detail")
+  && has("Remove from saved places") && !has("Save place") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
   && field?.description === "Place name" && field.text === value;
 const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text
@@ -1843,6 +1846,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapMain("Orchid") },
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*\bSearch(?=,|\.))(?=.*\bClear search\b)/u, after: mapMain("Orchid") },
       { prompt: "Press Clear search", reply: /^Done\.$/, after: mapMain() },
+    ],
+  },
+  {
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    id: "live-maps-saved", app: "Maps", initial: savedPinChip,
+    criterion: "Ask Alpha opens the first saved pin by position and returns to the same map without disclosing or removing it",
+    steps: [
+      { prompt: "What controls are visible", after: savedPinChip,
+        reply: /^Maps\s+Visible controls include (?!.*Dropped Pin)(?=.*\bOpen saved place in position 1(?=,|\.))/u },
+      { prompt: "Press Open saved place in position 1", reply: /^Done\.$/u, after: savedPinCard },
+      { prompt: "What controls are visible", after: savedPinCard,
+        reply: /^Place details\s+Visible controls include (?!.*(?:Dropped Pin|Remove from saved places))(?=.*\bClose place detail\b)/u },
+      { prompt: "Press Close place detail", reply: /^Done\.$/u, after: savedPinChip },
     ],
   },
   {

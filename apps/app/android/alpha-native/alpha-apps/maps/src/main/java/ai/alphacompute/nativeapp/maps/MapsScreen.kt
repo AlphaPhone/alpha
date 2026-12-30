@@ -294,6 +294,7 @@ internal fun MapsScreen(
 
                 if (uiState.activeSheet == MapsSheet.NONE && uiState.savedPlaces.isNotEmpty()) {
                     SavedPlacesChipRow(
+                        placements = placements,
                         savedPlaces = uiState.savedPlaces,
                         surfaceColor = floatingSurface,
                         onSelectSavedPlace = onSelectSavedPlace,
@@ -982,19 +983,26 @@ internal fun FloatingSearchBar(
 
 @Composable
 private fun SavedPlacesChipRow(
+    placements: MapsPlacements,
     savedPlaces: List<SavedPlaceEntry>,
     surfaceColor: Color,
     onSelectSavedPlace: (SavedPlaceEntry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val list = rememberLazyListState()
+    val chips = MapsPlacement.SavedList.CHIPS
     LazyRow(
-        modifier = Modifier.fillMaxWidth(),
+        state = list,
+        modifier = Modifier.fillMaxWidth().trackMapsPlacement(placements, chips),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(savedPlaces, key = { it.id }) { entry ->
+        itemsIndexed(savedPlaces, key = { _, entry -> entry.id }) { index, entry ->
             Surface(
                 onClick = { onSelectSavedPlace(entry) },
-                modifier = Modifier.widthIn(min = 48.dp, max = 240.dp).heightIn(min = 48.dp),
+                modifier = Modifier.widthIn(min = 48.dp, max = 240.dp).heightIn(min = 48.dp)
+                    .trackMapsPlacement(placements, MapsPlacement.Saved(chips, index + 1, entry.id)) {
+                        list.showsItem(entry.id, index)
+                    },
                 shape = CircleShape,
                 color = surfaceColor,
                 contentColor = colors.onSurface,
@@ -1427,11 +1435,19 @@ private fun SavedPlacesSheet(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
             )
         } else {
-            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 256.dp)) {
-                items(savedPlaces, key = { it.id }) { entry ->
+            val list = rememberLazyListState()
+            val sheet = MapsPlacement.SavedList.SHEET
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 256.dp).trackMapsPlacement(placements, sheet),
+            ) {
+                itemsIndexed(savedPlaces, key = { _, entry -> entry.id }) { index, entry ->
                     PlaceRow(
                         name = entry.name, address = entry.slot.label,
                         onOpen = { onSelectSavedPlace(entry) },
+                        modifier = Modifier.trackMapsPlacement(placements, MapsPlacement.Saved(sheet, index + 1, entry.id)) {
+                            list.showsItem(entry.id, index)
+                        },
                         onRemove = { onDeleteSavedPlace(entry.id) },
                         removeEnabled = savedReadable,
                     )

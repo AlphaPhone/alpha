@@ -16,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 
 internal const val MAPS_SEARCH_LABEL = "Search"
+private const val MAPS_SCREEN_CONTROL_LIMIT = 16
 
 internal sealed interface MapsPlacement {
     data object Canvas : MapsPlacement
@@ -56,6 +57,19 @@ internal sealed interface MapsPlacement {
     }
 
     data class Result(val position: Int, val id: String) : Target
+    enum class SavedList : MapsPlacement {
+        CHIPS, SHEET;
+
+        fun shows(row: Rect, viewport: Rect?, top: Rect?, bottom: Rect?, rowBottom: Float): Boolean {
+            if (top == null || bottom == null || viewport?.containsScreenRow(row, rowBottom) != true) return false
+            return when (this) {
+                CHIPS -> top.containsScreenRow(row, bottom.top)
+                SHEET -> row.top >= top.bottom && bottom.containsScreenRow(row, rowBottom)
+            }
+        }
+    }
+
+    data class Saved(val list: SavedList, val position: Int, val id: String) : Target
 }
 
 internal class MapsPlacements(private val changed: () -> Unit) {
@@ -97,6 +111,9 @@ internal class MapsPlacements(private val changed: () -> Unit) {
             if (!coordinates.isAttached || !item.current()) return@filter false
             val bounds = coordinates.boundsInWindow()
             if (bounds.isEmpty || bounds.width + 1 < coordinates.size.width || bounds.height + 1 < coordinates.size.height) return@filter false
+            if (target is MapsPlacement.Saved) {
+                return@filter target.list.shows(bounds, visibleBounds(target.list), top, bottom, rowBottom)
+            }
             if (target == MapsPlacement.Button.DISMISS_STATUS) {
                 return@filter top != null && bottom != null && top.containsScreenRow(bounds, minOf(rowBottom, bottom.top))
             }
@@ -197,7 +214,8 @@ internal const val CLOSE_MAP_CREDITS = "Close map credits"
 // spec/app/maps/index.md, "Saved places open from the map or the search"
 internal fun MapsUiState.offersSavedPlace(shown: MapsUiState, entry: SavedPlaceEntry): Boolean =
     !isNavigating && activeSheet == shown.activeSheet && (activeSheet == MapsSheet.NONE || activeSheet == MapsSheet.SAVED_PLACES) &&
-        savedPlaces === shown.savedPlaces && savedPlaces.any { it === entry }
+        cloudSurface === shown.cloudSurface && searchPane === shown.searchPane && savedPlaces === shown.savedPlaces &&
+        savedPlaces.any { it === entry }
 
 // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
 internal class MapsNameEdit(
@@ -348,7 +366,27 @@ internal fun MapsStore.mapsScreenSurface(
         ))
     }
     fun ordinaryMapRendered(after: MapsScreenFrame) = after.state.activeSheet == MapsSheet.NONE && after.search != null
-    val controls = buildList {
+
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    fun MutableList<ScreenControl>.addSavedPlaces(list: MapsPlacement.SavedList) {
+        if (frame.visit == null || !frame.ordinary || !state.savedReadable) return
+        val rows = frame.targets.keys.filterIsInstance<MapsPlacement.Saved>()
+            .filter { it.list == list && it.position in 1..MAX_SAVED }.sortedBy { it.position }
+        for (row in rows) {
+            if (size >= MAPS_SCREEN_CONTROL_LIMIT) break
+            val entry = state.savedPlaces.getOrNull(row.position - 1)?.takeIf { it.id == row.id } ?: continue
+            add(ScreenControl.Button("Open saved place in position ${row.position}") {
+                val live = uiState.value
+                if (live !== state || !live.offersSavedPlace(state, entry)) return@Button false
+                selectSavedPlace(entry)
+                confirmChange { after ->
+                    after.visit === frame.visit && after.state.activeSheet == MapsSheet.PLACE_DETAIL &&
+                        after.state.selectedPlace?.savedId == entry.id && MapsPlacement.Button.CLOSE_PLACE in after.targets
+                }
+            })
+        }
+    }
+    val controls = buildList<ScreenControl> {
         frame.search?.let { search ->
             add(search.fillField(MAPS_SEARCH_LABEL, uiState, ::replaceSearchOnScreen))
             search.clearButton(uiState) { before, _ -> clearSearchOnScreen(before) }?.let { clear ->
@@ -424,6 +462,7 @@ internal fun MapsStore.mapsScreenSurface(
                             }
                         }
                     }
+                    addSavedPlaces(MapsPlacement.SavedList.CHIPS)
                 }
             }
             MapsSheet.SEARCH_RESULTS -> {
@@ -466,6 +505,7 @@ internal fun MapsStore.mapsScreenSurface(
                     setActiveSheet(MapsSheet.NONE)
                     confirmChange { ordinaryMapRendered(it) && it.state.searchQuery == state.searchQuery }
                 })
+                addSavedPlaces(MapsPlacement.SavedList.SHEET)
             }
             MapsSheet.DIRECTIONS -> if (MapsPlacement.Button.CLOSE_DIRECTIONS in frame.targets) {
                 add(ScreenControl.Button(MapsPlacement.Button.CLOSE_DIRECTIONS.label) {
