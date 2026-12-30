@@ -159,6 +159,19 @@ public final class NativeAppScreensTest {
         assertNull(parse("files", "files-selection", details));
         assertNotNull(parse("files", "files-selection", cancel, details));
         assertNotNull(parse("files", "files-selection", cancel, button("Select all"), details));
+        var item = button("Toggle item in position 2");
+        var rows = parse("files", "files-selection", cancel, details, item);
+        assertNotNull(rows);
+        assertTrue(rows.summary().contains(item.label()));
+        assertFalse(screen(rows).getJSONArray("controls").getJSONObject(2).has("value"));
+        assertNull(parse("files", "files-selection", item));
+        assertNull(parse("files", "files-selection", cancel, item, item));
+        assertNull(parse("files", "files-selection", cancel, field(item.label())));
+        assertNull(parse("files", "files-library", item));
+        assertNull(parse("files", "files-info", button("Close"), item));
+        for (String suffix : List.of("0", "01", "-1", "1000000000", "2 selected", "3 report.pdf")) {
+            assertNull(parse("files", "files-selection", cancel, button("Toggle item in position " + suffix)));
+        }
         assertNull(parse("files", "files-library", details));
         var info = parse("files", "files-info", button("Close"), button("Rename"));
         assertNotNull(info);
