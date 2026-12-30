@@ -1854,10 +1854,10 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha opens the first saved pin by position and returns to the same map without disclosing or removing it",
     steps: [
       { prompt: "What controls are visible", after: savedPinChip,
-        reply: /^Maps\s+Visible controls include (?!.*Dropped Pin)(?=.*\bOpen saved place in position 1(?=,|\.))/u },
+        reply: /^Maps\s+Visible controls include Search, (?:Dismiss, )?(?:Map credits, )?(?:Recenter, )?(?:Search Maps, )?Open saved place in position 1\.$/u },
       { prompt: "Press Open saved place in position 1", reply: /^Done\.$/u, after: savedPinCard },
-      { prompt: "What controls are visible", after: savedPinCard,
-        reply: /^Place details\s+Visible controls include (?!.*(?:Dropped Pin|Remove from saved places))(?=.*\bClose place detail\b)/u },
+      { prompt: "What controls are available", after: savedPinCard,
+        reply: /^Place details\s+Visible controls include (?:Search, )?(?:Dismiss, )?Close place detail(?:, Rename)?\.$/u },
       { prompt: "Press Close place detail", reply: /^Done\.$/u, after: savedPinChip },
     ],
   },

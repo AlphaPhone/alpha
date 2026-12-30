@@ -1342,6 +1342,10 @@ test('live journeys distinguish missing Files access and focused or unlabelled M
   expect(reportedPin.reply.test("Maps\nVisible controls include Search, Open saved place in position 1.")).toBe(true);
   expect(reportedPin.reply.test("Maps\nVisible controls include Search, Open saved place in position 10.")).toBe(false);
   expect(reportedPin.reply.test("Maps\nVisible controls include Open saved place in position 1, Dropped Pin.")).toBe(false);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Search, Search Maps, Open saved place in position 1.\nDropped Pin")).toBe(false);
+  const reportedCard = liveStep("maps-saved", 2);
+  expect(reportedCard.reply.test("Place details\nVisible controls include Search, Close place detail, Rename.")).toBe(true);
+  expect(reportedCard.reply.test("Place details\nVisible controls include Search, Close place detail, 43.73, 7.42.")).toBe(false);
   expect(liveStep("maps-saved", 3).after(savedPin)).toBe(false);
   const messages = (labels: string[], field: string, draft = "") => liveUi("ai.alphacompute.native.messages",
     labels.map((text) => liveNode(text)).join("") + liveField(field, draft));
