@@ -79,6 +79,70 @@ async function exerciseNativeControls(mine: Parameters<typeof mountCoreScreen>[0
 describe("Native screen controls", () => {
   const nativeOwner = elizaOwner("core-native-surfaces");
 
+  it('Keeps the selected note, event or map item bound to the current visit (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const mine = nativeOwner();
+    const note = { view: "notes", layer: "notes-editor", controls: [{ role: "button", label: "More options" }] };
+    const savedNote = { ...note, selectedObject: { kind: "saved-note", id: "note-42", revision: "1700000000" } };
+    const event = { view: "calendar", layer: "calendar-event-detail", controls: [{ role: "button", label: "Close event" }], selectedObject: {
+      kind: "calendar-event", id: "event-7", revision: 'W/"rev7"', accountId: "cal-1", sourceRevision: "r1", occurrenceId: "occ-2",
+    } };
+    const place = { kind: "map-place", id: "maps_9bb48a58-01de-4920-8a28-c6a5d71eb536", revision: "12" };
+    const route = { ...place, kind: "map-route" };
+    const map = { view: "maps", layer: "maps-place-detail", controls: [{ role: "button", label: "Close place detail" }], selectedObject: place };
+    const directions = { ...map, layer: "maps-directions", controls: [{ role: "button", label: "Close directions" }] };
+    const question = "What am I looking at?";
+    let lease = "";
+    let offer: unknown;
+    const actions: unknown[] = [];
+    const host = await mountCoreScreen(mine, {
+      isCurrent: (asked) => asked === lease,
+      getNativeScreen: () => offer,
+      performNativeScreenAction: (asked) => { actions.push(asked); return { applied: false }; },
+    });
+    try {
+      const revision = 4;
+      const screens = [savedNote, note, event, map, directions, { ...directions, selectedObject: route }];
+      for (const screen of screens) {
+        lease = crypto.randomUUID();
+        offer = { lease, revision, ...screen };
+        const start = host.exchanges.length;
+        await mine.script({ kind: "text", parts: ["[answer] I see the current view."] }, question);
+        host.turn(lease, question);
+        await onScreen(() => expect(host.replies.find(({ id, kind }) => id === lease && kind === "finished")).toBeDefined(), 60_000);
+        const body = host.exchanges.slice(start).find(({ path }) => path.endsWith("/messages/stream"))?.asked;
+        const request: unknown = JSON.parse(body ?? "{}");
+        expect(request).toHaveProperty("metadata.observation", {
+          view: screen.view, revision, sensitive: false,
+          ...("selectedObject" in screen ? { selectedObject: screen.selectedObject } : {}),
+        });
+        expect(request).toHaveProperty("metadata.screen.layer", screen.layer);
+        expect(request).not.toHaveProperty("metadata.screen.selectedObject");
+        expect(body).not.toContain(lease);
+      }
+      const retired = lease;
+      for (const invalid of [
+        { ...savedNote, layer: "notes-list" },
+        { ...savedNote, selectedObject: { kind: "calendar-event", id: "event-7" } },
+        { ...savedNote, selectedObject: { ...savedNote.selectedObject, id: "private text" } },
+        { ...savedNote, selectedObject: { ...savedNote.selectedObject, title: "Existing draft kept on the phone" } },
+        { ...map, selectedObject: route },
+        { ...directions, selectedObject: { ...place, id: "not-a-map-handle" } },
+        { ...directions, selectedObject: route, lease: retired },
+      ]) {
+        lease = crypto.randomUUID();
+        offer = { lease, revision, ...invalid };
+        host.turn(lease, question);
+        await onScreen(() => expect(host.replies.find(({ id }) => id === lease)).toMatchObject({ kind: "unavailable" }));
+      }
+      expect(host.exchanges.filter(({ path }) => path.endsWith("/messages/stream"))).toHaveLength(screens.length);
+      expect(host.exchanges.some(({ path }) => path.endsWith("/receipt"))).toBe(false);
+      expect(host.card()).toBeUndefined();
+      expect(actions).toEqual([]);
+    } finally {
+      host.unplug();
+    }
+  }, 120_000);
+
   it('Works the native Launcher, Phone Use HUD, Camera, Reminders, Maps and Notes controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const search = await exerciseNativeControls(nativeOwner(), [
       { view: "launcher", layer: "launcher-home-menu", operation: { type: "screen_press", label: "Apps list" } },

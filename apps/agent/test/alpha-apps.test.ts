@@ -4775,8 +4775,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(sent).not.toMatch(/Increase hours|Private draft/u);
         expect(sent.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
         const disabledPresets = Array.from({ length: 18 }, (_, index) => ({
-          role: "button" as const, label: `Unavailable preset number ${index}`, disabled: true,
-        }));
+          role: "button", label: `Unavailable preset number ${index}`, disabled: true,
+        } as const));
         const listed = [...disabledPresets.map(({ label }) => `- button "${label}" (disabled)`), '- button "Increase minutes"'].join("\n");
         const denseText = "Next alarm in seven minutes. [Alert] <turn|> 🌒 " + '🌒"['.repeat(200);
         for (const shared of [denseText, "Masked"]) {
