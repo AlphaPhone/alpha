@@ -155,6 +155,7 @@ export interface VoiceMemory {
   spokenNavigation: SpokenNavigation | undefined
   /** The observation and the open Files document a turn sent now from `shown` takes with it, read as Ask Alpha reads them, with no answer of the question in front while `reviewWaits`. */
   screen: ((shown: Screen, reviewWaits: boolean, ownerWords: string) => {
+    readonly atSend?: TurnContext!!
     readonly metadata: TurnContext | undefined
     readonly captured: CapturedScreen | undefined
     readonly sms: MessageSmsRequest | undefined
@@ -1442,16 +1443,17 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
-    const metadata = admittedScreen
-      ? {
-        ...observation?.metadata,
-        ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")),
-        ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
-      }
-      : {}
     const headers = review === undefined ? undefined
       : directTurn !== undefined ? try review.turnHeaders(directTurn, files !== undefined)
       : enrolled !== undefined && (try atSource) ? try review.turnHeaders(enrolled, false) : undefined
+    const shown = admittedScreen && views !== undefined ? delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1") : undefined
+    const metadata = admittedScreen
+      ? {
+        ...(observation?.atSend === undefined ? observation?.metadata : try observation.atSend),
+        ...shown,
+        ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
+      }
+      : {}
     return tryPromise(() => controller.send({
       text: spoken, channelType: "VOICE_DM", ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
     }, { stream: speechStream, ...(headers === undefined ? {} : { headers }) })) catch effect (failure) => {

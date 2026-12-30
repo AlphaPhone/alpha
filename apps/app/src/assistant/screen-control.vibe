@@ -6,7 +6,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { type Agent, performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, closedScreenChoice, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, closedScreenChoice, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, privateScreenMounted, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -521,7 +521,8 @@ function screenLayer(view: string, nativeScreen?: NativeScreenOffer): string | u
 
 /** Whether a turn from `view` states its screen sensitive: a `sensitive` screen, and every view Alpha withholds, so the agent is told the view is private. */
 export function screenSensitive(view: string, sensitive: boolean, nativeScreen?: NativeScreenOffer): boolean {
-  return statesSensitive(sensitive, shownAs(view, sensitive ? undefined : screenLayer(view, nativeScreen)))
+  const withheld = sensitive || (nativeScreen === undefined && privateScreenMounted())
+  return statesSensitive(withheld, shownAs(view, withheld ? undefined : screenLayer(view, nativeScreen)))
 }
 
 function homeAddVisitOf(root: Element): string | undefined {

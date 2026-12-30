@@ -70,7 +70,7 @@ module held {
   }
   /** The tab the host draws for `session`, as it last took it. @throws {never} */
   export function presented(session: string): string | undefined {
-    return front?.session === session ? front.id ?? undefined : undefined
+    return front?.session === session && front.ticket === latestPresentation ? front.id ?? undefined : undefined
   }
   /** The most recent placement requested through Alpha's native tab host. @throws {never} */
   export function browserPresentationTicket(): number {
@@ -293,7 +293,7 @@ function foundOf(page: BrowserPage | undefined): Found {
 
 // spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"; spec/app/browser/reading.md, "A read shares up to 6,000 characters with the address and title, labels text reported by page scripts as unverified, and shares only the address and title when unreadable"; spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
 /** The page in front for one question asked at `now`, read by the tab host without a review, or none where the reading rules hand nothing over. */
-export effect function pageInFront(onBrowser: boolean, allowed: boolean, now: number): (PageInFront | undefined)!!TabHost {
+export effect function pageInFront(onBrowser: boolean, allowed: boolean, now: number): ((PageInFront & { readonly current: () => boolean }) | undefined)!!TabHost {
   const host = try TabHost
   if (Option.isNone(host.plugin)) return undefined
   const id = presented(host.session.session)
@@ -304,10 +304,11 @@ export effect function pageInFront(onBrowser: boolean, allowed: boolean, now: nu
   const plugin = host.plugin.value
   const asked = Effect.orElseSucceed(tryPromise(() => plugin.pageContext(host.session.guard(binding))), (): unknown => undefined)
   const read = try Effect.timeoutOption(asked, pageWait)
-  if (!host.session.current(binding, presented(host.session.session))) return undefined
+  const current = () => host.session.current(binding, presented(host.session.session))
+  if (!current()) return undefined
   const answer = Option.isNone(read) ? undefined : read.value
   const page = nativeBrowserPage(answer, selection, now)
   const found: Found = Option.isNone(read) ? "Late" : foundOf(page)
-  if (page === undefined || handed(onBrowser, allowed, front, found) === "NoPage") return undefined
-  return { selection, page }
+  if (page === undefined || page.url !== binding.url || handed(onBrowser, allowed, front, found) === "NoPage") return undefined
+  return { selection, page, current }
 }

@@ -10,7 +10,7 @@ import { Machine as Page } from "../gen/app__browser__address.effect.vibe";
 import { verdict } from "../gen/app__browser__address.ts";
 import { Machine as Library } from "../gen/app__browser__library.effect.vibe";
 import { Machine as Settings } from "../gen/app__settings.effect.vibe";
-import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
+import { allows, Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Reader } from "../gen/app__browser__reading.effect.vibe";
 import { Machine as Share } from "../gen/app__browser__share.effect.vibe";
 import { Machine as Site } from "../gen/app__browser__site.effect.vibe";
@@ -28,6 +28,7 @@ import { PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "../src/brows
 import { offerNativeHandoff, offerShare } from "../src/browser/share.vibe";
 import { clearSiteShown, siteShown } from "../src/browser/site.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
+import * as From from "../src/runtime/senders.auth.vibe";
 import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
@@ -456,13 +457,44 @@ describe("The Browser on a phone", () => {
   });
 
   it('Searches Google directly from the new tab start view (spec/app/browser/address.md, "Story: Go where I typed")', async () => {
-    const { alpha, runtime, world } = await onBrowser();
-    await until(alpha, runtime, Tabs, (s) => s.hydrated);
-    const searchInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Search Google or type a URL"]');
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const world = { ...scene(), phone: true, image: true };
+    const query = { type: "screen_fill", label: "Search Google or type a URL", value: "orchid care" } as const;
+    const clear = { type: "screen_press", label: "Clear search" } as const;
+    const search = { type: "screen_press", label: "Search" } as const;
+    const edit = textReview(world.notes.owner, "fill-new-tab", query);
+    world.telephony.textReview = edit;
+    const running = await askingOnBrowser(world);
+    const { alpha, runtime } = running;
+    const searchInput = () => input(query.label);
     expect([Boolean(document.querySelector('[role="img"][aria-label="Google"]')), Boolean(searchInput())]).toEqual([true, true]);
 
-    await fill("Search Google or type a URL", "pixel 10a");
-    await drawn(() => { searchInput()?.form?.requestSubmit(); });
+    world.ask.nextReplyChunks = ["Filling the search field."];
+    world.ask.nextActions = () => bindDirect(world, edit);
+    await ask(running, `Fill ${query.label} with ${query.value}`);
+    await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: edit.proposal.id, outcome: "applied" }));
+    expect(searchInput()?.value).toBe(query.value);
+    const shown = screenShown("browser", 1, false, true, false, "Press Search");
+    expect(JSON.stringify(shown?.description)).not.toContain(query.value);
+    const earlier = screenVisit(shown, "Press Search");
+    expect(screenRunNow(query, false, earlier)).toBe("ControlRunsNow");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlRunsNow");
+    expect(screenRunNow(search, false, earlier)).toBe("ControlNeedsReview");
+    expect(screenRunNow(search, true, earlier)).toBe("ControlRunsNow");
+    await fill(query.label, "owner draft");
+    expect(screenRunNow(query, false, earlier)).toBe("ControlNotRun");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlNotRun");
+    expect(screenRunNow(search, true, earlier)).toBe("ControlNotRun");
+    await fill(query.label, query.value);
+    expect(screenRunNow(search, true, earlier)).toBe("ControlNotRun");
+    world.ask.nextReplyChunks = ["Clearing the search field."];
+    world.ask.nextActions = proposeDirect(world, edit, "clear-new-tab", clear);
+    const turn = await ask(running, "Press Clear search");
+    expect(JSON.stringify(turn?.screen)).not.toContain(query.value);
+    await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: "clear-new-tab", outcome: "applied" }));
+    expect(searchInput()?.value).toBe("");
+    await fill(query.label, "pixel 10a");
+    await press("Search");
     const tab = selectedTab(runtime);
     const page = selectedPage(runtime, tab);
     await until(alpha, page, Page, (p) => p.phase === "Shown" && p.secure);
@@ -1009,23 +1041,43 @@ describe("The Browser on a phone", () => {
     expect(sensitive?.browserPage).toBeUndefined();
     expect(reads).toBe(4);
 
-    const reading = Promise.withResolvers<void>();
-    const captured = Promise.withResolvers<Record<string, unknown>>();
+    const pendingRead = async () => {
+      const reading = Promise.withResolvers<void>();
+      const captured = Promise.withResolvers<Record<string, unknown>>();
+      world.browser.pageContext = () => {
+        reading.resolve();
+        return captured.promise;
+      };
+      const turn = ask(running, "Summarize the web page in front of me");
+      await reading.promise;
+      return { turn, resolve: captured.resolve };
+    };
+    // spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
+    const sharePage = async (on: boolean) => {
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Preferences, (prefs) => prefs.send({ type: "setShare", share: "BrowserPage", on, at: 0 }, From.owner))));
+      await until(alpha, alpha.runtime, Preferences, (s) => allows(s, "BrowserPage") === on);
+    };
+    const revoked = await pendingRead();
+    await sharePage(false);
+    revoked.resolve({ url, title: "Article", text: "No longer shared", truncated: false });
+    const unshared = await revoked.turn;
+    expect(unshared?.observation?.view).toBe("browser");
+    expect(unshared?.browserPage).toBeUndefined();
+    expect(unshared?.observation?.selectedObject).toBeUndefined();
+    await sharePage(true);
+
     const editAddress = { type: "screen_press", label: "Edit address" } as const;
     const visit = (words: string) => screenVisit(screenShown("browser", 1, false, true, false, words), words);
     const original = visit("Press Edit address");
     expect(screenRunNow(editAddress, false, original)).toBe("ControlRunsNow");
-    world.browser.pageContext = () => {
-      reading.resolve();
-      return captured.promise;
-    };
-    const whenPageChanged = ask(running, "Summarize the web page in front of me");
-    await reading.promise;
+    const whenPageChanged = await pendingRead();
     const load = selectedPage(runtime, tab).runSync(Effect.flatMap(Page, (page) => Effect.map(page.get(), (state) => state.load)));
     await drawn(() => world.browser.navigateFromPage?.(`tab${tab}`, "https://enclave.example/keys-in-hardware"));
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown" && p.load > load);
-    captured.resolve({ url, title: "Original page", text: "The original document is no longer showing.", truncated: false });
-    expect((await whenPageChanged)?.browserPage).toBeUndefined();
+    whenPageChanged.resolve({ url, title: "Original page", text: "The original document is no longer showing.", truncated: false });
+    const changed = await whenPageChanged.turn;
+    expect(changed?.browserPage).toBeUndefined();
+    expect(changed?.observation?.selectedObject).toBeUndefined();
     world.browser.pageContext = undefined;
     expect(screenRunNow(editAddress, false, original)).toBe("ControlNotRun");
 
@@ -1073,7 +1125,13 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Tabs, (s) => s.privates.includes(s.selected));
     await go("news.example/on-device-agents");
     await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
-    expect((await ask(running, "Summarize this page"))?.browserPage).toBeUndefined();
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    const withheld = await ask(running, "Summarize this page for my notes");
+    expect(withheld).toMatchObject({ observation: { view: "browser", sensitive: true } });
+    expect(withheld?.browserPage).toBeUndefined();
+    for (const key of ["screen", "notesFolders", "phoneStatus", "observation.location", "observation.selectedObject", "observation.chatHeight"]) {
+      expect(withheld).not.toHaveProperty(key);
+    }
   });
 
   it("History is kept through a restart (spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/index.md, \"Story: Save the session\")", async () => {
