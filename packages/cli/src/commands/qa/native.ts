@@ -1006,8 +1006,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return !!last && expected.test(last.label) && last.bottom > viewport.top
       && last.bottom <= Math.min(viewport.bottom, footer.top, field.top);
   };
-  const selected = (description: string) => {
-    const matches = controls.filter((node) => node.description === description);
+  const selected = (label: string, source: "description" | "text" = "description") => {
+    const matches = controls.filter((node) => node[source] === label);
     const target = matches[0];
     if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
     const control = target.attrs.includes('clickable="true"') ? target.attrs : target.parent;
@@ -1072,9 +1072,12 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && (typeof value === "string" ? detail === value : value.test(detail))
       && [description, ...captions].every((node) => node.top >= row.top && node.bottom <= row.bottom && node.attrs.includes('clickable="false"'));
   };
-  const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
-    attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
-  const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
+  const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) => attrs.includes('class="android.widget.ScrollView"')) : [];
+  const form = forms.length === 1 ? forms[0] : undefined;
+  const fullForm = form && dock && fields.length === contactLabels.length
+    && fields.every((field) => field.bottom <= Math.min(form.bottom, dock.window.top));
+  const contactViewport = form && dock && bar && (fullForm ? form.bottom <= bar.top
+    : form.bottom <= dock.window.top && form.attrs.includes('scrollable="true"')) ? form : undefined;
   const folders = pkg === nativePackage("Files") && has("AlphaRows5594") && bar;
   const reminders = pkg === nativePackage("Reminders") && field !== undefined && (field.description === "Search reminders"
     || controls.some((node) => node.parentIndex === field.index && node.description === "Search reminders"));
@@ -1155,6 +1158,14 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
+const selectedFolder: Matches = ({ has, fields, selected }) => fields.length === 0 && selected("Row 01", "text") === true
+  && ["1 selected", "Cancel selection", "Details"].every(has) && !has("Location") && !has("Orchard") && !has("Files options");
+const cancelSelection: LiveStep = {
+  prompt: "Press Cancel selection", reply: /^Done\.$/u,
+  after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard") && !ui.has("Cancel selection") && !ui.has("1 selected"),
+};
+const selectedFolderDetails: Matches = ({ has, fields }) => fields.length === 0
+  && ["Row 01", "Location", "Internal storage › AlphaRows5594", "Close", "Rename"].every(has) && !has("Orchard");
 const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
   && [61, 62, 63].every((position) => ui.visibleRows.includes(position)) && offeredFolders(ui).includes(61);
 const samplePdf = "AlphaPages5594.pdf";
@@ -1716,7 +1727,7 @@ const mapMain = (query = ""): Matches => ({ has, field }) =>
   && has("Search Maps") === (query === "") && has("Center on my location")
   && !has("Zoom in") && !has("Zoom out") && !has("Light map") && !has("Dark map");
 const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
-  && has("Save") && !has("Rename place");
+  && has("Save place") && !has("Remove from saved places") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
   && field?.description === "Place name" && field.text === value;
 const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text
@@ -1958,7 +1969,19 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-files-rename", app: "Files",
     criterion: "Ask Alpha reads the listing Rename dialog, fills Name and cancels after review without changing the original folder",
     initial: renameDraft("Row 01"),
-    steps: renameAndCancel("Row 01", (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard")),
+    steps: [...renameAndCancel("Row 01", selectedFolder), cancelSelection],
+  },
+  {
+    id: "live-files-selection", app: "Files", initial: selectedFolder,
+    criterion: "Ask Alpha opens the selected folder's details, names only its actions and returns to the unchanged list",
+    steps: [
+      { prompt: "What controls are visible", reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details\.$/u,
+        after: selectedFolder },
+      { prompt: "Press Details", reply: /^Done\.$/u, after: selectedFolderDetails },
+      { prompt: "What controls are available", reply: /^File details\s+Visible controls include Close, Rename\.$/u, after: selectedFolderDetails },
+      { prompt: "Press Close", reply: /^Done\.$/u, after: selectedFolder },
+      cancelSelection,
+    ],
   },
   {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",

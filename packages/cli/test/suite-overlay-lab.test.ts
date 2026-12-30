@@ -1330,7 +1330,8 @@ test('live journeys distinguish missing Files access and focused or unlabelled M
   expect(fillPin.after(mapView(nameDialog + liveField("Search", "Orchard")))).toBe(false);
   const cancelName = liveStep("maps-name", 3);
   const pin = liveNode("Rename") + liveNode("Close place detail") + liveNode("Dropped Pin");
-  expect(cancelName.after(mapView(pin + liveNode("Save")))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Save place"')))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Remove from saved places"')))).toBe(false);
   expect(cancelName.after(mapView(pin + liveNode("Saved")))).toBe(false);
   const messages = (labels: string[], field: string, draft = "") => liveUi("ai.alphacompute.native.messages",
     labels.map((text) => liveNode(text)).join("") + liveField(field, draft));
@@ -1805,7 +1806,24 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     liveField("", "Orchard") + name, nestedField(name.replace("12,16", "11,16"), "Orchard")]) {
     expect(changeName.after(dialogWith(field))).toBe(false);
   }
+  const selection = (marked: string) => liveUi(pkg, liveNode("1 selected") + liveNode("Details") + liveNode("Cancel selection")
+    + ["Row 01", "Row 02"].map((row) => `<node clickable="true" checkable="true" checked="${marked === row}" enabled="true">`
+      + liveNode(row, 'enabled="true" clickable="false"') + "</node>").join(""));
+  const selected = selection("Row 01");
+  const restored = liveStep("files-rename", 2);
+  expect(restored.after(selected)).toBe(true);
+  expect(restored.after(selection("Row 02"))).toBe(false);
+  expect(restored.after(rename("Orchard"))).toBe(false);
+  expect(restored.after(folderList(1, 3, 0, 109))).toBe(false);
+  expect(liveStep("files-rename").after(selected)).toBe(false);
   expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
+  const details = (row: string) => liveUi(pkg, [row, "Location", "Internal storage › AlphaRows5594", "Close", "Rename"].map((label) => liveNode(label)).join(""));
+  const readDetails = liveStep("files-selection", 2);
+  expect(readDetails.after(details("Row 01"))).toBe(true);
+  expect(readDetails.after(details("Row 02"))).toBe(false);
+  expect(readDetails.reply.test("File details\nVisible controls include Close, Rename, Row 01.")).toBe(false);
+  expect(liveStep("files-selection", 3).after(selected)).toBe(true);
+  expect(liveStep("files-selection").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`
@@ -1838,9 +1856,9 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
   expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
     + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
-  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993, below?: string) => liveUi("ai.alphacompute.native.contacts",
+  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993, below?: string, scrollable = true) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveNode("Mobile")
-    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
+    + liveNode("", `scrollable="${scrollable}"`, "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
     + ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"].map((label, index) => {
       const base = [335, 440, 628, 733, 921, 1026, 1131, 1250][index] ?? 0;
       if (base - 88 >= bottom) return below === undefined ? "" : liveField("", below).replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
@@ -1852,6 +1870,12 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveStep("contacts-types", 0).after(contact(false, false, 1167))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false, 994))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false))).toBe(true);
+  const newContact = liveStep("contacts-draft", 0);
+  expect(newContact.after(contact(false, false, 1275, "", 1275, undefined, false))).toBe(true);
+  expect(newContact.after(contact(false, false, 1275, "", 1250, undefined, false))).toBe(false);
+  expect(newContact.after(contact(false, false, 993, "", 993, undefined, false))).toBe(false);
+  expect(newContact.after(contact(false, false, 1265, "", 1255))).toBe(true);
+  expect(newContact.after(contact(false, false, 1259, "", 1249))).toBe(false);
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
   const typed = liveStep("contacts-types", -1, contact(true, true));
