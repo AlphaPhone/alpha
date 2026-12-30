@@ -39,6 +39,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let layout = "Grid view";
   let search = "";
   let notesPanel: "list" | "editor" = "list";
+  let detail: { view: string; layer: string; label: string; selectedObject?: unknown; lease?: string } | undefined;
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
   const draftThrough = [
@@ -108,6 +109,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     },
     AlphaOverlayHost: () => ({
       getNativeScreen: () => {
+        if (detail !== undefined) {
+          const { label, ...offer } = detail;
+          return Promise.resolve({ screen: { lease, revision: actions.length + 1, ...offer, controls: [{ role: "button", label }] } });
+        }
         return Promise.resolve({ screen: view === "files" && !activeDraft ? {
           view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
           controls: [{ role: "button", label: "Create", consequence: "outward" }],
@@ -292,6 +297,36 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(actions).toHaveLength(3);
     expect(receipts()).toHaveLength(3);
 
+    const note = { view: "notes", layer: "notes-editor", label: "More options" };
+    const savedNote = { ...note, selectedObject: { kind: "saved-note", id: "note-42", revision: "1700000000" } };
+    const event = { view: "calendar", layer: "calendar-event-detail", label: "Close event", selectedObject: {
+      kind: "calendar-event", id: "event-7", revision: 'W/"rev7"', accountId: "cal-1", sourceRevision: "r1", occurrenceId: "occ-2",
+    } };
+    const place = { kind: "map-place", id: "maps_9bb48a58-01de-4920-8a28-c6a5d71eb536", revision: "12" };
+    const route = { ...place, kind: "map-route" };
+    const map = { view: "maps", layer: "maps-place-detail", label: "Close place detail", selectedObject: place };
+    const directions = { ...map, layer: "maps-directions", label: "Close directions" };
+    const question = "What am I looking at?";
+    for (const screen of [savedNote, note, event, map, directions, { ...directions, selectedObject: route }]) {
+      detail = screen;
+      lease = crypto.randomUUID();
+      const start = exchanges.length;
+      await mine.script({ kind: "text", parts: ["[answer] I see the current view."] }, question);
+      sendEvent?.("turn", { id: lease, text: question, conversation });
+      await onScreen(() => expect(replies.find(({ id, kind }) => id === lease && kind === "finished")).toBeDefined(), 60_000);
+      const body = exchanges.slice(start).find(({ path }) => path.endsWith("/messages/stream"))?.asked;
+      const request: unknown = JSON.parse(body ?? "{}");
+      expect(request).toHaveProperty("metadata.observation", {
+        view: screen.view, revision: actions.length + 1, sensitive: false,
+        ...("selectedObject" in screen ? { selectedObject: screen.selectedObject } : {}),
+      });
+      expect(request).toHaveProperty("metadata.screen.layer", screen.layer);
+      expect(request).not.toHaveProperty("metadata.screen.selectedObject");
+      expect(body).not.toContain(lease);
+    }
+    const retired = lease;
+    detail = undefined;
+
     view = "clock";
     const tabs = "Which tab is selected?";
     await mine.script({ kind: "text", parts: ["[answer] Timers."] }, tabs);
@@ -320,6 +355,21 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       sendEvent?.("turn", { id: lease, text: tabs, conversation });
       await onScreen(() => expect(replies.find(({ id }) => id === lease)).toMatchObject({ kind: "unavailable" }));
     }
+    for (const invalid of [
+      { ...savedNote, layer: "notes-list" },
+      { ...savedNote, selectedObject: { kind: "calendar-event", id: "event-7" } },
+      { ...savedNote, selectedObject: { ...savedNote.selectedObject, id: "private text" } },
+      { ...savedNote, selectedObject: { ...savedNote.selectedObject, title: noteTitle } },
+      { ...map, selectedObject: route },
+      { ...directions, selectedObject: { ...place, id: "not-a-map-handle" } },
+      { ...directions, selectedObject: route, lease: retired },
+    ]) {
+      detail = invalid;
+      lease = crypto.randomUUID();
+      sendEvent?.("turn", { id: lease, text: question, conversation });
+      await onScreen(() => expect(replies.find(({ id }) => id === lease)).toMatchObject({ kind: "unavailable" }));
+    }
+    detail = undefined;
     expect(exchanges.filter(({ path }) => path.endsWith("/messages/stream"))).toHaveLength(streams);
     expect(actions).toHaveLength(3);
     expect(receipts()).toHaveLength(3);

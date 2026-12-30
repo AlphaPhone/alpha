@@ -245,7 +245,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         listSnackbar = null
         coverPlacements.clear()
         currentScreen()
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         voicePlayer.release()
         if (!detach) {
             voiceRecorder.release()
@@ -264,7 +264,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
 
-            PublishScreenContext(contextPublisher, isActivityResumed && dictation == null, contextSnapshot) {
+            PublishScreenContext(
+                contextPublisher,
+                isActivityResumed && dictation == null,
+                contextSnapshot,
+                source = session to uiState.takeIf { contextSnapshot.selectedObject != null },
+                selectionMatches = { frame ->
+                    frame.state === uiState && NotesScreenControl.BACK in frame.visible
+                },
+            ) {
                 session != null && session === transport.ownerSession.value
             }
 
@@ -492,7 +500,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             voicePlayer.stop()
             store.updateVoicePlayback(VoicePlaybackUiState())
         }
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         super.onPause()
     }
 
@@ -591,7 +599,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 AlphaCrossAppIntents.isUnlocked(this)
         }
         if (!current()) return
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         dictation = NoteBodyDictation(
             input = { CoreNoteInput(this, it) },
             current = current,

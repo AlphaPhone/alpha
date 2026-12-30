@@ -644,7 +644,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private var displayedState: MapsUiState? = null
     private var displayedVisit: MapsVisits.Visit? = null
     private val screenFrames = MapsScreenFrames {
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         currentScreen()
     }
     private var disclosure by mutableStateOf<LocationDisclosure?>(null)
@@ -708,11 +708,23 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     credits?.takeIf { it.from.visit !== visit }?.let { screenFrames.closeCredits(it) }
                 }
                 val editor = screenFrames.editor
-                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeIf { disclosure == null && editor == null && credits == null }, visit) {
+                val shown = uiState
+                PublishScreenContext(
+                    contextPublisher,
+                    isActivityResumed,
+                    contextSnapshot.takeIf { disclosure == null && editor == null && credits == null },
+                    source = visit to shown.takeIf { contextSnapshot.selectedObject != null },
+                    selectionMatches = { frame ->
+                        frame.visit === visit && frame.state === shown && frame.ordinary && when (shown.activeSheet) {
+                            MapsSheet.PLACE_DETAIL -> MapsPlacement.Button.CLOSE_PLACE in frame.targets
+                            MapsSheet.DIRECTIONS -> MapsPlacement.Button.CLOSE_DIRECTIONS in frame.targets
+                            else -> false
+                        }
+                    },
+                ) {
                     active() && disclosure == null
                 }
 
-                val shown = uiState
                 disclosure?.takeIf { it.visit === visit }?.let { dialog ->
                     val network = dialog.network != null
                     LaunchedEffect(dialog, shown) {
@@ -914,7 +926,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         disclosure = null
         displayedState = null
         currentScreen()
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         super.onPause()
     }
 
