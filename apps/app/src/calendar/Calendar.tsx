@@ -412,7 +412,7 @@ function dayReadVisit(state: View.Calendar, list: EventList = "Timeline"): strin
     : state.overlay === "Search";
   if (!displayed || !state.front || state.covered || !View.uncovered(state) || state.open !== 0 || state.reminder !== 0 || state.writing) return undefined;
   if (allows(state.access) ? state.phoneDay !== state.anchor : !invitation) return undefined;
-  if (state.connected && (list === "Timeline" || state.owner <= 0 || !View.eventWindowLoaded(state, false) || state.googleLimited)) return undefined;
+  if (state.connected && (state.owner <= 0 || !View.eventWindowLoaded(state, false) || state.googleLimited)) return undefined;
   if (state.google.status === "Failed" || state.google.status === "Loading") return undefined;
   return JSON.stringify([drawnCalendar(state), state.overlay, state.wide, state.access, state.hidden, state.phone.ticket, state.phone.status,
     state.connected, state.google.ticket, state.google.status]);
@@ -715,7 +715,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const thinDays = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
   const returnDay = drawnCalendar(s);
   const refresh = { type: "refresh" } as const;
-  const retryVisit = thinDays && !largeAgenda && s.phone.status === "Failed" ? dayReadVisit(s) : undefined;
+  const retryVisit = thinDays && !largeAgenda && !s.connected && s.phone.status === "Failed" ? dayReadVisit(s) : undefined;
   const retryDay = () => {
     const current = retryGuardRef.current;
     retryGuardRef.current = undefined;
@@ -951,7 +951,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
       {allDay.length > 0 && !largeAgenda ? (
         <div data-alpha-calendar-all-day="" className="flex max-h-33 shrink-0 gap-2.5 overflow-y-auto overscroll-contain pr-4 pb-2 pl-3">
           <span className="w-9.5 shrink-0 pt-3 text-right text-2xs leading-plain text-muted-foreground">All day</span>
-          <div className="flex min-w-0 grow flex-col gap-1.5">
+          <div data-screen-withheld="" className="flex min-w-0 grow flex-col gap-1.5">
             {allDay.map(({ day, row }) => {
               const rowTitle = row.title || "Untitled event";
               const label = columns.length > 0 ? `${columnDate.format(dateOf(day))} · ${rowTitle}` : rowTitle;
@@ -968,15 +968,14 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
         </div>
       ) : null}
       {largeAgenda ? (
-        <CalendarList aria-label="Calendar agenda" className={dockClearance}>
+        <CalendarList aria-label="Calendar agenda" data-alpha-calendar-phone-read={eventSource?.visit} data-screen-scrollport="" className={dockClearance}>
           <CalendarListHeading>{dayName(s.anchor, s.today)}</CalendarListHeading>
           {disconnected ? <div className="flex flex-col items-center gap-1.5 text-center text-sm text-muted-foreground">{dayEmpty("Not connected", true)}</div> : null}
           {rows.length === 0 && !disconnected && free ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><CalendarIcon aria-hidden className="size-4.5 shrink-0" />{empty}</p> : null}
-          {[...rows].sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.begin - b.begin).map((row) => {
+          {[...rows].sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.begin - b.begin).map((row, position) => {
             const time = row.allDay ? "All day" : hourMinute.format(Math.max(row.begin, dayStart(s.anchor)));
-            const rowTitle = row.title || "Untitled event";
-            const openAgenda = openRow(row);
-            return <CalendarAgendaRow key={calendarRowKey(row)} aria-label={`${rowTitle}, ${time}`} time={time} title={rowTitle} where={"record" in row ? undefined : row.place} disabled={!openAgenda} onClick={openAgenda} />;
+            const entry = agendaRow(thinDays ? eventSource : undefined, row, position, openRow(row));
+            return <CalendarAgendaRow key={calendarRowKey(row)} aria-label={`${entry.title}, ${time}`} time={time} {...entry} />;
           })}
         </CalendarList>
       ) : timeline()}
@@ -988,6 +987,18 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
 function ColumnBlock({ block, first }: { block: CalendarBlock; first: number }) {
   const lanesShown = Math.max(1, block.lanes);
   return <CalendarEventBlock block={block} first={first} aria-label={block.label} showTime={false} style={{ left: `${(block.lane * 100) / lanesShown}%`, width: `calc(${100 / lanesShown}% - 4px)` }} />;
+}
+
+// spec/app/calendar/index.md, "An event opens from the rows shown, with what it offers"
+function agendaRow(source: EventSource | undefined, row: CalendarRow, position: number, onOpen: (() => void) | undefined) {
+  const screen = source && eventControl(source, row, position, onOpen);
+  return {
+    title: row.title || "Untitled event", where: "record" in row ? undefined : row.place,
+    disabled: !onOpen, onClick: screen?.press ?? onOpen, ref: screen?.bind,
+    "data-alpha-suite-row": "", "data-alpha-suite-control": screen?.destination, "data-screen-label": screen?.label,
+    "data-screen-withheld": screen ? undefined : "", "data-screen-value-withheld": "",
+    "data-screen-fully-visible": screen ? "" : undefined, "data-screen-press-receipt": screen ? "" : undefined,
+  };
 }
 
 /** Each day's heading and its events, from `from` on; `empty` where there are none. */
@@ -1013,15 +1024,9 @@ const Days = memo(function Days({ rows, today, from, open, empty, source }: {
   return [...days].map(([day, listed]) => (
     <section key={day} className="[contain-intrinsic-size:auto_10rem] [content-visibility:auto] focus-within:[content-visibility:visible]">
       <CalendarListHeading>{day === today ? `Today · ${longDate.format(dateOf(day))}` : day === today + 1 ? `Tomorrow · ${longDate.format(dateOf(day))}` : longDate.format(dateOf(day))}</CalendarListHeading>
-      {listed.map(({ row, position }) => {
-        const onOpen = open(row);
-        const screen = source && eventControl(source, row, position, onOpen);
-        return <CalendarAgendaRow key={calendarRowKey(row)} time={listTime(row)} title={row.title || "Untitled event"}
-          where={"record" in row ? undefined : row.place} disabled={!onOpen} onClick={screen?.press ?? onOpen} ref={screen?.bind}
-          data-alpha-suite-row="" data-alpha-suite-control={screen?.destination} data-screen-label={screen?.label}
-          data-screen-withheld={screen ? undefined : ""} data-screen-value-withheld="" data-screen-fully-visible={screen ? "" : undefined}
-          data-screen-press-receipt={screen ? "" : undefined} />;
-      })}
+      {listed.map(({ row, position }) => (
+        <CalendarAgendaRow key={calendarRowKey(row)} time={listTime(row)} {...agendaRow(source, row, position, open(row))} />
+      ))}
     </section>
   ));
 });
