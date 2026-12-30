@@ -1100,6 +1100,28 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     expect(messages.after(dialog(choice))).toBe(false);
   }
   expect(messages.after(dialog(disabled, { number: "12345" }))).toBe(false);
+  const phone = "ai.alphacompute.native.phone";
+  const directory = liveNode("New contact") + liveNode("No contacts yet") + liveField("Search contacts &amp; places");
+  const matches = liveNode("New contact") + liveNode("No matching contacts") + liveNode("Clear search");
+  const searchContacts = liveStep("phone-contacts", 1);
+  expect(searchContacts.after(liveUi(phone, matches + liveField("Search contacts &amp; places", "Orchid")))).toBe(true);
+  expect(searchContacts.after(liveUi(phone, matches + liveField("Search contacts", "Orchid")))).toBe(false);
+  expect(liveStep("phone-contacts", 3).after(liveUi(phone, directory))).toBe(true);
+  expect(liveStep("phone-contacts", 0).after(liveUi(phone, directory + liveNode("Allow Contacts access to show device contacts")))).toBe(false);
+  const contactHeader = liveNode("New contact") + liveNode("Cancel") + liveNode("Save", 'enabled="false"', "Button");
+  const untouched = editor(child("Phone")) + editor(child("Label (optional)"));
+  const filledName = contactHeader + liveField("Name", "Robin") + untouched;
+  const openDraft = liveStep("phone-contacts", 4);
+  expect(openDraft.after(liveUi(phone, contactHeader + editor(child("Name")) + untouched))).toBe(true);
+  expect(openDraft.after(liveUi(phone, filledName))).toBe(false);
+  const readDraft = liveStep("phone-contacts");
+  expect(readDraft.after(liveUi(phone, filledName))).toBe(true);
+  expect(readDraft.after(liveUi(phone, filledName.replace('enabled="false"', 'enabled="true"')))).toBe(false);
+  expect(readDraft.after(liveUi(phone, contactHeader + liveField("Name") + liveField("Phone", "Robin") + liveField("Label (optional)")))).toBe(false);
+  expect(readDraft.after(liveUi(phone, contactHeader + liveField("Name", "Robin") + liveField("Phone", "2") + liveField("Label (optional)")))).toBe(false);
+  const listed = "New contact\nVisible controls include Name, Phone, Label (optional), Cancel.";
+  expect(readDraft.reply.test(listed)).toBe(true);
+  expect(readDraft.reply.test(listed + " Robin")).toBe(false);
   const calendar = "ai.alphacompute.native.calendar";
   const header = liveNode("December", 'content-desc="Open month picker"') + liveNode("New event");
   const partial = liveUi(calendar, header + liveNode("Some events may be missing."));

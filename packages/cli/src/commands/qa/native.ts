@@ -964,10 +964,10 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     : pkg === nativePackage("Maps") ? "Place name" : undefined;
   const fields = editors.map((editor) => {
     if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
-    const blankMessage = pkg === nativePackage("Messages") && !editor.text;
+    const blankEntry = !editor.text && (pkg === nativePackage("Messages") || pkg === nativePackage("Phone"));
     const focusedDate = pkg === nativePackage("Workflows") && editors.length === 4 && editor === editors[2]
       && editor.text !== "" && editor.attrs.includes('focused="true"');
-    if (!blankMessage && !focusedDate && !(draftCaption && editors.length === 1 && editor.text)) return editor;
+    if (!blankEntry && !focusedDate && !(draftCaption && editors.length === 1 && editor.text)) return editor;
     const [child, ...captions] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
     if (!child || !child.description || child.text
       || (focusedDate ? child.description !== workflowDate || child.left !== editor.left || child.right !== editor.right
@@ -1712,6 +1712,22 @@ const emptyPasses: Matches = ({ has, fields }) => fields.length === 0 && has("Cr
 const manualPass: Matches = ({ has, fields }) => has("Add to Passes") && has("Close add pass") && has("Pass title")
   && fields.length > 0 && fields.every(({ text }) => text === "");
 const emptyRecents: Matches = ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call");
+const phoneContacts: LiveStep = {
+  prompt: "Press Contacts", reply: /^Done\.$/u,
+  after: ({ has, field }) => has("New contact") && has("No contacts yet") && !has("Allow Contacts access to show device contacts")
+    && !has("Clear search") && field?.description === "Search contacts & places" && field.text === "",
+};
+const phoneContactSearch: LiveStep = {
+  prompt: "Fill Search contacts & places with Orchid", reply: /^Done\.$/u,
+  after: ({ has, field }) => has("New contact") && has("No matching contacts") && has("Clear search")
+    && field?.description === "Search contacts & places" && field.text === "Orchid",
+};
+const phoneContactName: LiveStep = {
+  prompt: "Fill Name with Robin", reply: /^Done\.$/u,
+  after: ({ has, fields, disabled }) => has("New contact") && has("Cancel") && disabled("Save")
+    && fields.every(({ attrs }) => attrs.includes('enabled="true"'))
+    && isDeepStrictEqual(fields.map(({ description, text }) => [description, text]), [["Name", "Robin"], ["Phone", ""], ["Label (optional)", ""]]),
+};
 const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled, dialReadout }) =>
   buttonEnabled("Place call") === two && dialReadout(two ? "2" : "") && has("*") && has("#")
   && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
@@ -2091,6 +2107,25 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press 2", reply: /^Done\.$/u, after: keypad(true) },
       { prompt: "Press Backspace", reply: /^Done\.$/u, after: keypad(false) },
       { prompt: "Press Recents", reply: /^Done\.$/u, after: emptyRecents },
+    ],
+  },
+  {
+    id: "live-phone-contacts", app: "Phone",
+    criterion: "Ask Alpha searches and clears Phone contacts, fills only Name in a new contact and reads the draft controls without disclosing the name or saving",
+    initial: (ui) => emptyRecents(ui) && ui.has("Contacts") && ui.field?.description === "Search contacts & places" && ui.field.text === "",
+    steps: [
+      phoneContacts,
+      phoneContactSearch,
+      { prompt: "What controls are visible", after: phoneContactSearch.after,
+        reply: /^Phone contacts\s+Visible controls include Search contacts & places, Clear search, Recents, Contacts, Keypad, (?:Voicemail, )?New contact\.$/u },
+      { prompt: "Press Clear search", reply: /^Done\.$/u, after: phoneContacts.after },
+      { prompt: "Press New contact", reply: /^Done\.$/u,
+        after: ({ has, fields, disabled }) => has("New contact") && has("Cancel") && disabled("Save")
+          && fields.every(({ text, attrs }) => !text && attrs.includes('enabled="true"'))
+          && isDeepStrictEqual(fields.map(({ description }) => description), ["Name", "Phone", "Label (optional)"]) },
+      phoneContactName,
+      { prompt: "What controls are available", after: phoneContactName.after,
+        reply: /^New contact\s+Visible controls include Name, Phone, Label \(optional\), Cancel\.$/u },
     ],
   },
   {
