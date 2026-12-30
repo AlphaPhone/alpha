@@ -22,8 +22,9 @@ refuses a save of a version that is no longer the newest.
 > the agent offers, each later step working on what an earlier one gave,
 > choosing notes and calendars from what my phone holds.
 
-In a blank launcher step, Ask Alpha can fill **Step** with **Calendar**
-when the phone offers it. Ask Alpha cannot switch into or out of Calendar
+In the launcher and standalone Workflows, Ask Alpha can press **Step** in
+a blank editor and choose **Calendar** when the phone offers it, or fill
+**Step** with **Calendar** directly. Ask Alpha cannot switch into or out of Calendar
 while sources load or a prior run-day selection or day count remains.
 Switching steps cannot discard existing input, request calendar access
 or start loading calendars. Once the owner has
@@ -38,8 +39,10 @@ options, and open Steps. It can fill the draft Name and Text for the
 Supplied text step and add it through the visible form. With an earlier step
 in the same draft, it can choose Compose text in an empty Step editor, fill
 Prefix and Suffix, and press Add step using the current Input from selection.
-With at least two earlier steps, it can fill Input from with the displayed
-step number. The existing editor shows the selection before confirming it.
+With at least two earlier steps, it can press **Input from** and choose a
+visible step or fill the field with the displayed step number. This also
+works in both editors for Check for text, Draft with Alpha, Save a note
+and Notify me. The editor shows the selection before confirming it.
 An owner edit ends an earlier offer. Choosing an input keeps it in the
 editor and does not add, save or run a step.
 
@@ -60,7 +63,7 @@ When the owner opens Input from, Ask Alpha can describe the picker and
 press a visible Step option. The real picker closes and the same editor
 shows the selected step. Closing or reopening the picker ends an offer.
 When the owner opens Step, Ask Alpha describes the visible operations.
-It can press Supplied text or Compose text in the empty editable draft
+It can press Supplied text, Compose text or Calendar in the empty editable draft
 when the Step field could select them. The same editor shows the chosen
 operation after the picker closes. Editing the draft retires those presses.
 Back keeps both steps in the local draft. The offer carries control names

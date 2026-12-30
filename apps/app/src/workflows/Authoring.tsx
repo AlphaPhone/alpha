@@ -46,7 +46,7 @@ const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
 const saveReviewLayer = "workflows-save-review";
 const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
-const launcherOperations = new Set<DraftOperation>([...defaultOperations, "calendar_range"]);
+const calendarOperations = new Set<DraftOperation>([...defaultOperations, "calendar_range"]);
 const stepFields: Partial<Record<DraftOperation, string>> = {
   contains: "Text",
   model_draft: "Instructions",
@@ -113,7 +113,7 @@ function usePickerReadback(screen: StepScreen | undefined, visit: StepVisit, { p
     && button.getAttribute("aria-expanded") === String(open) && button.textContent?.trim() === label;
   const pickerOpener = (picker: StepPicker, button: HTMLButtonElement) => {
     const { held } = picker;
-    if (!permitsPicker || !pickerVisit || !held) return undefined;
+    if (!pickerVisit || !held || (picker.layer === operationChoicesLayer && !permitsPicker)) return undefined;
     return () => {
       const form = stepFormRef.current;
       if (!form || !choiceShown(picker, form, button, held.label, revision, false)) return undefined;
@@ -165,7 +165,37 @@ function usePickerReadback(screen: StepScreen | undefined, visit: StepVisit, { p
       },
     };
   };
-  return { stepFormRef, choiceShown, pickerOpener, pickerOption };
+  const ownedPicker = (picker: StepPicker, change: (value: string) => void, {
+    active, offered, allowed,
+  }: { active: boolean; offered: boolean; allowed: (choice: PickerChoice) => boolean }) => {
+    const { trigger, held, layer } = picker;
+    const ref = (button: HTMLButtonElement | null) => {
+      if (!button || !active || !held) return;
+      trigger.current = button;
+      const release = offered ? bindScreenFill(button, (value) => {
+        const form = stepFormRef.current;
+        const choice = picker.choices.find((item) => item.label === value);
+        if (!form || !choice || !allowed(choice) || (layer === inputChoicesLayer && choice === held)
+          || !choiceShown(picker, form, button, held.label, revision, false)) return undefined;
+        const changed = choice !== held;
+        return {
+          apply: () => { if (changed) change(choice.value); },
+          waitForReadback: true,
+          confirmed: () => choiceShown(picker, form, button, choice.label, revision + (changed ? 1 : 0), false),
+        };
+      }, pickerOpener(picker, button)) : undefined;
+      return () => {
+        release?.();
+        if (trigger.current === button) trigger.current = null;
+      };
+    };
+    return {
+      trigger: { ref, "data-alpha-suite-control": offered ? "" : undefined, "data-screen-observe-only": offered ? undefined : "" },
+      layer: active ? layer : undefined,
+      option: (choice: PickerChoice) => pickerOption(picker, choice, active && allowed(choice)),
+    };
+  };
+  return { stepFormRef, ownedPicker };
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -198,10 +228,11 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const { revision } = visit;
   const revised = () => setVisit((current) => ({ draft: screen?.draft, revision: current.revision + 1 }));
   if (visit.draft !== screen?.draft) revised();
-  const permitsPicker = !standalone && !loading && !relative && days === "1";
-  const { stepFormRef, choiceShown, pickerOpener, pickerOption } = usePickerReadback(screen, visit, { permitsPicker, standalone });
+  const permitsPicker = !loading && !relative && days === "1";
+  const { stepFormRef, ownedPicker } = usePickerReadback(screen, visit, { permitsPicker, standalone });
   const sourceTriggerRef = useRef<HTMLButtonElement>(null);
   const operationTriggerRef = useRef<HTMLButtonElement>(null);
+  const dateTriggerRef = useRef<HTMLButtonElement>(null);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
   const from = prior.find((step) => step.id === source) ?? prior.at(-1);
@@ -258,15 +289,18 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
   const sourceChoices = first ? [] : prior.map(({ id }, index) => ({ value: String(id), label: `Step ${index + 1}` }));
   const sourceValue = String(from?.id ?? "");
-  const offersInput = compose !== undefined;
+  const offersInput = screen !== undefined && from !== undefined && (compose !== undefined || stepField !== undefined);
   const offersSource = offersInput && sourceChoices.length > 1;
   const heldSource = sourceChoices.find(({ value }) => value === sourceValue);
   const operationChoices = options.map((value) => ({ value, label: titles[value] }));
   const sourcePicker = { layer: inputChoicesLayer, trigger: sourceTriggerRef, choices: sourceChoices, held: heldSource };
   const operationPicker = { layer: operationChoicesLayer, trigger: operationTriggerRef, choices: operationChoices,
     held: operationChoices.find(({ value }) => value === selected) };
+  const datePicker = { layer: "workflows-step-date-options", trigger: dateTriggerRef, choices: dateRanges, held: dateRanges[useRunDay ? 1 : 0] };
+  const offersDate = screen !== undefined && calendar && runDay && dateReady;
+  const chooseRange = (value: string) => { setRelative(value === "relative"); revised(); };
   const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
-  const stepOperations = permitsPicker ? launcherOperations : defaultOperations;
+  const stepOperations = permitsPicker ? calendarOperations : defaultOperations;
   const offersStep = screen !== undefined && stepOperations.has(selected)
     && options.some((item) => item !== selected && stepOperations.has(item))
     && text === "" && suffix === "" && choices.length === 0;
@@ -290,45 +324,6 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     const chosen = options.find((item) => item === value);
     if (chosen !== undefined && chosen !== selected) resetStep(chosen);
   };
-  const bindStep = (button: HTMLButtonElement | null) => {
-    if (!button || !screen || !offersStep) return;
-    operationTriggerRef.current = button;
-    const release = bindScreenFill(button, (value) => {
-      const form = stepFormRef.current;
-      const chosen = options.find((item) => stepOperations.has(item) && titles[item] === value);
-      if (chosen === undefined || !form || !choiceShown(operationPicker, form, button, titles[selected], revision, false)) return undefined;
-      return {
-        apply: () => chooseStep(chosen),
-        waitForReadback: true,
-        confirmed: () => choiceShown(operationPicker, form, button, value, revision + (chosen === selected ? 0 : 1), false),
-      };
-    }, pickerOpener(operationPicker, button));
-    return () => {
-      release();
-      if (operationTriggerRef.current === button) operationTriggerRef.current = null;
-    };
-  };
-  const bindSource = (button: HTMLButtonElement | null) => {
-    if (!button || !offersInput) return;
-    sourceTriggerRef.current = button;
-    const release = offersSource ? bindScreenFill(button, (value) => {
-      const form = stepFormRef.current;
-      const chosen = sourceChoices.find((choice) => choice.label === value);
-      if (!form || !heldSource || !chosen || chosen === heldSource || !choiceShown(sourcePicker, form, button, heldSource.label, revision, false)) return undefined;
-      return {
-        apply: () => chooseSource(chosen.value),
-        waitForReadback: true,
-        confirmed: () => choiceShown(sourcePicker, form, button, chosen.label, revision + 1, false),
-      };
-    }, pickerOpener(sourcePicker, button)) : undefined;
-    return () => {
-      release?.();
-      if (sourceTriggerRef.current === button) sourceTriggerRef.current = null;
-    };
-  };
-  const trigger = (ref: typeof bindStep, offered: boolean) => ({
-    ref, "data-alpha-suite-control": offered ? "" : undefined, "data-screen-observe-only": offered ? undefined : "",
-  });
   return (
     <form ref={stepFormRef} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
@@ -337,20 +332,15 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       <label className="grid gap-1 text-sm">Step
         <ChoiceSelect label="Step" value={selected} choices={operationChoices} onValueChange={chooseStep}
           data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-          owned={{
-            trigger: trigger(bindStep, offersStep),
-            layer: screen ? operationChoicesLayer : undefined,
-            option: (choice) => pickerOption(operationPicker, choice, offersStep && options.some((op) => op === choice.value && stepOperations.has(op))),
-          }} />
+          owned={ownedPicker(operationPicker, chooseStep, {
+            active: screen !== undefined, offered: offersStep,
+            allowed: (choice) => offersStep && options.some((op) => op === choice.value && stepOperations.has(op)),
+          })} />
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
         <ChoiceSelect label="Input from" value={sourceValue} choices={sourceChoices} onValueChange={chooseSource}
           data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-          owned={{
-            trigger: trigger(bindSource, offersSource),
-            layer: offersInput ? inputChoicesLayer : undefined,
-            option: (choice) => pickerOption(sourcePicker, choice, offersInput),
-          }} />
+          owned={ownedPicker(sourcePicker, chooseSource, { active: offersInput, offered: offersSource, allowed: () => true })} />
       </label>}
       {resources ? (
         <fieldset className="flex flex-col gap-2">
@@ -382,8 +372,9 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
           {calendar && rows && (
             <div className="grid grid-cols-2 gap-2">
               {runDay && <label className="col-span-2 grid gap-1 text-sm">Date range
-                <ChoiceSelect label="Date range" choices={dateRanges} value={useRunDay ? "relative" : "fixed"}
-                  onValueChange={(value) => { setRelative(value === "relative"); revised(); }} />
+                <ChoiceSelect label="Date range" choices={dateRanges} value={datePicker.held.value} onValueChange={chooseRange}
+                  data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+                  owned={ownedPicker(datePicker, chooseRange, { active: offersDate, offered: offersDate, allowed: () => true })} />
               </label>}
               {useRunDay ? <label className="col-span-2 grid gap-1 text-sm">Days
                 <Input type="number" min={1} max={7} step={1} value={days} {...draftField(dateReady, setDays, (value) => calendarDays.test(value))}

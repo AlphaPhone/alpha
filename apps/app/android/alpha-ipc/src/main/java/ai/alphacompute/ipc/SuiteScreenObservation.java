@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -193,7 +194,12 @@ public final class SuiteScreenObservation {
     private static final Pattern WORKFLOW_STEP_ORDINAL = Pattern.compile("Step (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Set<String> WORKFLOW_STEP_OPERATIONS = Set.of("Supplied text", "Selected notes", "Reminders", "Calendar",
         "Check for text", "Compose text", "Draft with Alpha", "Save a note", "Notify me", "Read aloud");
-    private static final Set<String> WORKFLOW_STEP_PRESSES = Set.of("Supplied text", "Compose text");
+    private static final Set<String> WORKFLOW_STEP_PRESSES = Set.of("Supplied text", "Compose text", "Calendar");
+    private static final Set<String> WORKFLOW_DATE_RANGES = Set.of("Fixed dates", "From the run day");
+    private static final String WORKFLOW_STEP_DRAFT = "workflows-step-draft";
+    private static final Map<String, Predicate<String>> WORKFLOW_STEP_PICKERS = Map.of(
+        "Step", WORKFLOW_STEP_PRESSES::contains, "Input from", value -> WORKFLOW_STEP_ORDINAL.matcher(value).matches(),
+        "Date range", WORKFLOW_DATE_RANGES::contains);
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
@@ -630,6 +636,11 @@ public final class SuiteScreenObservation {
     private static boolean signedWorkflowsApp(Profile profile) {
         return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
             && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId());
+    }
+
+    private static boolean workflowStepPicker(Profile profile, String layer, String label) {
+        return "Input from".equals(label) || (WORKFLOW_STEP_DRAFT.equals(layer) || profile != null && "workflows".equals(profile.app().id()))
+            && WORKFLOW_STEP_PICKERS.keySet().stream().anyMatch(label.strip()::equalsIgnoreCase);
     }
 
     private static String listSearchField(Profile profile, String layer) {
@@ -1074,6 +1085,7 @@ public final class SuiteScreenObservation {
             boolean workflowsClock = WORKFLOWS_CLOCK.equals(layer);
             boolean workflowsInput = "workflows-step-input-options".equals(layer);
             boolean workflowsOperation = "workflows-step-operation-options".equals(layer);
+            boolean workflowsDate = "workflows-step-date-options".equals(layer);
             boolean workflowsReview = "workflows-save-review".equals(layer);
             boolean workflowsGenerated = "workflows-generated-draft".equals(layer);
             boolean workflowsDrafting = "workflows-drafting".equals(layer);
@@ -1132,7 +1144,8 @@ public final class SuiteScreenObservation {
             if (automationDraft && (!workflows || controls.length() > 4)) return null;
             if (workflowsClock && (!workflows || controls.length() < 1
                 || controls.length() > 3 + WORKFLOWS_CLOCK_KINDS.size() - 1 + WORKFLOWS_REPEAT_DAYS.size())) return null;
-            if ((workflowsInput || workflowsOperation) && !workflows) return null;
+            if ((WORKFLOW_STEP_DRAFT.equals(layer) || workflowsInput || workflowsOperation || workflowsDate) && !workflows) return null;
+            if (workflowsDate && (controls.length() < 1 || controls.length() > WORKFLOW_DATE_RANGES.size())) return null;
             if (workflowsReview && (!workflows || controls.length() < 1 || controls.length() > 2)) return null;
             if (workflowsGenerated && (!workflows || controls.length() > 2)) return null;
             if (workflowsDrafting && (!workflows || controls.length() != 1)) return null;
@@ -1257,7 +1270,7 @@ public final class SuiteScreenObservation {
                 case "workflows-detail" -> "Workflow details";
                 case WORKFLOWS_ACTIONS -> "Workflow actions";
                 case WORKFLOWS_RENAME, WORKFLOWS_RENAME_EDITED -> "Rename workflow";
-                case "workflows-step-draft" -> workflows ? "Workflow steps" : null;
+                case WORKFLOW_STEP_DRAFT -> "Workflow steps";
                 case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
                 case WORKFLOWS_AUTOMATION_DRAFT -> "New automation";
                 case WORKFLOWS_CLOCK -> "Clock alarms";
@@ -1267,6 +1280,7 @@ public final class SuiteScreenObservation {
                 case REMINDERS_SEARCH -> SEARCH_REMINDERS;
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
+                case "workflows-step-date-options" -> "Date range";
                 case "workflows-save-review" -> "Review workflow";
                 case "workflows-generated-draft" -> "Generated workflow draft";
                 case "workflows-drafting" -> "Drafting workflow";
@@ -1477,9 +1491,10 @@ public final class SuiteScreenObservation {
                     var row = RemindersMenuRow.of(label);
                     if (row == null || disabled || consequence != null || !row.admits(role, id, singleRemindersRows)) return null;
                 }
-                if ("Input from".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
-                    || !"field".equals(role) || disabled || consequence != null || id == null)) return null;
-                if ("Review workflow".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
+                if (workflowStepPicker(profile, layer, label) && (!WORKFLOW_STEP_DRAFT.equals(layer)
+                    || !WORKFLOW_STEP_PICKERS.containsKey(label) || id == null || control.length() != 3
+                    || !("field".equals(role) || namedButton && labels.contains("field " + label)))) return null;
+                if ("Review workflow".equals(label) && (!workflows || !WORKFLOW_STEP_DRAFT.equals(layer)
                     || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
                 if (workflowsReview && (!"button".equals(role) || disabled || switch (label) {
                     case "Cancel" -> consequence != null || id == null;
@@ -1505,6 +1520,8 @@ public final class SuiteScreenObservation {
                 if (workflows) {
                     boolean stepOrdinal = WORKFLOW_STEP_ORDINAL.matcher(label).matches();
                     if (workflowsInput ? !stepOrdinal || !"option".equals(role) || disabled || consequence != null || id == null : stepOrdinal) return null;
+                    boolean dateRange = WORKFLOW_DATE_RANGES.contains(label);
+                    if (workflowsDate ? !dateRange || !"option".equals(role) || control.length() != 3 || id == null : dateRange) return null;
                     boolean stepOperation = "option".equals(role) && WORKFLOW_STEP_OPERATIONS.contains(label);
                     if (workflowsOperation) {
                         if (!stepOperation || consequence != null || (id != null && (disabled || !WORKFLOW_STEP_PRESSES.contains(label)))) return null;
@@ -2032,6 +2049,11 @@ public final class SuiteScreenObservation {
                 && SLACK_NEW_DM.equals(layer) && "field".equals(role) && SLACK_PERSON.equals(label)
                 && value.length() <= 4_000 && value.codePoints().noneMatch(code -> Character.isISOControl(code)
                     || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
+        }
+        if (workflowStepPicker(profile, layer, label)) {
+            var picker = WORKFLOW_STEP_PICKERS.get(label);
+            return signedWorkflowsApp(profile) && WORKFLOW_STEP_DRAFT.equals(layer) && "field".equals(role)
+                && picker != null && value != null && picker.test(value);
         }
         if (workflowRenameLayer(layer) || ("Workflow name".equals(label) && signedWorkflowsApp(profile))) {
             return signedWorkflowsApp(profile) && workflowRenameLayer(layer) && "field".equals(role)
