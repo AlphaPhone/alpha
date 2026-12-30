@@ -389,16 +389,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         controls: [{ role: "button", label: "Cancel" }],
         operation: { type: "screen_press", label: "Cancel" },
       },
-      {
-        text: "Fill the Name with Weekend plans", view: "files", layer: "files-destination-folder-draft",
+      ...["Fill the Name with Weekend plans", "Fill Name with Weekend plans"].map((text) => ({
+        text, view: "files", layer: "files-destination-folder-draft",
         controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
         operation: { type: "screen_fill", label: "Name", value: "Weekend plans" },
-      },
-      {
-        text: "Fill Name with Weekend plans", view: "files", layer: "files-destination-folder-draft",
-        controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
-        operation: { type: "screen_fill", label: "Name", value: "Weekend plans" },
-      },
+      } as const)),
       {
         text: "Press Cancel", view: "files", layer: "files-destination-folder-draft",
         controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
