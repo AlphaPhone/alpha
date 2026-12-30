@@ -167,7 +167,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                 feedRead?.cancel()
                 if (!task.isCurrent()) retireAvailability()
                 if (changed) {
-                    contextPublisher.clear()
+                    clearScreenContext(contextPublisher)
                     task.setSession(session)
                 }
                 if (session != null && isActivityResumed) refreshRemote()
@@ -211,8 +211,11 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     contextPublisher,
                     isActivityResumed,
                     contextSnapshot,
-                    source = task.owner to nowMinutes,
+                    source = Triple(task.owner, nowMinutes, uiState.takeIf { contextSnapshot?.selectedObject != null }),
                     force = true,
+                    selectionMatches = { frame ->
+                        frame.state === uiState && frame.drawnEvent != null && frame.drawnEvent === uiState.selectedEvent
+                    },
                 ) {
                     availability == null && !store.uiState.value.reminderBusy && task.isCurrent()
                 }
@@ -317,7 +320,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     },
                     onStartCreation = {
                         if (live() && store.startCreation(uiState)) {
-                            contextPublisher.clear()
+                            clearScreenContext(contextPublisher)
                             displayedCalendar = null
                             currentScreen()
                         }
@@ -353,7 +356,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         {
                             lifecycleScope.launch {
                                 if (currentReminder() && !uiState.reminderBusy) {
-                                    contextPublisher.clear()
+                                    clearScreenContext(contextPublisher)
                                     store.snoozeReminder(uiState)
                                 }
                             }
@@ -363,7 +366,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     onStartChange = if (ownerVisible) {
                         {
                             if (currentReminder() && store.startChange(uiState)) {
-                                contextPublisher.clear()
+                                clearScreenContext(contextPublisher)
                                 currentScreen()
                             }
                         }
@@ -385,7 +388,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     onStartReopen = if (ownerVisible) {
                         {
                             if (currentReminder() && store.startReopen(uiState)) {
-                                contextPublisher.clear()
+                                clearScreenContext(contextPublisher)
                                 currentScreen()
                             }
                         }
@@ -523,7 +526,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         feedRead = null
         store.leaveCalendar()
         store.cancelDeleteEvent()
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         super.onPause()
     }
 
@@ -756,7 +759,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                             requestRead = if (readable) null else ::requestAvailabilityRead,
                         )
                         availability = review
-                        contextPublisher.clear()
+                        clearScreenContext(contextPublisher)
                         currentScreen()
                         val expiry = launch {
                             verified.awaitAdmissionLost(30_000L)

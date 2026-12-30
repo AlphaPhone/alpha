@@ -881,7 +881,8 @@ final class AlphaNativeScreen {
         }
     }
 
-    record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String title, String labels) {
+    record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String title, String labels, String selectionVisit) {
+        private static final Pattern VISIT_ID = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}");
         private static final Map<String, String> SECTION_TITLES = Map.ofEntries(
             Map.entry("browser-bookmarks", "Bookmarks"), Map.entry("browser-history", "History"),
             Map.entry("clock-world", "World Clock"), Map.entry("clock-alarms", "Alarms"),
@@ -1029,6 +1030,7 @@ final class AlphaNativeScreen {
             boolean cameraTimer = false;
             long revision = -1;
             String layer = null;
+            String selectionVisit = null;
             List<NativeSettingsScreen.Choice> choices = null;
             for (DirectAction action : actions) {
                 if (action == null || !usableId(action.getId()) || !ids.add(action.getId())) return null;
@@ -1040,13 +1042,27 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 var panel = NativeSettingsScreen.Panel.at(place);
                 boolean hasChoices = panel != null && extras.containsKey(NativeSettingsScreen.CHOICES);
-                if (extras.size() != (hasChoices ? 7 : 6)) return null;
+                String visit = null;
+                if (extras.containsKey("selectionVisit")) {
+                    boolean eligible = switch (place) {
+                        case "notes-editor" -> NATIVE_NOTES.equals(activity.getPackageName());
+                        case "calendar-event-detail" -> NATIVE_CALENDAR.equals(activity);
+                        case "maps-place-detail", "maps-directions" -> NATIVE_MAPS.equals(activity);
+                        default -> false;
+                    };
+                    if (!eligible || !(extras.get("selectionVisit") instanceof String token) || !VISIT_ID.matcher(token).matches()) return null;
+                    visit = token;
+                }
+                if (layer != null && !Objects.equals(visit, selectionVisit)) return null;
+                selectionVisit = visit;
+                int fields = extras.size() - (visit == null ? 0 : 1);
+                if (fields != (hasChoices ? 7 : 6)) return null;
                 revision = version;
                 layer = place;
                 if ("heading".equals(extras.get("role"))) {
                     if (actions.size() != 1 || extras.size() != 6 || !(extras.get("label") instanceof String heading)
                         || !app.layers().getOrDefault(place, Set.of()).contains(new Control("heading", heading))) return null;
-                    return new Offer(app.view(), place, version, Map.of(), heading, "");
+                    return new Offer(app.view(), place, version, Map.of(), heading, "", null);
                 }
                 if ((NATIVE_NOTES_OPTIONS.equals(place) || NATIVE_NOTES_SELECTION.equals(place) || NATIVE_NOTES_FOLDER.equals(place)
                     || FILES_NAME_DRAFTS.contains(place) || BROWSER_FIND.equals(place))
@@ -1090,7 +1106,7 @@ final class AlphaNativeScreen {
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
                 if (group != null || workflowChoice) {
                     boolean selected = "selected".equals(extras.get("role"));
-                    if (extras.size() != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
+                    if (fields != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
                     if (group != null) {
                         if (selected && !selectedGroups.add(group)) return null;
                     } else if (WORKFLOW_STATUS.contains(label)) {
@@ -1158,7 +1174,7 @@ final class AlphaNativeScreen {
                     case "clock-timer" -> clockRows.addTimer(label);
                     default -> false;
                 };
-                if ((position || clockRow || quickDay ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                if ((position || clockRow || quickDay ? fields != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (position && NATIVE_REMINDERS.equals(activity)) reminderRow = true;
                 if (position && NATIVE_MAPS.equals(activity) && !MAPS_RESULTS.equals(place)) savedPlace = true;
@@ -1385,7 +1401,7 @@ final class AlphaNativeScreen {
                 case HUD_DIGEST -> "Digest";
                 default -> SECTION_TITLES.getOrDefault(layer, NativeSettingsScreen.OWNER_PAGES.getOrDefault(layer, ""));
             };
-            return new Offer(app.view(), layer, revision, byControl, title, "");
+            return new Offer(app.view(), layer, revision, byControl, title, "", selectionVisit);
         }
 
         private static Offer suiteWeb(App app, SuiteScreenObservation.Profile profile, List<DirectAction> actions, long generation) {
@@ -1397,7 +1413,7 @@ final class AlphaNativeScreen {
                 ? SuiteScreenObservation.labels(extras.getString(SuiteScreenObservation.LABELS)) : null;
             String text = labels == null ? "" : String.join("\n", labels);
             if (!extras.containsKey(SuiteScreenObservation.OFFER)) {
-                return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), null, text);
+                return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), null, text, null);
             }
             SuiteScreenObservation.Offer offer = SuiteScreenObservation.offer(profile, extras.getString(SuiteScreenObservation.OFFER));
             if (offer == null) return null;
@@ -1409,7 +1425,7 @@ final class AlphaNativeScreen {
                     control.id() == null && reviewId == null ? null : action,
                     control.id(), reviewId, control.consequence(), control.disabled(), control.value()));
             }
-            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle(), text);
+            return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle(), text, null);
         }
 
         private static boolean admitted(App app, String layer, Control control) {
@@ -1448,7 +1464,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record Lease(Target target, String id, long expires, Offer offer) {
+    private record Lease(Target target, String id, long expires, Offer offer, JSONObject selection) {
         JSONObject reply() {
             try {
                 JSONArray actionable = new JSONArray();
@@ -1470,7 +1486,7 @@ final class AlphaNativeScreen {
                     }
                     index++;
                 }
-                JSONObject screen = described(offer).put("lease", id)
+                JSONObject screen = described(offer).put("lease", id).put("selectedObject", selection)
                     .put("actionable", actionable).put("reviewable", reviewable).put("text", offer.text());
                 if (requiresOwnerReview.length() != 0) screen.put("requiresOwnerReview", requiresOwnerReview);
                 return new JSONObject().put("screen", screen);
@@ -1544,7 +1560,7 @@ final class AlphaNativeScreen {
     private static JSONObject selectedObjectFromActiveContext(
         String expectedPackage, Offer offer, String activeContextJson, long nowMs
     ) {
-        if (expectedPackage == null || activeContextJson == null || activeContextJson.isBlank()) return null;
+        if (offer.selectionVisit() == null || expectedPackage == null || activeContextJson == null || activeContextJson.isBlank()) return null;
         try {
             JSONObject ctx = new JSONObject(activeContextJson);
             if (!Boolean.FALSE.equals(ctx.opt("sensitive")) || !expectedPackage.equals(ctx.opt("packageName"))
@@ -1556,6 +1572,8 @@ final class AlphaNativeScreen {
             JSONObject snapshot = ctx.optJSONObject("snapshot");
             if (snapshot == null || !"native".equals(snapshot.opt("source"))
                 || !(snapshot.opt("screen") instanceof String screen)) return null;
+            JSONObject meta = snapshot.optJSONObject("meta");
+            if (meta == null || !offer.selectionVisit().equals(meta.opt("selectionVisit"))) return null;
             JSONObject candidate = snapshot.optJSONObject("selectedObject");
             if (candidate == null || !(candidate.opt("kind") instanceof String kind)
                 || !(candidate.opt("id") instanceof String id)) return null;
@@ -2028,7 +2046,14 @@ final class AlphaNativeScreen {
     boolean hasLease(String id) {
         Lease offered = lease;
         return offered != null && offered.id().equals(id) && SystemClock.elapsedRealtime() < offered.expires()
-            && current(offered.target());
+            && current(offered.target()) && selectionCurrent(offered.target(), offered.offer(), offered.selection());
+    }
+
+    private static boolean selectionCurrent(Target target, Offer offer, JSONObject selected) {
+        if (selected == null) return true;
+        var current = selectedObjectFromActiveContext(target.app().activity().getPackageName(), offer,
+            AlphaContextRegistryService.currentActiveContextJson(), System.currentTimeMillis());
+        return current != null && selected.toString().equals(current.toString());
     }
 
     private boolean readBusy() {
@@ -2058,7 +2083,7 @@ final class AlphaNativeScreen {
         clearLease();
         requestOffer(target, live, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
-                lease = newLease(target, offer, SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS);
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS, null);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
@@ -2091,19 +2116,22 @@ final class AlphaNativeScreen {
             }
             try {
                 long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : SuiteScreenObservation.ACTION_TURN_LIMIT_MS);
-                if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
-                    lease = newLease(target, offer, expires);
-                    prefetched = new Prefetched(lease, request.current());
-                }
-                boolean shareContext = unlockedOwner() && !PasswordSurfaces.visible()
+                boolean shareContext = offer.selectionVisit() != null && unlockedOwner() && !PasswordSurfaces.visible()
                     && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0;
                 String activeContextJson = shareContext ? AlphaContextRegistryService.currentActiveContextJson() : null;
+                var context = metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis());
+                var selected = context.getJSONObject("observation").optJSONObject("selectedObject");
+                if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
+                    lease = newLease(target, offer, expires, selected);
+                    prefetched = new Prefetched(lease, request.current());
+                }
                 reply.accept(new Description(
-                    metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis()),
+                    context,
                     offer.summary(request.read(), target.app().name()),
                     () -> request.current().getAsBoolean() && generation == foregroundGeneration
                         && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
-                        && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
+                        && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0
+                        && selectionCurrent(target, offer, selected)));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
@@ -2177,8 +2205,8 @@ final class AlphaNativeScreen {
         });
     }
 
-    private static Lease newLease(Target target, Offer offer, long expires) {
-        return new Lease(target, UUID.randomUUID().toString(), expires, offer);
+    private static Lease newLease(Target target, Offer offer, long expires, JSONObject selection) {
+        return new Lease(target, UUID.randomUUID().toString(), expires, offer, selection);
     }
 
     private enum ReadOutcome {

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { ScreenDescription } from "@elizaos/agent";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -32,14 +33,14 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, input, later, layOutNativePage, only, open, openOver, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
 import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, deviceReceipts } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, proposeDirect } from "./review-support.tsx";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
@@ -141,6 +142,7 @@ async function ask(running: Pick<Awaited<ReturnType<typeof askingOnBrowser>>, "a
   await press("Send");
   await until(alpha, asking, Conversation, (c) => c.turn.reply === "Complete" && (world.ask.metadata?.length ?? 0) > 0);
   return world.ask.metadata?.[0] as {
+    screen?: ScreenDescription;
     observation?: { view?: string; selectedObject?: { kind?: string; id?: string; revision?: string } };
     browserPage?: { url?: string; title?: string; text?: string; withheld?: string; selection?: string; links?: readonly { text: string; url: string }[]; tabId?: string; revision?: string };
   } | undefined;
@@ -732,6 +734,10 @@ describe("The Browser on a phone", () => {
       frame.dispatchEvent(new Event("load"));
     });
     await until(webApp.alpha, selectedPage(webRuntime), Page, (p) => p.phase === "Shown");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const webScreen = screenShown("browser", 1, false, true, false);
+    expect(JSON.stringify(webScreen?.description)).not.toContain("example.com");
+    expect(screenRunNow({ type: "screen_press", label: "Edit address" }, false, screenVisit(webScreen, "Press Edit address"))).toBe("ControlRunsNow");
     await press("Menu");
     expect(button("Copy link")).toBeDefined();
     expect(button("Share")).toBeUndefined();
@@ -907,6 +913,10 @@ describe("The Browser on a phone", () => {
 
     await go("down.example/today");
     await until(alpha, page, Page, (p) => p.phase === "Failed");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const failed = screenShown("browser", 1, false, true, false)?.description;
+    expect(failed?.controls).toContainEqual({ role: "button", label: "Edit address" });
+    expect(JSON.stringify(failed)).not.toMatch(/down\.example|\/today|Check the address and connection/u);
     const offer = button("Open in browser");
     const place = document.querySelector("[data-alpha-browser-page]");
     expect(offer !== undefined && place !== null && (offer.compareDocumentPosition(place) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
@@ -1001,6 +1011,10 @@ describe("The Browser on a phone", () => {
 
     const reading = Promise.withResolvers<void>();
     const captured = Promise.withResolvers<Record<string, unknown>>();
+    const editAddress = { type: "screen_press", label: "Edit address" } as const;
+    const visit = (words: string) => screenVisit(screenShown("browser", 1, false, true, false, words), words);
+    const original = visit("Press Edit address");
+    expect(screenRunNow(editAddress, false, original)).toBe("ControlRunsNow");
     world.browser.pageContext = () => {
       reading.resolve();
       return captured.promise;
@@ -1013,6 +1027,45 @@ describe("The Browser on a phone", () => {
     captured.resolve({ url, title: "Original page", text: "The original document is no longer showing.", truncated: false });
     expect((await whenPageChanged)?.browserPage).toBeUndefined();
     world.browser.pageContext = undefined;
+    expect(screenRunNow(editAddress, false, original)).toBe("ControlNotRun");
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const request = async (operationId: string, operation: ScreenOperation) => {
+      world.ask.nextReplyChunks = ["Editing the local address draft."];
+      world.ask.nextActions = proposeDirect(world, edit, operationId, operation);
+      const words = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+      const turn = await ask(running, words);
+      await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId, outcome: "applied" }));
+      expect(turn?.screen?.controls).toContainEqual({ label: operation.label, role: operation.type === "screen_fill" ? "field" : "button" });
+      expect(JSON.stringify(turn?.screen)).not.toMatch(/news\.example|on-device-agents|enclave\.example|keys-in-hardware|orchid\.invalid/u);
+    };
+    const current = "https://enclave.example/keys-in-hardware";
+    const fillAddress = { type: "screen_fill", label: "Address", value: "orchid.invalid" } as const;
+    const clear = { type: "screen_press", label: "Clear address" } as const;
+    await request("edit-loaded-address", editAddress);
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Address");
+    expect(input("Address")?.value).toBe(current);
+    await until(alpha, runtime, Library, (s) => s.read.status === "Loaded");
+    const earlier = visit("Press Clear address");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlRunsNow");
+    expect(screenRunNow(fillAddress, false, earlier)).toBe("ControlRunsNow");
+    await fill("Address", "keys");
+    expect(document.querySelector("[aria-label='Address suggestions']")?.textContent).toContain("/keys-in-hardware");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlNotRun");
+    expect(screenRunNow(fillAddress, false, earlier)).toBe("ControlNotRun");
+    await request("fill-loaded-address", fillAddress);
+    expect(input("Address")?.value).toBe(fillAddress.value);
+    await request("clear-loaded-address", clear);
+    expect(input("Address")?.value).toBe("");
+    await request("cancel-loaded-address", { type: "screen_press", label: "Cancel editing" });
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered" && s.selected === tab);
+    expect(input("Address")).toBeNull();
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe(current);
+    const beforeChange = visit("Press Edit address");
+    expect(screenRunNow(editAddress, false, beforeChange)).toBe("ControlRunsNow");
+    await drawn(() => world.browser.readdressFromPage?.(`tab${tab}`, "https://enclave.example/next-section"));
+    await vi.waitFor(() => expect(button(/^Edit address/)?.textContent).toContain("next-section"));
+    expect(screenRunNow(editAddress, false, beforeChange)).toBe("ControlNotRun");
 
     // spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"
     await press("Menu");

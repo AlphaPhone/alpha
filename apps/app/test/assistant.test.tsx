@@ -2277,27 +2277,34 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(alpha, runtime, Conversation, (s) => !s.context.sensitive && s.context.selected);
     await vi.waitFor(() => expect(sheetHeader()?.textContent).toBe(""));
     world.ask.metadata = [];
-    write("Summarize this chat");
+    const question = "Summarize this chat about my notes";
+    write(question);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
     expect(world.ask.metadata?.at(-1)).toMatchObject({
       observation: { view: "telegram", sensitive: false },
       messagingContext: { platform: "telegram", accountLabel: "@owner", conversation: { id: "chat-1", title: "Alex" } },
+      notesFolders: expect.any(Array),
+      phoneStatus: expect.any(Object),
     });
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));
     await until(alpha, runtime, Conversation, (s) => !s.context.selected);
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
-    write("Any update?");
+    write(question);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
-    expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { view: "telegram", sensitive: true } });
+    const withheld = world.ask.metadata.at(-1);
+    expect(withheld).toMatchObject({ observation: { view: "telegram", sensitive: true } });
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a sensitive screen sends no description.
-    expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen");
-    expect((world.ask.metadata?.at(-1) as Record<string, unknown> | undefined)?.messagingContext).toBeUndefined();
+    expect(withheld).not.toHaveProperty("screen");
+    expect(withheld).not.toHaveProperty("messagingContext");
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    expect(withheld).not.toHaveProperty("notesFolders");
+    expect(withheld).not.toHaveProperty("phoneStatus");
   });
 
   // spec/app/assistant/index.md, "A sensitive screen is never sent, and no reply is awaited over one"

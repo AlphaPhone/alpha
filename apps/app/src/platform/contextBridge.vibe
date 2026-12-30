@@ -1,5 +1,5 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
-import { ScreenDescription } from "@elizaos/agent"
+import { MapsReadSelected, Observation, ScreenDescription } from "@elizaos/agent"
 import type { View } from "../../gen/app__shell.ts"
 import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
 import { parseView } from "../surface.ts"
@@ -528,9 +528,10 @@ const overlayName = "AlphaOverlayHost"
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 const NativeScreen = Schema.Struct({
-  view: Schema.String,
+  view: Observation.fields.view,
   layer: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,79}$/u)),
-  revision: Schema.Int,
+  revision: Observation.fields.revision,
+  selectedObject: Observation.fields.selectedObject,
   lease: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
   tab: ScreenDescription.fields.tab,
   controls: ScreenDescription.fields.controls,
@@ -539,7 +540,8 @@ const NativeScreen = Schema.Struct({
   reviewable: Schema.optionalKey(Schema.Array(Schema.Int)),
   requiresOwnerReview: Schema.optionalKey(Schema.Array(Schema.Int)),
 })
-const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
+const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }), { onExcessProperty: "error" })
+const isMapsTarget = Schema.is(MapsReadSelected.fields.target)
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
 const nativeScreenLayers = new Map<string, ReadonlySet<string>>([
   ["launcher", new Set(["launcher-home-menu", "launcher-apps"])],
@@ -548,12 +550,22 @@ const nativeScreenLayers = new Map<string, ReadonlySet<string>>([
 
 export type NativeScreenOffer = typeof NativeScreen.Type
 
+function validNativeSelection({ view, layer, selectedObject }: NativeScreenOffer): boolean {
+  if (selectedObject === undefined) return true
+  if (selectedObject.timingVersion !== undefined) return false
+  if (view === "calendar") return layer === "calendar-event-detail" && selectedObject.kind === "calendar-event"
+  if (selectedObject.accountId !== undefined || selectedObject.sourceRevision !== undefined || selectedObject.occurrenceId !== undefined) return false
+  if (view === "notes") return layer === "notes-editor" && selectedObject.kind === "saved-note" && !selectedObject.revision?.includes('"')
+  return view === "maps" && (layer === "maps-directions" || (layer === "maps-place-detail" && selectedObject.kind === "map-place"))
+    && isMapsTarget(selectedObject)
+}
+
 /** Reads the active Android Assistant's app-owned control offer, keeping the lease on this phone. */
 export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   if (!registered(overlayName)) return undefined
   const response = tryPromise(() => overlayPlugin().getNativeScreen({})) catch () => undefined
   const offered = NativeScreenReply(response)
-  if (Option.isNone(offered)) return undefined
+  if (Option.isNone(offered) || !validNativeSelection(offered.value.screen)) return undefined
   const screen = offered.value.screen
   const [selected, another] = screen.controls.filter(({ role, value }) => role === "tab" && value === "selected")
   if (another !== undefined || selected?.disabled || selected?.consequence !== undefined

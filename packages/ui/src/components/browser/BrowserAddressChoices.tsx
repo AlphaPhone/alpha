@@ -27,7 +27,7 @@ export interface BrowserAddressChoicesProps {
  */
 export function BrowserAddressChoices({ choices, onOpen, refusal, privateTab, privateNotice }: BrowserAddressChoicesProps) {
   return (
-    <section aria-label="Address suggestions" className={cn(dockClearance, "absolute inset-x-0 top-13 bottom-0 z-20 overflow-y-auto bg-background pt-1.5 in-data-[alpha-launcher]:top-25")}>
+    <section aria-label="Address suggestions" data-screen-withheld="" className={cn(dockClearance, "absolute inset-x-0 top-13 bottom-0 z-20 overflow-y-auto bg-background pt-1.5 in-data-[alpha-launcher]:top-25")}>
       {privateTab && <PrivateNotice icon={<PrivateMark aria-hidden className="size-4.5 shrink-0 self-center" />} className="mx-5.5 mt-2.5 mb-3 flex items-baseline gap-2.5">{privateNotice}</PrivateNotice>}
       {refusal && <p role="alert" className="mx-5.5 py-2 text-base">{refusal}</p>}
       <ul>

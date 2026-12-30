@@ -694,7 +694,20 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const bookmarks = useSyncExternalStore(libraryRows.subscribe, libraryRows.snapshot, libraryRows.snapshot);
   const [draft, setDraft] = useState<AddressDraft>({ text: "", revision: 0, page: undefined });
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
-  const changeDraft = (text: string) => { setDraft((current) => ({ ...current, text, revision: current.revision + 1 })); setRefusal(undefined); };
+  const replaceDraft = (current: AddressDraft, text: string) => ({ ...current, text, revision: current.revision + 1 });
+  const changeDraft = (next: (current: AddressDraft) => AddressDraft) => { setDraft(next); setRefusal(undefined); };
+  const typeAddress = (text: string) => changeDraft((current) => replaceDraft(current, text));
+  const bindDraft = (element: HTMLInputElement | HTMLButtonElement | null) => {
+    if (!element) return;
+    const release = bindScreenControlVisit(element, draft);
+    if (!(element instanceof HTMLInputElement)) return release;
+    const unfill = bindScreenFill(element, (text) => {
+      if (element.value !== draft.text || /[\r\n]/u.test(text)) return undefined;
+      const nextVisit = replaceDraft(draft, text);
+      return { nextVisit, apply: () => changeDraft((current) => current === draft ? nextVisit : current), confirmed: () => element.value === text };
+    });
+    return () => { unfill(); release(); };
+  };
   const { review, support } = runtime.runSync(PageReading);
   const readingSupport = useSyncExternalStore(support.subscribe, support.snapshot, support.snapshot);
   const tab = tabs.selected;
@@ -789,7 +802,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   const thin = useBrowserThinBindings({
     runtime, tabs, page, state, browserCan: browser.can, libraryState: library.state, shareState: share.state, pages, pagesRevision, tabHost, review, reviewed,
-    native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft, seek,
+    native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft: typeAddress, seek,
   });
   const {
     browserRootRef, thinBlank, thinSearch, blankEdit, surface, addressTarget, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentSurface,
@@ -801,6 +814,10 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
     ? retainedBrowserTab({ runtime, pages, tabHost }, tabs, tab) : undefined;
   const retainedLayer = currentRetained && (tabs.layer === "Switcher" ? "browser-switcher" : currentRetained.layer);
   const retainedVisit = currentRetained === undefined ? undefined : retainedTabMark(currentRetained);
+  const toolbarVisit = standalone ? undefined : JSON.stringify([
+    "browser-toolbar", tab, tabs.restore.ticket, state.load, state.phase, tabs.layer,
+    nativePage?.navigation, nativePage && tabHost.session.revision(idOf(tab)),
+  ]);
   const retainedSource = currentRetained === undefined || tabs.layer !== "Switcher" ? undefined
     : { runtime, tabs, pages, tabHost, review, standalone, current: currentRetained };
   const recentSites = state.phase === "Blank" ? speedDialSites(privateTab, bookmarks, runtime.runSync(pages.history())) : [];
@@ -828,15 +845,15 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       data-alpha-suite-describe={loadedLayer === "browser-loading" ? "" : undefined}
       data-alpha-suite-ready={surface?.visit ?? loadedVisit ?? retainedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
+      <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} data-alpha-subview={toolbarVisit} className="shrink-0">
         {editing
-          ? <BrowserAddressBar leading={leading} value={draft.text}
+          ? <BrowserAddressBar leading={leading} value={draft.text} draftRef={standalone ? undefined : bindDraft}
               thinAddress={thinBlank ? { returnTo: "browser-blank", tab, revision: draft.revision, clearRef: bindAddressClear }
                 : addressPage !== undefined && loadedVisit !== undefined ? {
                     returnTo: "failure" in addressPage ? "browser-failed" : "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField, clearRef: bindAddressClear,
                     cancelRef: (element) => bindAddressDestination(element, addressPage, "Address"),
                   } : undefined}
-              onValueChange={changeDraft} onSubmit={() => submit(draft.text, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
+              onValueChange={typeAddress} onSubmit={() => submit(draft.text, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
           : <BrowserBar
               leading={leading}
               host={host}
@@ -844,7 +861,6 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
               hint={addressHint(state)}
               secure={showsTheLock(state, native)}
               private={privateTab}
-              privateScreenAddress={thinSearch || retainedLayer === "browser-page"}
               tabs={tabs.open.length}
               onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
               thinEdit={blankEdit ? { layer: "browser-address", ref: bindBlankEdit }
