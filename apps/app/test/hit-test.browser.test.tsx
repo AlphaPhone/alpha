@@ -2198,8 +2198,11 @@ describe("Browser hit-test", () => {
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"
   it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Keep the draft on the phone")', async () => {
     await page.viewport(390, 844);
-    const world = { ...scene(), phone: true };
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.textReview = textReview(world.notes.owner, "workflow-titles", { type: "screen_fill", label: "Note title", value: "Private note" });
+    world.telephony.textReview.acceptsWorkflowRegistration = true;
     world.workflows.catalogGeneration = 1;
+    world.workflows.catalogPhoneOutputs = true;
     const mutations: string[] = [];
     const workflowRequests: string[] = [];
     const savedRequests: unknown[] = [];
@@ -2518,8 +2521,43 @@ describe("Browser hit-test", () => {
     await expect.element(step).toHaveTextContent("Supplied text");
     step.element().scrollIntoView({ block: "center" });
     const beforeCompose = [...workflowRequests];
-    await step.click();
     const stepOptions = page.getByRole("listbox", { name: "Step", exact: true });
+    for (const [operation, label, literal, limit] of [
+      ["Check for text", "Text", "Private matching phrase", 1_000],
+      ["Draft with Alpha", "Instructions", "Private instruction\nKeep the original wording", 4_000],
+      ["Save a note", "Note title", "Private note".padEnd(256, "n"), 256],
+      ["Notify me", "Notification title", "Private notification".padEnd(200, "n"), 200],
+    ] as const) {
+      await step.click();
+      const option = stepOptions.getByRole("option", { name: operation, exact: true });
+      await expect.element(option).toBeVisible();
+      option.element().scrollIntoView({ block: "nearest" });
+      await expect.poll(() => suiteOffer()?.controls.find((control) => control.label === operation)).toEqual({ role: "option", label: operation });
+      await option.click();
+      await expect.element(step).toHaveTextContent(operation);
+      const field = page.getByRole("textbox", { name: label, exact: true });
+      field.element().scrollIntoView({ block: "center" });
+      const offer = () => suiteOffer()?.controls.find((control) => control.label === label && control.role === "field")?.id;
+      await expect.poll(offer).toBeDefined();
+      expect(suiteBridge()?.perform(offer() ?? "", "a".repeat(limit + 1))).toBe("refused");
+      await expect.element(field).toHaveValue("");
+      const stale = offer() ?? "";
+      expect(stale).not.toBe("");
+      await field.fill("Owner edit");
+      await field.fill("");
+      expect(suiteBridge()?.perform(stale, "Expired")).toBe("refused");
+      await actThin(label, literal);
+      await expect.element(field).toHaveValue(literal);
+      expect(JSON.stringify(suiteBridge()?.read())).not.toContain("Private");
+      expect(suiteOffer()?.controls.some((control) => control.label === "Add step" && control.id)).toBe(false);
+      await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
+      await field.fill("");
+      step.element().scrollIntoView({ block: "center" });
+    }
+    await step.click();
+    await stepOptions.getByRole("option", { name: "Supplied text", exact: true }).click();
+    await expect.element(step).toHaveTextContent("Supplied text");
+    await step.click();
     const composeStep = stepOptions.getByRole("option", { name: "Compose text", exact: true });
     await expect.element(composeStep).toBeVisible();
     await expect.element(stepOptions.getByRole("option", { name: "Check for text", exact: true })).toBeVisible();

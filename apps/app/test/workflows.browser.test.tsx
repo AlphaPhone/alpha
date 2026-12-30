@@ -191,11 +191,12 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
   const askChoice = async (field: string, id: string, choice?: string, outcome: "applied" | "failed" | "unavailable" = "applied", option?: string) => {
     const count = review.receipts.length;
-    const trigger = page.getByRole("combobox", { name: field, exact: true });
+    const entry = field === "From" || field === "Until" || field === "Days";
+    const trigger = entry ? page.getByLabelText(field, { exact: true }) : page.getByRole("combobox", { name: field, exact: true });
     trigger.element().scrollIntoView({ block: "center" });
     await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
     const message = dock.getByRole("textbox", { name: "Message Alpha" });
-    await message.fill(choice === undefined ? `Press ${field}` : `Fill ${field} with ${choice}`);
+    await message.fill(choice === undefined ? `Press ${field}` : choice === "" ? `Clear ${field}` : `Fill ${field} with ${choice}`);
     const composer = message.element();
     world.ask.nextReplyChunks = [choice === undefined ? `Opening ${field}.` : `Choosing ${choice}.`];
     world.ask.nextActions = id === review.proposal.id ? () => bindDirect(world, review)
@@ -248,7 +249,10 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
         expect(message.element()).toBe(composer);
       }
     }
-    if (outcome === "applied" && choice !== undefined) await expect.element(trigger).toHaveTextContent(choice);
+    if (outcome === "applied" && choice !== undefined) {
+      if (entry) await expect.element(trigger).toHaveValue(field === "Days" ? Number(choice) : choice);
+      else await expect.element(trigger).toHaveTextContent(choice);
+    }
     if ((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).assistant !== "Bar") await alpha.back();
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
   };
@@ -274,10 +278,23 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await expect.element(page.getByLabelText("From", { exact: true })).toHaveValue("");
   await expect.element(page.getByLabelText("Until", { exact: true })).toHaveValue("");
   expect(range.element()).toBe(trigger);
+  await askChoice("Until", "end-of-week", "2027-03-17");
+  await askChoice("From", "range-too-wide", "2027-03-09", "failed");
+  await expect.element(page.getByLabelText("From", { exact: true })).toHaveValue("");
+  await askChoice("From", "start-of-week", "2027-03-10");
+  expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+    { role: "field", label: "From" }, { role: "field", label: "Until" },
+  ]) as unknown);
+  expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain("2027-03-17");
+  await askChoice("Until", "clear-end-of-week", "");
+  await askChoice("From", "next-month", "2027-04-01");
+  await askChoice("Until", "new-end", "2027-04-07");
   await range.click();
   await page.getByRole("option", { name: value, exact: true }).click();
   const days = page.getByRole("spinbutton", { name: "Days", exact: true });
-  await days.fill("4");
+  await askChoice("Days", "too-many-days", "8", "failed");
+  await expect.element(days).toHaveValue(1);
+  await askChoice("Days", "four-days", "4");
   await step.click();
   await page.getByRole("option", { name: "Supplied text", exact: true }).click();
   await page.getByRole("textbox", { name: "Text", exact: true }).fill("First step");

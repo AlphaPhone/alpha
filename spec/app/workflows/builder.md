@@ -42,6 +42,20 @@ With at least two earlier steps, it can fill Input from with the displayed
 step number. The existing editor shows the selection before confirming it.
 An owner edit ends an earlier offer. Choosing an input keeps it in the
 editor and does not add, save or run a step.
+
+In both the launcher and standalone Workflows, after the owner chooses
+Check for text, Draft with Alpha, Save a note or
+Notify me with an earlier step as input, Ask Alpha can fill the visible
+Text, Instructions, Note title or Notification title in that editor.
+After the owner loads calendars, it can fill Days from 1 to 7 or enter
+From and Until in either order. It can clear either date to replace a
+range. Each date must be valid in the workflow's time zone and the
+completed range must cover 1 to 7 local days. These fills keep the
+values private, read no events and never submit the step. In standalone
+Workflows the owner presses Add step for these operations. Changing the
+source, operation, range mode or draft invalidates the previous offer
+even if the owner changes it back.
+
 When the owner opens Input from, Ask Alpha can describe the picker and
 press a visible Step option. The real picker closes and the same editor
 shows the selected step. Closing or reopening the picker ends an offer.
