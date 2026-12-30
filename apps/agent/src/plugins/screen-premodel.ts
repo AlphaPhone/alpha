@@ -1365,20 +1365,22 @@ function screenReadKind(request: string) {
     || /(?:\b(?:and|or) |, *)(?:please )?open\b/iu.test(request)
     || !words.every((word) => readWords.has(word) || screenNoun.test(word))) return undefined;
   const nouns = words.filter((word) => screenNoun.test(word));
-  if (nouns.length === 0) return undefined;
   const enabledOnly = /\b(?:interact with|available|enabled)\b/iu.test(request);
-  const count = /\b(one|two) (?:(?:available|enabled|visible) )?(?:things?|controls?|buttons?|fields?|inputs?)\b/iu.exec(request)?.[1];
+  const count = /\b(one|two) (?:(?:available|enabled|visible) )?(things?|controls?|buttons?|fields?|inputs?)\b/u.exec(words.join(" "));
+  if (nouns.length === 0 && !(count && /\bthings? (?:i |you )?can interact with\b/iu.test(request))) return undefined;
+  const subjects = nouns.filter((word) => !/^(?:app|page|panel|screen|view|form|menu|dialog|sheet|window|label)s?$/u.test(word));
+  const limit = count && words.filter((word) => word === "one" || word === "two").length === 1
+    && subjects.every((word) => word === count[2]) ? wordCounts.indexOf(count[1]) + 1 : undefined;
   if (!enabledOnly && words.includes("selected") && nouns.some((word) => /^options?$/u.test(word))
     && nouns.every((word) => /^(?:option|label|panel|screen|view|menu|dialog|sheet|window)s?$/u.test(word))) return "selection";
   return {
     enabledOnly,
     kind: "facts" as const,
-    limit: count === undefined ? undefined : wordCounts.indexOf(count.toLowerCase()) + 1,
+    limit,
     nameView: nouns.includes("view") && words.some((word) => word === "name" || word === "identify"),
-    role: nouns.some((word) => /^(?:field|input)s?$/u.test(word))
-      && nouns.every((word) => /^(?:field|input|label|panel|screen|view|form|dialog|sheet|window)s?$/u.test(word)) ? "field"
-      : nouns.some((word) => /^buttons?$/u.test(word))
-        && nouns.every((word) => /^(?:button|label|panel|screen|view|form|dialog|sheet|window)s?$/u.test(word)) ? "button" : undefined,
+    role: subjects.length === 0 ? undefined
+      : subjects.every((word) => /^(?:field|input)s?$/u.test(word)) ? "field"
+      : subjects.every((word) => /^buttons?$/u.test(word)) ? "button" : undefined,
   };
 }
 

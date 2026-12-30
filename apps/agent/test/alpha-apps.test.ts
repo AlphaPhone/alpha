@@ -3545,6 +3545,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const messageControls = "[answer] The current view is Messages. Button “Search messages”. Button “New message”.";
         expect(await ask(availableQuestion, visibleMessages)).toMatchObject({ text: messageControls, toolCalls: [] });
         expect(await ask(availableQuestion, { ...visibleMessages, hosted: "generate" })).toBe(messageControls);
+        expect(await ask("List two things I can interact with here", visibleMessages)).toMatchObject({ text: messageControls, toolCalls: [] });
+        const draftForm = { view: "contacts", reading: { text: "New contact" }, displayed: [
+          { role: "button", label: "Back" }, { role: "button", label: "Close" },
+          { role: "field", label: "Name" }, { role: "field", label: "Phone" }, { role: "field", label: "Email" },
+        ] } as const;
+        expect(await ask("List two fields on this page", draftForm)).toMatchObject({
+          text: "[answer] The current view is Contacts. Field “Name”. Field “Phone”.", toolCalls: [],
+        });
         expect(await ask(availableQuestion, { ...visibleMessages, hosted: "generate", staleReadback: true }))
           .toBe("[answer] The current screen description is unavailable.");
         const driveHome = await ask(availableQuestion, {
