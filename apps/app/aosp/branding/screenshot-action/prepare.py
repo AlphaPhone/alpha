@@ -398,6 +398,11 @@ public final class AlphaScreenshotActionPolicy {
                 && topPackage.equals(appPackage);
     }
 
+    public static boolean appLockStateKnown(
+            String realPackage, String visiblePackage, boolean appLockEnabled) {
+        return !appLockEnabled || (realPackage != null && realPackage.equals(visiblePackage));
+    }
+
     public static boolean isAdmittedTarget(
             int userId,
             int targetUserId,
@@ -539,7 +544,7 @@ edit(
     replace_once(
         original(data_path),
         '    val packageNameString\n',
-        '''    class AlphaDraft(val at: Long, val stillCurrent: suspend () -> Boolean)
+        '''    class AlphaDraft(val at: Long, val sourcePackage: String, val stillCurrent: suspend () -> Boolean)
     var alphaDraft: AlphaDraft? = null
 
     val packageNameString
@@ -604,8 +609,15 @@ processor_text = replace_once(
                 displayContent.draftWindows(sourceDisplay)
             } else null
         val screenshot = modify(original, type)
-        if (before != null) {
-            val draft = ScreenshotData.AlphaDraft(requestedAt) {
+        val source = before?.firstNotNullOfOrNull { window ->
+            window.children.firstOrNull {
+                it.task.id == type.contentTask.taskId &&
+                    it.activity.visible &&
+                    it.activity.component == window.activity.component
+            }?.activity?.component?.packageName
+        }
+        if (before != null && source != null && !AlphaScreenshotActionPolicy.isChatOnlyScreenshot(source)) {
+            val draft = ScreenshotData.AlphaDraft(requestedAt, source) {
                 try {
                     val after = displayTasks.getDisplayContent(sourceDisplay)
                     before == after.draftWindows(sourceDisplay) &&
@@ -693,6 +705,13 @@ processor_text = replace_once(
                 ) return null
                 val task = leaves.remove(child.id) ?: return null
                 val top = task.draftActivity(expectedDisplay, owner) ?: return null
+                if (
+                    !AlphaScreenshotActionPolicy.appLockStateKnown(
+                        task.realActivity?.packageName,
+                        top.component.packageName,
+                        android.security.Flags.appLockCore(),
+                    )
+                ) return null
                 children.add(DraftLeaf(child, top))
             }
             if (children.none { it.activity.visible && it.activity.component == activity.component }) {
@@ -889,7 +908,7 @@ provider_text = replace_once(
         applicationScope.launch {
             try {
                 val intent =
-                    actionIntentCreator.createAddToChat(result, request.packageNameString, checkEditor)
+                    actionIntentCreator.createAddToChat(result, draft.sourcePackage, checkEditor)
                         ?: return@launch
                 if (!draft.stillCurrent() || !draftIsCurrent()) return@launch
                 if (intent.component?.className == AlphaScreenshotActionPolicy.EDITOR_SERVICE) {

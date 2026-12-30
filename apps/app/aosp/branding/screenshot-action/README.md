@@ -34,6 +34,10 @@ receipts.
      picture-in-picture. SystemUI checks each visible root's top activity and
      owner as well as its child tasks. The activity, focus, window bounds and
      visible task order must still match after capture and before each handoff.
+     The draft names the visible activity in the selected task. With App Lock
+     enabled, a child task whose real activity belongs to another package or
+     cannot be identified has no verified lock state for that activity, so
+     SystemUI withholds the draft.
      Provided images, custom save locations, standalone chat, App Lock, known
      wallet, password, authenticator and credential screens, and locked or
      other profiles retain Android's normal controls.
