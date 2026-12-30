@@ -101,8 +101,8 @@ interface StepVisit {
   readonly revision: number;
 }
 
-function usePickerReadback(screen: StepScreen | undefined, visit: StepVisit, { permitsPicker, standalone }: {
-  permitsPicker: boolean; standalone: boolean;
+function usePickerReadback(screen: StepScreen | undefined, visit: StepVisit, { nextVisit, permitsPicker, standalone }: {
+  nextVisit: StepVisit; permitsPicker: boolean; standalone: boolean;
 }) {
   const { revision } = visit;
   const pickerVisit = screen ? visit : undefined;
@@ -170,8 +170,9 @@ function usePickerReadback(screen: StepScreen | undefined, visit: StepVisit, { p
   }: { active: boolean; offered: boolean; allowed: (choice: PickerChoice) => boolean }) => {
     const { trigger, held, layer } = picker;
     const ref = (button: HTMLButtonElement | null) => {
-      if (!button || !active || !held) return;
+      if (!button || !active || !held || !pickerVisit) return;
       trigger.current = button;
+      const unbind = bindScreenControlVisit(button, pickerVisit);
       const release = offered ? bindScreenFill(button, (value) => {
         const form = stepFormRef.current;
         const choice = picker.choices.find((item) => item.label === value);
@@ -179,13 +180,15 @@ function usePickerReadback(screen: StepScreen | undefined, visit: StepVisit, { p
           || !choiceShown(picker, form, button, held.label, revision, false)) return undefined;
         const changed = choice !== held;
         return {
+          nextVisit: changed ? nextVisit : pickerVisit,
           apply: () => { if (changed) change(choice.value); },
           waitForReadback: true,
-          confirmed: () => choiceShown(picker, form, button, choice.label, revision + (changed ? 1 : 0), false),
+          confirmed: () => choiceShown(picker, form, button, choice.label, changed ? nextVisit.revision : revision, false),
         };
       }, pickerOpener(picker, button)) : undefined;
       return () => {
         release?.();
+        unbind();
         if (trigger.current === button) trigger.current = null;
       };
     };
@@ -226,10 +229,11 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const [days, setDays] = useState("1");
   const [visit, setVisit] = useState<StepVisit>({ draft: screen?.draft, revision: 0 });
   const { revision } = visit;
-  const revised = () => setVisit((current) => ({ draft: screen?.draft, revision: current.revision + 1 }));
+  const nextVisit = { draft: screen?.draft, revision: revision + 1 };
+  const revised = () => setVisit((current) => current === visit ? nextVisit : { draft: current.draft, revision: current.revision + 1 });
   if (visit.draft !== screen?.draft) revised();
   const permitsPicker = !loading && !relative && days === "1";
-  const { stepFormRef, ownedPicker } = usePickerReadback(screen, visit, { permitsPicker, standalone });
+  const { stepFormRef, ownedPicker } = usePickerReadback(screen, visit, { nextVisit, permitsPicker, standalone });
   const sourceTriggerRef = useRef<HTMLButtonElement>(null);
   const operationTriggerRef = useRef<HTMLButtonElement>(null);
   const dateTriggerRef = useRef<HTMLButtonElement>(null);
@@ -269,17 +273,17 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     ref: (field: HTMLInputElement | HTMLTextAreaElement | null) => {
       if (!field) return;
       if (!screen || !ready) return bindScreenControlVisit(field, false);
-      if (standalone && field instanceof HTMLTextAreaElement) return;
       const release = bindScreenControlVisit(field, visit);
+      if (standalone && field instanceof HTMLTextAreaElement) return release;
       const unbind = bindScreenFill(field, (value) => {
         const form = stepFormRef.current;
         const current = (edit: number) => form !== null && form === stepFormRef.current && form.contains(field)
           && form.dataset.alphaDraftRevision === String(edit) && screen.current();
         if (!current(revision) || !prepareHtmlScreenFill(field, value) || (accepts && !accepts(value))) return undefined;
-        const nextVisit = { draft: visit.draft, revision: revision + 1 };
         return {
           nextVisit,
-          apply: () => { change(value); setVisit(nextVisit); },
+          apply: () => { change(value); revised(); },
+          waitForReadback: true,
           confirmed: () => current(nextVisit.revision) && field.value === value,
         };
       });
@@ -289,7 +293,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
   const sourceChoices = first ? [] : prior.map(({ id }, index) => ({ value: String(id), label: `Step ${index + 1}` }));
   const sourceValue = String(from?.id ?? "");
-  const offersInput = screen !== undefined && from !== undefined && (compose !== undefined || stepField !== undefined);
+  const offersInput = screen !== undefined && !first && from !== undefined;
   const offersSource = offersInput && sourceChoices.length > 1;
   const heldSource = sourceChoices.find(({ value }) => value === sourceValue);
   const operationChoices = options.map((value) => ({ value, label: titles[value] }));
@@ -393,14 +397,12 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
         </fieldset>
       ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
         : <label className="grid gap-1 text-sm">{stepField ?? (suppliedText ? "Text" : "Prefix")}
-          <Textarea {...(stepField ? draftField(from !== undefined, setText) : {
-            "data-alpha-suite-control": suppliedText || compose ? "" : undefined, "data-screen-value-withheld": compose ? "" : undefined,
-          })}
+          <Textarea {...draftField(suppliedText || from !== undefined, setText)}
             value={text} maxLength={textLimit(operations[selected])}
             onChange={(event) => { setText(event.currentTarget.value); revised(); }} />
         </label>}
       {selected === "compose_draft" && <label className="grid gap-1 text-sm">Suffix
-        <Input data-alpha-suite-control={compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
+        <Input {...draftField(compose !== undefined, setSuffix)}
           value={suffix} maxLength={Math.max(0, maxText - text.length)} onChange={(event) => { setSuffix(event.currentTarget.value); revised(); }} />
       </label>}
       {rejected && <Alert variant="warn" role="status">{calendar

@@ -271,6 +271,11 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("button", { name: "Show calendars", exact: true }).click();
   await expect.element(range).toHaveTextContent("Fixed dates");
   const trigger = range.element();
+  trigger.scrollIntoView({ block: "center" });
+  const fillRange = { type: "screen_fill", label, value } as const;
+  const rangeVisit = () => screenVisit(screenShown("workflows", 1, false, true, false), `Fill ${label} with ${value}`);
+  const oldRange = rangeVisit();
+  expect(screenRunNow(fillRange, false, oldRange)).toBe("ControlRunsNow");
   await askChoice(label, "fill-workflow-date-range", value);
   await expect.element(page.getByRole("spinbutton", { name: "Days", exact: true })).toHaveValue(1);
   await askChoice(label, "open-workflow-date-range");
@@ -278,6 +283,8 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await expect.element(page.getByLabelText("From", { exact: true })).toHaveValue("");
   await expect.element(page.getByLabelText("Until", { exact: true })).toHaveValue("");
   expect(range.element()).toBe(trigger);
+  expect(screenRunNow(fillRange, false, oldRange)).toBe("ControlNotRun");
+  expect(screenRunNow(fillRange, false, rangeVisit())).toBe("ControlRunsNow");
   await askChoice("Until", "end-of-week", "2027-03-17");
   await askChoice("From", "range-too-wide", "2027-03-09", "failed");
   await expect.element(page.getByLabelText("From", { exact: true })).toHaveValue("");
@@ -319,8 +326,17 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await askChoice("Step", "compose-workflow-step", "Compose text");
   const input = page.getByRole("combobox", { name: "Input from", exact: true });
   await expect.element(input).toHaveTextContent("Step 2");
+  const fillPrefix = { type: "screen_fill", label: "Prefix", value: "Today" } as const;
+  const prefixVisit = () => {
+    page.getByRole("textbox", { name: "Prefix", exact: true }).element().scrollIntoView({ block: "center" });
+    return screenVisit(screenShown("workflows", 1, false, true, false), "Fill Prefix with Today");
+  };
+  const oldPrefix = prefixVisit();
+  expect(screenRunNow(fillPrefix, false, oldPrefix)).toBe("ControlRunsNow");
   await askChoice("Input from", "open-workflow-input", undefined, "applied", "Step 1");
   await askChoice("Input from", "restore-workflow-input", "Step 2");
+  expect(screenRunNow(fillPrefix, false, oldPrefix)).toBe("ControlNotRun");
+  expect(screenRunNow(fillPrefix, false, prefixVisit())).toBe("ControlRunsNow");
   await expect.element(input).toHaveTextContent("Step 2");
   await askChoice("Input from", "fill-workflow-input", "Step 1");
   expect(prior.elements()).toHaveLength(2);

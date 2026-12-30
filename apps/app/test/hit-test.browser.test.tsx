@@ -2677,6 +2677,13 @@ describe("Browser hit-test", () => {
     await actThin("Step 2");
     await expect.element(inputFrom).toHaveTextContent("Step 2");
     await step.click();
+    await stepOptions.getByRole("option", { name: "Read aloud", exact: true }).click();
+    await expect.element(step).toHaveTextContent("Read aloud");
+    inputFrom.element().scrollIntoView({ block: "center" });
+    await actThin("Input from", "Step 1");
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
+    expect(suiteOffer()?.controls.some((control) => control.label === "Add step" && control.id)).toBe(false);
+    await step.click();
     await composeStep.click();
     await expect.element(step).toHaveTextContent("Compose text");
     const getSource = () => suiteOffer()?.controls.find(({ label }) => label === "Input from");

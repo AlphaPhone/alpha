@@ -41,8 +41,8 @@ in the same draft, it can choose Compose text in an empty Step editor, fill
 Prefix and Suffix, and press Add step using the current Input from selection.
 With at least two earlier steps, it can press **Input from** and choose a
 visible step or fill the field with the displayed step number. This also
-works in both editors for Check for text, Draft with Alpha, Save a note
-and Notify me. The editor shows the selection before confirming it.
+works in both editors for Check for text, Draft with Alpha, Save a note,
+Notify me and Read aloud. The editor shows the selection before confirming it.
 An owner edit ends an earlier offer. Choosing an input keeps it in the
 editor and does not add, save or run a step.
 
@@ -57,7 +57,8 @@ completed range must cover 1 to 7 local days. These fills keep the
 values private, read no events and never submit the step. In standalone
 Workflows the owner presses Add step for these operations. Changing the
 source, operation, range mode or draft invalidates the previous offer
-even if the owner changes it back.
+for every picker and field, including Text, Prefix and Suffix, even if
+the owner changes it back.
 
 When the owner opens Input from, Ask Alpha can describe the picker and
 press a visible Step option. The real picker closes and the same editor

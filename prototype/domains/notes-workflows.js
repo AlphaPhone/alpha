@@ -1186,7 +1186,7 @@ function builderChoices(b) {
     const sources = b.steps.map((_, index) => `Step ${index + 1}`);
     fields.push({
       id: "wf-bld-source", title: "Input from", value: sources[b.steps.indexOf(b.input)] ?? sources.at(-1),
-      options: sources, allowed: b.newOp === "Compose text" || stepFields.has(b.newOp) ? sources : [],
+      options: sources, allowed: sources,
     });
   }
   return fields;

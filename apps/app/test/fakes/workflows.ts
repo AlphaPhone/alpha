@@ -338,7 +338,10 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         { id: "compose_draft", available: true }, { id: "model_draft", available: true },
         ...(world.catalogPhoneOutputs ? [{ id: "save_note", available: true }] : []),
       ] },
-      ...(world.catalogPhoneOutputs ? [{ kind: "Notify", operations: [{ id: "app_notification", available: true, requiredDeviceProtocol: 2 }] }] : []),
+      ...(world.catalogPhoneOutputs ? [
+        { kind: "Notify", operations: [{ id: "app_notification", available: true, requiredDeviceProtocol: 2 }] },
+        { kind: "Speak", operations: [{ id: "read_aloud", available: true, requiredDeviceProtocol: 2 }] },
+      ] : []),
     ],
   };
   return [
