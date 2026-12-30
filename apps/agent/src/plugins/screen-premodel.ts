@@ -493,7 +493,8 @@ async function screenTarget(
   const systemCheck = /^(?:please )?check for (?:android(?: system)?|system|os) updates?[.!?]?$/iu.test(request);
   const filesView = filesViewFor(request);
   const settingsView = settingsViewFor(request);
-  const opening = openUpdates ? "updates" : filesView ?? settingsView?.id ?? blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
+  const appRequest = /^(?:(?:please|can you|could you|would you) )?(?:open|show) ((?:(?:my|the) )?([\p{L}\p{N} ]{1,80}))[.!?]?$/iu.exec(request);
+  const opening = openUpdates ? "updates" : filesView ?? settingsView?.id ?? blankNote ?? appRequest?.[2]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
   const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
   const sms = /^send ([\p{L}][\p{L}'\u2019-]*(?: [\p{L}][\p{L}'\u2019-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
@@ -577,7 +578,7 @@ async function screenTarget(
         || !voiceUi.uiViews) return undefined;
     }
     const controlLabels = settingsView === undefined
-      ? [opening, request]
+      ? [opening, appRequest?.[1] ?? opening, request]
       : [opening, settingsView.label, ...settingsView.acceptedNames, request];
     if (!screen) {
       if (provider !== "local" || observation.view !== "home" || metadata.screen !== undefined

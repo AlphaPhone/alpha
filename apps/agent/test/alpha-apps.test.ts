@@ -4204,6 +4204,18 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         })).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view: "clock" } }] });
         expect(await ask("Open Clock", { ...linked, renderer: false })).toMatchObject(inference);
         expect(await ask("Open Clock", { ...linked, displayed: [{ role: "button", label: "Clock" }] })).toMatchObject(inference);
+        declaredViews.push("browser");
+        const browserHome = { view: "home", renderer: true, tools: linked.tools, displayed: [{ role: "button", label: "Browser" }] } as const;
+        for (const prompt of ["Open the browser", "Could you open the browser?"]) {
+          expect(await ask(prompt, browserHome)).toMatchObject({
+            toolCalls: [{ name: "VIEWS", arguments: { view: "browser" } }],
+          });
+          expect(await ask(prompt, { ...browserHome, hosted: true })).toMatchObject({
+            toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["browser"] } } } }],
+          });
+          expect(await ask(prompt, { ...linked, displayed: [{ role: "button", label: "The browser" }] })).toMatchObject(inference);
+        }
+        expect(await ask("Open the browser and visit a page", linked)).toMatchObject(inference);
         expect(await ask("Open Calendar", linked)).toMatchObject(inference);
         const voiceUi = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: ["home", "calendar"] };
         const stockHome = { view: "home", renderer: true, withoutScreen: true, tools: linked.tools, rendererMetadata: { voiceUi } } as const;
