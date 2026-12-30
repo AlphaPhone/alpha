@@ -107,6 +107,12 @@ const openAction = (url: string, metadata: unknown, atOnce = false) => ({
   data: { actionName: "BROWSER_OPEN", mode: "open", operation: { type: "browser_navigate", url }, clientId: String((metadata as { viewClientId?: unknown }).viewClientId), atOnce },
 });
 
+// spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
+async function sharePage(alpha: Alpha, on: boolean) {
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Preferences, (prefs) => prefs.send({ type: "setShare", share: "BrowserPage", on, at: 0 }, From.owner))));
+  await until(alpha, alpha.runtime, Preferences, (s) => allows(s, "BrowserPage") === on);
+}
+
 /** Send `text` from Ask Alpha's composer, and wait until its reply completes. */
 async function sendFromComposer(alpha: Alpha, ask: ReturnType<typeof assistant.runtime>, text: string) {
   const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
@@ -718,9 +724,12 @@ describe("The Browser on a phone", () => {
     expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("");
     await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeDefined()));
 
-    const askFromBar = async () => {
+    const lowerAsk = async () => {
       await hardware("back");
       await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+    };
+    const askFromBar = async () => {
+      await lowerAsk();
       await press("Menu");
       await pressOnTop("Ask about page");
     };
@@ -741,14 +750,40 @@ describe("The Browser on a phone", () => {
     expect(sentMeta?.browserPage).toMatchObject({ url: "https://example.test/article", text: "Clean article excerpt for Ask Alpha.", truncated: true, pageWorld: true });
     await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeUndefined()));
 
+    // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+    await sharePage(alpha, false);
+    await askFromBar();
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await sendFromComposer(alpha, askRuntime, "Use local voice");
+    expect(world.ask.said).toEqual(["What does this say?", "Use local voice"]);
+    expect(world.ask.metadata.at(-1)).toMatchObject({ browserPage: { url: "https://example.test/article", text: "Clean article excerpt for Ask Alpha." } });
+
     pageMode = "sensitive";
     await askFromBar();
     await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain(SENSITIVE_READING_MESSAGE)));
     expect(button("Remove Example Article - example.test")).toBeUndefined();
 
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    pageMode = "visible";
+    await press("Menu");
+    await pressOnTop("Ask about page");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await lowerAsk();
     await goSecure(alpha, runtime, "https://example.test/private-doc", "private");
     await press("Menu");
     expect(button("Ask about page")).toBeUndefined();
+    await press("Close menu");
+    const turn = (await askRuntime.runPromise(Effect.flatMap(Conversation, (c) => c.get()))).turn.send.id + 1;
+    const beforePrivate = world.ask.metadata.length;
+    await fill("Message Alpha", "Summarize my attachment");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await until(alpha, askRuntime, Conversation, (s) => s.turn.send.id === turn);
+    await until(alpha, askRuntime, Composer, (s) => s.away === "Free" && !s.unsettled);
+    expect(world.ask.metadata).toHaveLength(beforePrivate);
+    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("Summarize my attachment");
+    await press("Remove Example Article - example.test");
+    await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeUndefined()));
     await closeAll();
 
     vi.stubGlobal("indexedDB", memoryIndexedDB());
@@ -1053,18 +1088,14 @@ describe("The Browser on a phone", () => {
       return { turn, resolve: captured.resolve };
     };
     // spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
-    const sharePage = async (on: boolean) => {
-      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Preferences, (prefs) => prefs.send({ type: "setShare", share: "BrowserPage", on, at: 0 }, From.owner))));
-      await until(alpha, alpha.runtime, Preferences, (s) => allows(s, "BrowserPage") === on);
-    };
     const revoked = await pendingRead();
-    await sharePage(false);
+    await sharePage(alpha, false);
     revoked.resolve({ url, title: "Article", text: "No longer shared", truncated: false });
     const unshared = await revoked.turn;
     expect(unshared?.observation?.view).toBe("browser");
     expect(unshared?.browserPage).toBeUndefined();
     expect(unshared?.observation?.selectedObject).toBeUndefined();
-    await sharePage(true);
+    await sharePage(alpha, true);
 
     const editAddress = { type: "screen_press", label: "Edit address" } as const;
     const visit = (words: string) => screenVisit(screenShown("browser", 1, false, true, false, words), words);
