@@ -2283,13 +2283,14 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
-    expect(world.ask.metadata?.at(-1)).toMatchObject({
+    const shared = world.ask.metadata.at(-1);
+    expect(shared).toMatchObject({
       observation: { view: "telegram", sensitive: false },
       messagingContext: { platform: "telegram", accountLabel: "@owner", conversation: { id: "chat-1", title: "Alex" } },
-      notesFolders: expect.any(Array),
-      phoneStatus: expect.any(Object),
     });
-    if (phone) expect(locationIn(world.ask.metadata.at(-1))).toMatchObject({ latitude: 43.73, longitude: 7.42 });
+    expect(shared).toHaveProperty("notesFolders", expect.any(Array));
+    expect(readPhoneStatus(shared)).toBeDefined();
+    if (phone) expect(locationIn(shared)).toMatchObject({ latitude: 43.73, longitude: 7.42 });
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));
