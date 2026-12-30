@@ -629,8 +629,13 @@ it.each(accountBuilds)('Opens and titles a new note in %s through Ask Alpha (spe
     await submit("Fill Note body with Pack snacks");
     expect(await body.inputValue()).toBe("Pack snacks");
     expect(await title.inputValue()).toBe("Weekend plans!");
+    const approve = phone.locator('[data-proto-id="screen-review"]').getByRole("button", { name: "Approve" });
     await submit("Fill my Note body with Pack water");
+    expect(await body.inputValue()).toBe("Pack snacks");
+    await approve.click();
     await submit("Fill this Note title with Day trip");
+    expect(await title.inputValue()).toBe("Weekend plans!");
+    await approve.click();
     expect(await body.inputValue()).toBe("Pack water");
     expect(await title.inputValue()).toBe("Day trip");
   }
