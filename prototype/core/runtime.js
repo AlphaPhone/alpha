@@ -993,7 +993,8 @@ function bootPrototype(config = {}) {
       });
       let matches = fields("fill ");
       if (!matches.length && !seen.native && S.view === "Notes") matches = fields("fill ", true);
-      if (!matches.length && S.view !== "Home") matches = fields("fill the ");
+      const qualified = /^fill (?:the|my|this) /iu.exec(command)?.[0];
+      if (!matches.length && S.view !== "Home" && qualified) matches = fields(qualified);
       if (matches.length !== 1 || !matches[0].value.trim()) return unavailable;
       requested = matches[0].label;
       supplied = matches[0].value;

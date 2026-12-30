@@ -139,14 +139,18 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
     const [literal, overlap] = fields("fill ");
     if (overlap) return undefined;
     if (literal) return "Fill " + literal.label + request.slice("fill ".length + literal.label.length);
-    if (truncated || !/^fill the /iu.test(request)) return request;
-    const [target, other] = fields("fill the ");
+    const qualified = /^fill (?:the|my|this) /iu.exec(request)?.[0];
+    if (!qualified) return request;
+    if (truncated || view === "home") return undefined;
+    const [target, other] = fields(qualified);
     if (!target || other) return undefined;
+    const owner = layer?.split("-", 1)[0];
+    if (layer && owner && owner !== view && (screenPanelTitles.get(owner)?.has(layer) || nativePanelTitles.get(owner)?.has(layer))) return undefined;
     const run = screenControlRun(target, false);
-    const searchField = /^search(?: |$)/iu.test(target.label) || (view === "browser" && target.label === "Address");
-    const timerField = view === "clock" && /^(?:Hours|Minutes|Seconds|Timer label)$/u.test(target.label);
-    if (run !== "ControlNeedsReview" && !(run === "ControlRunsNow" && (searchField || timerField))) return undefined;
-    return "Fill " + target.label + request.slice("fill the ".length + target.label.length);
+    if (run === "ControlNotRun") return undefined;
+    if (run !== "ControlNeedsReview" && /^message$/iu.test(target.label)
+      && (view !== "inbox" || !controls.some((field) => field.role === "field" && field.label === "Subject" && !field.disabled))) return undefined;
+    return "Fill " + target.label + request.slice(qualified.length + target.label.length);
   }
   const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
   if (!press || truncated || press[3]?.toLowerCase() !== view

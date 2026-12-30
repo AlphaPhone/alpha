@@ -3593,6 +3593,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }));
         expect(await ask("Please fill title with Weekend plans!", { ...noteEditor, hosted: true }))
           .toMatchObject(hostedFill("Title", "Weekend plans!"));
+        const qualifiedTitle = "Please fill the title with Weekend  plans!";
+        expect(await ask(qualifiedTitle, noteEditor)).toMatchObject(proposal({
+          type: "screen_fill", label: "Title", value: "Weekend  plans!",
+        }));
+        expect(await ask(qualifiedTitle, { ...noteEditor, hosted: true })).toMatchObject(hostedFill("Title", "Weekend  plans!"));
+        expect(await ask("Fill my Title with Groceries", noteEditor))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Title", value: "Groceries" }));
+        expect(await ask("Fill this Title with Rain with snow", noteEditor))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Title", value: "Rain with snow" }));
+        await expectUnavailable(qualifiedTitle, { displayed: [noteTitle, { ...noteTitle, label: "the Title", disabled: true }] });
+        await expectUnavailable(qualifiedTitle, { displayed: [noteTitle, { ...noteTitle, label: "TITLE" }] });
+        await expectUnavailable(qualifiedTitle, { ...noteEditor, reading: { text: "", truncated: true } });
+        await expectUnavailable(qualifiedTitle, { ...noteEditor, sensitive: true });
         await expectUnavailable("Could you press New note?", { displayed: [newNote, { ...newNote, label: "NEW NOTE" }] });
         await expectUnavailable("Please fill title with Weekend plans", { displayed: [noteTitle, { ...noteTitle, label: "TITLE" }] });
         await expectUnavailable("Would you please fill title with Weekend plans", { ...noteEditor, sensitive: true });
@@ -3681,6 +3694,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const draftWords = "Bring a jacket, then meet at the station";
         const draftRequest = "Fill the Message with " + draftWords;
         const draftControl = { view: "messages", displayed: [reviewedField] } as const;
+        expect(await ask("Fill the Message with Dinner plans", { view: "inbox", displayed: [
+          { role: "field", label: "Subject" }, { role: "field", label: "Message" },
+        ] })).toMatchObject(proposal({ type: "screen_fill", label: "Message", value: "Dinner plans" }));
         expect(await ask(draftRequest, draftControl)).toMatchObject(proposal({ type: "screen_fill", label: "Message", value: draftWords }));
         expect(await ask(draftRequest, { ...draftControl, hosted: true })).toMatchObject(hostedFill("Message", draftWords));
         expect(await ask("Press Done in Notes", { displayed: [reviewedDone] })).toMatchObject(proposal({ type: "screen_press", label: "Done" }));
