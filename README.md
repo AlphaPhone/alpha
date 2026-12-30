@@ -542,7 +542,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
 | `live-files-preview` | In Internal storage, open AlphaPreviews5594 in list view with only the test fixture `two-page.pdf` named AlphaPages5594.pdf followed by the Alpha icon `AppIcon-Light.png` named BetaIcon5594.png | Ask Alpha opens both files by position, advances the PDF to page two, opens and closes Details without disclosing the file and returns to the folder |
 | `live-files-breadcrumbs` | At the top of the same folder list | Opens the first folder and returns through the second breadcrumb and Internal storage |
-| `live-files-selection` | Long-press Row 01 at the top of AlphaRows5594 with all 65 folders present | Ask Alpha opens Details, names only the controls, closes Details with the same folder selected and clears the selection. |
+| `live-files-selection` | Long-press Row 01 at the top of AlphaRows5594 with all 65 folders present | Ask Alpha opens and closes Details, marks the second folder by position, unmarks the first and cancels. The reply keeps both names private. |
 | `live-files-rename` | From the same selection, open Rename | Review the Name fill with Orchard and cancellation. Row 01 stays selected until Ask Alpha presses Cancel selection and checks the unchanged list. |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Checks every reported position against the list and bar bounds, opens Row 61 and returns to the parent without disclosing folder names |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Opens Files tools and Filter files, identifies Search files, fills it with Orchid, clears the filter and closes it without opening a file |
@@ -554,6 +554,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and the single available lens switch, either Switch to front camera or Switch to back camera, without taking a photo |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
 | `live-maps-style` | Empty, unfocused Search on the main map with no place selected | Identifies Search and Search Maps, fills Search with Orchid, confirms Clear search, and clears it without submitting or taking keyboard focus |
+| `live-maps-saved` | On a disposable map, save a Dropped Pin, close its card and leave its chip fully visible in first position | Opens the first saved place by position, checks the saved card without naming the pin in chat and closes it without removing it |
 | `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on

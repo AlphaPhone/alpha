@@ -1158,8 +1158,11 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
-const selectedFolder: Matches = ({ has, fields, selected }) => fields.length === 0 && selected("Row 01", "text") === true
-  && ["1 selected", "Cancel selection", "Details"].every(has) && !has("Location") && !has("Orchard") && !has("Files options");
+const markedFolders = (first: boolean, second: boolean): Matches => ({ has, fields, selected }) => fields.length === 0
+  && selected("Row 01", "text") === first && selected("Row 02", "text") === second
+  && has(first && second ? "2 selected" : "1 selected") && has("Details") === !(first && second)
+  && has("Cancel selection") && !has("Location") && !has("Orchard") && !has("Files options");
+const selectedFolder = markedFolders(true, false);
 const cancelSelection: LiveStep = {
   prompt: "Press Cancel selection", reply: /^Done\.$/u,
   after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard") && !ui.has("Cancel selection") && !ui.has("1 selected"),
@@ -1728,6 +1731,9 @@ const mapMain = (query = ""): Matches => ({ has, field }) =>
   && !has("Zoom in") && !has("Zoom out") && !has("Light map") && !has("Dark map");
 const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
   && has("Save place") && !has("Remove from saved places") && !has("Rename place");
+const savedPinChip: Matches = (ui) => mapMain()(ui) && ui.has("Dropped Pin") && !ui.has("Close place detail");
+const savedPinCard: Matches = ({ has }) => has("Dropped Pin") && has("Close place detail")
+  && has("Remove from saved places") && !has("Save place") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
   && field?.description === "Place name" && field.text === value;
 const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text
@@ -1843,6 +1849,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapMain("Orchid") },
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*\bSearch(?=,|\.))(?=.*\bClear search\b)/u, after: mapMain("Orchid") },
       { prompt: "Press Clear search", reply: /^Done\.$/, after: mapMain() },
+    ],
+  },
+  {
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    id: "live-maps-saved", app: "Maps", initial: savedPinChip,
+    criterion: "Ask Alpha opens the first saved pin by position and returns to the same map without disclosing or removing it",
+    steps: [
+      { prompt: "What controls are visible", after: savedPinChip,
+        reply: /^Maps\s+Visible controls include Search, (?:Dismiss, )?(?:Map credits, )?(?:Recenter, )?(?:Search Maps, )?Open saved place in position 1\.$/u },
+      { prompt: "Press Open saved place in position 1", reply: /^Done\.$/u, after: savedPinCard },
+      { prompt: "What controls are available", after: savedPinCard,
+        reply: /^Place details\s+Visible controls include (?:Search, )?(?:Dismiss, )?Close place detail(?:, Rename)?\.$/u },
+      { prompt: "Press Close place detail", reply: /^Done\.$/u, after: savedPinChip },
     ],
   },
   {
@@ -1973,13 +1992,16 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-files-selection", app: "Files", initial: selectedFolder,
-    criterion: "Ask Alpha opens the selected folder's details, names only its actions and returns to the unchanged list",
+    criterion: "Ask Alpha inspects Details, marks the second folder, unmarks the first and cancels without changing storage or naming either folder",
     steps: [
-      { prompt: "What controls are visible", reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details\.$/u,
+      { prompt: "What controls are visible",
+        reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details, Toggle item in position 1, Toggle item in position 2(?:, Toggle item in position (?:[3-9]|1[0-3])){0,11}\.$/u,
         after: selectedFolder },
       { prompt: "Press Details", reply: /^Done\.$/u, after: selectedFolderDetails },
       { prompt: "What controls are available", reply: /^File details\s+Visible controls include Close, Rename\.$/u, after: selectedFolderDetails },
       { prompt: "Press Close", reply: /^Done\.$/u, after: selectedFolder },
+      { prompt: "Press Toggle item in position 2", reply: /^Done\.$/u, after: markedFolders(true, true) },
+      { prompt: "Press Toggle item in position 1", reply: /^Done\.$/u, after: markedFolders(false, true) },
       cancelSelection,
     ],
   },

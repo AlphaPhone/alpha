@@ -211,6 +211,10 @@ private fun Modifier.fileTarget(
     current: () -> Boolean = { true },
 ) = screenPlacement(LocalFilesPlacements.current, group, label, current)
 
+@Composable
+private fun Modifier.selectionTarget(state: FilesUiState, label: String, current: () -> Boolean = { true }) =
+    fileTarget(label, FilesControlGroup.SELECTION) { state.controlGroup === FilesControlGroup.SELECTION && current() }
+
 private data class SortFieldSpec(
     val field: FileSortField,
     val icon: ImageVector,
@@ -491,6 +495,7 @@ fun FilesScreen(
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Surface(
+                    modifier = if (marked == null) Modifier else Modifier.selectionTarget(uiState, FILES_SELECTION_STATUS),
                     shape = CircleShape,
                     color = palette.iconWell,
                     border = BorderStroke(1.dp, palette.border),
@@ -569,9 +574,7 @@ internal fun FilesSelectionHeader(
 ) {
     val marked = requireNotNull(state.selection)
     @Composable
-    fun target(label: String) = Modifier.fileTarget(label, FilesControlGroup.SELECTION) {
-        state.controlGroup === FilesControlGroup.SELECTION
-    }
+    fun target(label: String) = Modifier.selectionTarget(state, label)
     var showTotals by remember(marked) { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
@@ -639,7 +642,8 @@ private fun FilesSelectionActions(
     val local = state.hasAllFilesAccess && marked.all { !it.path.isNullOrBlank() }
     val trash = remember(state) { FilesTrashActions.eligible(state) }
     Surface(
-        modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
+        modifier = modifier.fillMaxWidth().selectionTarget(state, FILES_SELECTION_BAR),
+        shape = RoundedCornerShape(22.dp),
         color = palette.popover, border = BorderStroke(1.dp, palette.border), shadowElevation = 6.dp,
     ) {
         Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1593,6 +1597,12 @@ private fun FilesDirectoryContent(
 ) {
     val entries = uiState.selectionEntries
     val bottom = if (uiState.selection == null) DockBottomClearance else DockBottomClearance + 88.dp
+    @Composable
+    fun target(entry: FileEntry, index: Int, shown: () -> Boolean): Modifier {
+        val label = uiState.rowLabel(entry, index) ?: return Modifier
+        return if (uiState.selection == null) Modifier.fileTarget(label, current = shown)
+        else Modifier.selectionTarget(uiState, label, shown)
+    }
     when {
         uiState.isLoading && (uiState.entries.isEmpty() || uiState.section == FilesSection.BROWSE || uiState.section == FilesSection.TRASH) -> {
             Box(
@@ -1635,9 +1645,7 @@ private fun FilesDirectoryContent(
                     FilesGridTile(
                         palette = palette,
                         entry = entry,
-                        modifier = FilesRow.label(entry, index)?.let { label ->
-                            Modifier.fileTarget(label) { grid.showsItem(entry.id, index) }
-                        } ?: Modifier,
+                        modifier = target(entry, index) { grid.showsItem(entry.id, index) },
                         thumbnailLoader = thumbnailLoader,
                         onClick = { onClickEntry(entry) },
                         marked = uiState.selection?.contains(entry),
@@ -1657,9 +1665,7 @@ private fun FilesDirectoryContent(
                     FilesItemRow(
                         palette = palette,
                         entry = entry,
-                        modifier = FilesRow.label(entry, index)?.let { label ->
-                            Modifier.fileTarget(label) { list.showsItem(entry.id, index) }
-                        } ?: Modifier,
+                        modifier = target(entry, index) { list.showsItem(entry.id, index) },
                         thumbnailLoader = thumbnailLoader,
                         placeProportions = false,
                         onClick = { onClickEntry(entry) },

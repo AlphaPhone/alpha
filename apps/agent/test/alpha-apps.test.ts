@@ -3851,6 +3851,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(absent).toHaveProperty("messages.0.content", expect.stringContaining("Today"));
         expect(JSON.stringify(absent)).not.toMatch(/Choose date|Unlisted/u);
         expect(JSON.stringify(await ask("Press Today", { ...dates, retryCue: "Try the tool again" }))).toEqual(JSON.stringify(absent));
+        const generatedDates = { ...dates, hosted: "generate", view: "calendar" } as const;
+        const hiddenToday = await ask("Press Today", generatedDates);
+        expect(hiddenToday).toMatch(/^\[answer\] .*cannot find.*Today/iu);
+        expect(await ask("Press Today", { ...generatedDates, retryCue: "Try the tool again" })).toBe(hiddenToday);
         expect(await ask("Press Choose date", dates)).toMatchObject({ toolChoice: "required" });
         expect(await ask("Press Choose", dates)).toMatchObject({ toolChoice: "none", tools: [] });
         expect(await ask("Type London into the city field", dates)).toMatchObject({ toolChoice: "none", tools: [] });
@@ -3866,6 +3870,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(declined).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(declined)).not.toContain("private address");
         await expectUnavailable(missingField);
+        const declinedFill = await ask(missingField, generatedDates);
+        expect(declinedFill).toMatch(/^\[answer\] .*cannot find/iu);
+        expect(declinedFill).not.toMatch(/Destination|private address/u);
+        expect(await ask(missingField, { ...generatedDates, sensitive: true })).toBe(declinedFill);
+        expect(await ask("Press Thu 26", { ...draftDays, hosted: "generate" })).toBe(declinedFill);
         const activeTab = await ask("Which tab is selected?", {
           hosted: true, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "World" },
           displayed: [{ role: "tab", label: "World", value: "selected" }], hostScreen: 'view: clock\n- tab "World"',

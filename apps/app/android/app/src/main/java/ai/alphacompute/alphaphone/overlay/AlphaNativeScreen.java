@@ -217,6 +217,8 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_MAPS = new ComponentName("ai.alphacompute.native.maps",
         "ai.alphacompute.nativeapp.maps.MapsActivity");
     private static final String MAPS_RESULTS = "maps-results";
+    private static final String MAPS_SAVED = "maps-saved";
+    private static final Control MAPS_CLOSE_SAVED = new Control("button", "Close saved places");
     private static final String MAPS_PLACE_NAME = "maps-place-name";
     private static final Set<Control> MAPS_NAME_DRAFT = Set.of(new Control("field", "Place name"), new Control("button", "Cancel"));
     private static final Control MAPS_FIELD = new Control("field", "Search");
@@ -230,6 +232,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> MAPS_RESIZE = withButtons(Set.of(MAPS_HALF), "Raise the search", "Lower the search");
     private static final Set<Control> MAPS_CATEGORIES = withButtons(Set.of(), "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym");
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
+    private static final Pattern MAPS_SAVED_POSITION = Pattern.compile("Open saved place in position (?:[1-9][0-9]?|1[0-9]{2}|200)");
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
         "ai.alphacompute.nativeapp.camera.CameraActivity");
     private static final Set<String> CAMERA_PHOTO_FLASH = Set.of("Flash off", "Flash auto", "Flash on");
@@ -246,6 +249,7 @@ final class AlphaNativeScreen {
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh", "Internal storage");
     private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image|text) in position (" + ROW_ORDINAL + ")");
+    private static final Pattern FILES_SELECTION_POSITION = Pattern.compile("Toggle item in position " + ROW_ORDINAL);
     private static final Pattern FILES_BREADCRUMB_POSITION = Pattern.compile("Open breadcrumb in position (?!1$)" + ROW_ORDINAL);
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
@@ -590,7 +594,7 @@ final class AlphaNativeScreen {
             "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail", "Rename"),
             MAPS_PLACE_NAME, MAPS_NAME_DRAFT,
             "maps-directions", withButtons(MAPS_SEARCH, "Close directions"),
-            "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
+            MAPS_SAVED, withButtons(MAPS_SEARCH, MAPS_CLOSE_SAVED.label()))),
         new App(NATIVE_CAMERA, "Camera", Map.of(
             "camera-permission", Set.of(new Control("heading", "Allow camera access")),
             "camera-photo", withButtons(CAMERA_PREVIEW, "Video"),
@@ -760,6 +764,9 @@ final class AlphaNativeScreen {
 
     private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_FILES.equals(app.activity())) {
+            return "files-selection".equals(layer) && FILES_SELECTION_POSITION.matcher(control.label()).matches();
+        }
         if (NATIVE_REMINDERS.equals(app.activity())) {
             if (REMINDERS_OVERVIEW.equals(layer)) return REMINDER_OPEN_LIST.matcher(control.label()).matches();
             if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
@@ -786,7 +793,11 @@ final class AlphaNativeScreen {
             };
         }
         if (NATIVE_MAPS.equals(app.activity())) {
-            return MAPS_RESULTS.equals(layer) && MAPS_RESULT_POSITION.matcher(control.label()).matches();
+            return switch (layer) {
+                case MAPS_RESULTS -> MAPS_RESULT_POSITION.matcher(control.label()).matches();
+                case "maps-main", MAPS_PANE, MAPS_SAVED -> MAPS_SAVED_POSITION.matcher(control.label()).matches();
+                default -> false;
+            };
         }
         return NATIVE_MESSAGES.equals(app.activity().getPackageName()) && NATIVE_MESSAGES_LIST.equals(layer)
             && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
@@ -1017,6 +1028,7 @@ final class AlphaNativeScreen {
             var clockRows = NATIVE_CLOCK.equals(activity) ? new SuiteScreenObservation.ClockRows() : null;
             boolean cityResult = false;
             boolean reminderRow = false;
+            boolean savedPlace = false;
             LocalDate earliestDate = null;
             LocalDate latestDate = null;
             boolean cameraTimer = false;
@@ -1169,6 +1181,7 @@ final class AlphaNativeScreen {
                 if ((position || clockRow || quickDay ? fields != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (position && NATIVE_REMINDERS.equals(activity)) reminderRow = true;
+                if (position && NATIVE_MAPS.equals(activity) && !MAPS_RESULTS.equals(place)) savedPlace = true;
                 if (recent != null) {
                     if (!rowPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
                     expandedRecent |= recent.expanded();
@@ -1215,6 +1228,7 @@ final class AlphaNativeScreen {
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (MAPS_PLACE_NAME.equals(layer) && !byControl.keySet().equals(MAPS_NAME_DRAFT)) return null;
             if (NATIVE_MAPS.equals(activity)) {
+                if (savedPlace && !byControl.containsKey(MAPS_SAVED.equals(layer) ? MAPS_CLOSE_SAVED : MAPS_FIELD)) return null;
                 if ((MAPS_PANE.equals(layer) || byControl.containsKey(MAPS_OPEN)
                     || ("maps-main".equals(layer) && byControl.containsKey(MAPS_INFO))) && !byControl.containsKey(MAPS_FIELD)) return null;
                 if (byControl.containsKey(MAPS_OPEN) && byControl.containsKey(CLEAR_SEARCH)) return null;
@@ -1334,7 +1348,7 @@ final class AlphaNativeScreen {
                 case "maps-place-detail" -> "Place details";
                 case MAPS_PLACE_NAME -> "Rename place";
                 case "maps-directions" -> "Directions";
-                case "maps-saved" -> "Saved places";
+                case MAPS_SAVED -> "Saved places";
                 case "camera-photo" -> "Camera photo mode";
                 case "camera-video" -> "Camera video mode";
                 case "files-home", "files-library" -> "Files";
