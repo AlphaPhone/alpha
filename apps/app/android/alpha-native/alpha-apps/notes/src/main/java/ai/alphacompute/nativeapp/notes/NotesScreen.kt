@@ -127,6 +127,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -287,6 +288,7 @@ internal fun NotesScreen(
     onCreateVoiceNote: () -> Unit = onCreateNote,
     onCloseEditor: () -> Unit,
     onEditorMenuChange: (Boolean) -> Unit,
+    onEditorDrawn: () -> Unit,
     onControlPlaced: (NotesScreenControl, NotesEditorVisit?, LayoutCoordinates?, () -> Boolean) -> Unit,
     onListPlaced: (LayoutCoordinates) -> Unit,
     onSnackbarPlaced: (LayoutCoordinates) -> Unit,
@@ -379,6 +381,7 @@ internal fun NotesScreen(
                 onAddTranscript = onAddTranscript,
                 voiceStatusMessage = uiState.voiceStatusMessage,
                 onOverflowChange = onEditorMenuChange,
+                onDrawn = onEditorDrawn,
                 reportControl = { control, coordinates, current -> onControlPlaced(control, editor.visit, coordinates, current) },
                 onCoverChanged = onCoverChanged,
                 onCoverControlPlaced = onCoverControlPlaced,
@@ -1859,6 +1862,7 @@ private fun NoteEditorScreen(
     onAddTranscript: (NoteEntry, VoiceNoteClip, NotesEditorVisit) -> Unit,
     voiceStatusMessage: String?,
     onOverflowChange: (Boolean) -> Unit,
+    onDrawn: () -> Unit,
     reportControl: (NotesScreenControl, LayoutCoordinates, () -> Boolean) -> Unit,
     onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
     onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
@@ -1917,6 +1921,10 @@ private fun NoteEditorScreen(
     val surfaceColor = resolveTintColor(note.tint, palette, forCard = false)
 
     Scaffold(
+        modifier = Modifier.drawWithContent {
+            drawContent()
+            onDrawn()
+        },
         containerColor = surfaceColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {

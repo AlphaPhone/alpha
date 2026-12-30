@@ -424,8 +424,22 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertTrue(fill.availableOn("browser-find"));
         assertFalse(fill.availableOn("browser-menu"));
         assertEquals("Fill Find in page", fill.summary());
+        var find = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Tap the Find in page button."));
+        assertNotNull(find);
+        assertTrue(find.availableOn("browser-menu"));
+        assertFalse(find.availableOn("browser-find"));
+        assertEquals("Press Find in page", find.summary());
+        var address = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Please fill the Address with tea  with roses."));
+        assertNotNull(address);
+        assertEquals("tea  with roses.", address.value());
+        assertTrue(address.availableOn("browser-address"));
+        assertFalse(address.availableOn("browser-home"));
+        assertEquals("Fill Address", address.summary());
         for (String request : List.of("Tell me about Menu", "Find in page", "Press Delete", "Click History and open the first one",
-            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history")) {
+            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history",
+            "Tap the Address button.", "Fill the Library with title", "Tap the Edit address tab.")) {
             assertNull(request, AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
         }
     }
@@ -731,6 +745,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("Which fields can I fill?", visible, false,
+            "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("Which fields are visible?", visible, false,
             "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("Which tab is selected?", visible, false,
@@ -748,7 +764,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
         for (String question : List.of("Describe the screen", "What else is on this screen?", followUp,
             "List the visible fields", "Please list visible buttons!", "List the visible controls",
-            "Which fields are visible?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
+            "Which fields are visible?", "Which fields can I fill?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
             for (boolean currentOffer : new boolean[]{true, false}) {
                 RecordingListener listener = new RecordingListener();
                 try (var client = new AlphaOverlayChatClient(app, listener)) {

@@ -316,6 +316,8 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(enabled).toContain("Next (3) (selected)");
     expect(enabled).not.toMatch(/Choose a swatch|Export|Locked format|Private|Medium/u);
     expect(list("List the enabled controls and press Apply")).toBeUndefined();
+    expect(list("Which fields can I fill?")).toBe(fields);
+    expect(list("Which fields can I fill and press Apply?")).toBeUndefined();
     const panel = "Which panel is open and which fields are on it?";
     expect(list(panel)?.match(/Style choices/gu)).toHaveLength(1);
     dialog.setAttribute("aria-label", "Swatch editor");
@@ -323,6 +325,15 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(current).toContain("Swatch editor");
     expect(current).toContain("Instructions (field)");
     expect(current).not.toMatch(/Private|Background title|Decorative title|Medium/u);
+    dialog.insertAdjacentHTML("afterbegin", '<input readonly aria-label="Comment" value="Private">' +
+      Array.from({ length: 85 }, (_, index) => `<button>Result ${index}</button>`).join(""));
+    const editable = list("What fields can you fill in on this screen?");
+    expect(editable).toContain("Comment (2) (field)");
+    expect(editable).toContain("Instructions (field)");
+    expect(editable).not.toMatch(/Comment \(field|Result|Private|Locked format|Medium|omitted/u);
+    expect(list("List the editable fields")).toBe(editable);
+    expect(list("Which fields are visible?")).toContain("Comment (field, unavailable)");
+    expect(list("Which fields are visible?")).toContain("Locked format (field, unavailable)");
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));
@@ -753,6 +764,17 @@ describe("screen-dom and screen-control security hardening", () => {
           ]}
           onValueChange={() => undefined}
         />));
+        const askSound = "Tap the Alarm sound button.";
+        const openSound = { type: "screen_press", label: "Alarm sound" } as const;
+        const literal = document.createElement("button");
+        choices.after(literal);
+        for (const label of ["The Alarm sound button", "The Alarm sound button.", "Alarm sound"]) {
+          literal.textContent = label;
+          const captured = screenShown("clock", 1, false, true, false, askSound);
+          expect(captured?.description.controls).toContainEqual(expect.objectContaining({ role: "field", label: "Alarm sound" }));
+          if (label !== "Alarm sound") expect(screenRunNow(openSound, false, screenVisit(captured, askSound))).toBe("ControlNotRun");
+        }
+        literal.remove();
         const soundVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Alarm sound");
         const sound = { type: "screen_fill", label: "Alarm sound" } as const;
         for (const value of ["Chime", "Calm", "pulse-id"]) {
@@ -1063,6 +1085,13 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     expect(screenRunNow({ type: "screen_press", label: "Switch to front camera" }, false, photoVisit)).toBe("ControlRunsNow");
     expect(screenRunNow({ type: "screen_press", label: "Video" }, false, photoVisit)).toBe("ControlNeedsReview");
     expect(nativePressTarget(photoOffer, "Press Switch to front camera")).toEqual(photoOffer.controls[1]);
+    expect(nativePressTarget(photoOffer, "Tap the Switch to front camera button.")).toEqual(photoOffer.controls[1]);
+    expect(nativePressTarget(photoOffer, "Tap the Switch to back camera button.")).toBe("unavailable");
+    expect(nativePressTarget(photoOffer, "Tap the Flash on button.")).toBe("unavailable");
+    const exact = { role: "button" as const, label: "the Video button." };
+    const literal = { ...photoOffer, controls: [...photoOffer.controls, exact] };
+    expect(nativePressTarget(literal, "Tap the Video button.")).toEqual(exact);
+    expect(nativePressTarget({ ...literal, controls: [...literal.controls, exact] }, "Tap the Video button.")).toBe("unavailable");
     expect(nativePressTarget(photoOffer, "Press Switch to back camera")).toBe("unavailable");
     expect(nativePressTarget(photoOffer, "Press 1x")).toBe("unavailable");
     expect(nativePressTarget(photoOffer, "Press 2x")).toEqual(photoOffer.controls[6]);

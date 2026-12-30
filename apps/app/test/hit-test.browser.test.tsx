@@ -34,6 +34,7 @@ import { closeAll, coverLifted, hardware, later, only, open, openOver, until } f
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { agentEvent } from "./fakes/calendar.ts";
 import { letter } from "./fakes/inbox.ts";
+import { note } from "./fakes/notes.ts";
 import type { Faked } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 import { cloudPlace, cloudRoute, gallery, harbour as cafe, move as movePhone } from "./fakes/maps.ts";
@@ -294,7 +295,11 @@ async function expectReturnedToCrypto(
 describe("Browser hit-test", () => {
   it('keeps the visible field reachable in a scrolled dialog (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
     const form = document.createElement("form");
-    form.dataset.alphaShellPage = "";
+    const shell = document.createElement("main");
+    shell.dataset.alphaShellPage = "";
+    const behind = document.createElement("button");
+    behind.textContent = "Behind the dialog";
+    shell.append(behind, form);
     form.dataset.screenScrollport = "";
     form.setAttribute("role", "dialog");
     form.setAttribute("aria-modal", "true");
@@ -302,14 +307,16 @@ describe("Browser hit-test", () => {
     form.style.cssText = "position: fixed; top: 0; left: 0; height: 48px; overflow-y: auto";
     const label = (row: number) => `${"項目名".repeat(39)} ${row}`;
     const rows = 24;
+    const group = document.createElement("div");
     for (let row = 1; row <= rows; row++) {
       const field = document.createElement("input");
       field.setAttribute("aria-label", label(row));
       field.value = "東京".repeat(100);
       field.style.cssText = "display: block; height: 48px";
-      form.append(field);
+      (row === rows ? group : form).append(field);
     }
-    document.body.append(form);
+    form.append(group);
+    document.body.append(shell);
     try {
       form.scrollTop = form.scrollHeight;
       const captured = screenShown("clock", 1, false, true, false);
@@ -324,10 +331,56 @@ describe("Browser hit-test", () => {
         expect(reply).toContain(label(rows));
         expect(reply).not.toContain(label(1));
       }
-      expect(screenRunNow({ type: "screen_fill", label: label(rows), value: "京都" }, false, visit)).toBe("ControlRunsNow");
+      const fill = { type: "screen_fill", label: label(rows), value: "京都" } as const;
+      expect(screenRunNow(fill, false, visit)).toBe("ControlRunsNow");
+      group.style.opacity = "0";
+      expect(screenRunNow(fill, false, visit)).toBe("ControlNotRun");
+      expect(seeScreen(document)?.controls.map(({ control }) => control.label)).not.toContain(label(rows));
+      group.style.opacity = "1";
+      const fresh = screenVisit(screenShown("clock", 1, false, true, false), "What is on screen?");
+      expect(screenRunNow(fill, false, fresh)).toBe("ControlRunsNow");
+      form.style.opacity = "0";
+      expect(seeScreen(document)).toEqual({ controls: [], text: "" });
     } finally {
-      form.remove();
+      shell.remove();
     }
+  });
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Fills the visible New item field at the end of a long checklist (spec/app/notes/editor.md, "Story: Write a note")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const items = Array.from({ length: 3_001 }, (_, index) => ({ t: `Private row ${index + 1}`, done: false }));
+    world.notes.notes.unshift(note("inventory", "Inventory", "", world.now, { kind: "list", data: { items } }));
+    const review = textReview(world.notes.owner, "fill-new-item", { type: "screen_fill", label: "New item", value: "Milk" });
+    world.telephony.textReview = review;
+    world.ask.metadata = [];
+    const { alpha } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "integrated" } });
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await page.getByRole("button", { name: "Notes", exact: true }).click();
+    await page.getByRole("button", { name: "Open Inventory", exact: true }).click();
+    const next = page.getByRole("textbox", { name: "New item", exact: true });
+    await expect.element(next).toBeEnabled();
+    next.element().scrollIntoView({ block: "center" });
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill("Fill New item with Milk");
+    world.ask.nextReplyChunks = ["Filling the pending item."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-new-item" }) as unknown]);
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "notes", truncated: true, controls: expect.arrayContaining([
+      expect.objectContaining({ role: "field", label: "Item (3001)" }) as unknown,
+      expect.objectContaining({ role: "field", label: "New item" }) as unknown,
+    ]) as unknown } });
+    expect(JSON.stringify(metadata)).not.toContain("Private row");
+    if (!metadata || typeof metadata !== "object" || !("screen" in metadata)) throw new Error("Expected the checklist screen");
+    expect(new TextEncoder().encode(JSON.stringify(metadata.screen)).byteLength).toBeLessThanOrEqual(8_192);
+    await expect.element(next).toHaveValue("Milk");
+    await expect.element(page.getByRole("textbox", { name: "Item", exact: true }).last()).toHaveValue("Private row 3001");
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -535,9 +588,13 @@ describe("Browser hit-test", () => {
     expect(draftComposer.element()).toBe(sameComposer);
     const draftLabel = alarm.getByRole("textbox", { name: "Alarm label", exact: true });
     const draftMinute = alarm.getByLabelText("Selected minute", { exact: true });
-    const askFrom = async (at: typeof draftDock, id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>, outcome: "applied" | "failed" = "applied") => {
+    const askFrom = async (
+      at: typeof draftDock, id: string,
+      operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>,
+      outcome: "applied" | "failed" = "applied",
+      prompt = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`,
+    ) => {
       const count = review.receipts.length;
-      const prompt = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
       world.ask.nextReplyChunks = ["Changing the alarm draft."];
       world.ask.nextActions = () => {
         alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
@@ -588,6 +645,10 @@ describe("Browser hit-test", () => {
       expect.objectContaining({ role: "option", label: "Chime" }) as unknown,
     ]) as unknown } });
     await expect.element(soundChoices).not.toBeInTheDocument();
+    await expect.element(sound).toHaveTextContent("Chime");
+    await askFrom(draftDock, "tap-alarm-button", pressSound, "applied", "Tap the Alarm sound button.");
+    await expect.element(soundChoices.getByRole("option", { name: "Chime", exact: true })).toHaveAttribute("aria-selected", "true");
+    await askFrom(soundDock, "close-tapped-alarm-sound", { type: "screen_press", label: "Close Alarm sound" });
     await expect.element(sound).toHaveTextContent("Chime");
     const closedSound = await askFrom(draftDock, "fill-alarm-sound", { type: "screen_fill", label: "Alarm sound", value: "Pulse" });
     expect(closedSound).toMatchObject({ screen: { ...alarmScreen, controls: expect.arrayContaining([
@@ -11333,7 +11394,24 @@ describe("Browser hit-test", () => {
     await expect.element(endTime).toHaveValue("11:30");
     const beforeTime = activity();
     const friday = draft.getByRole("button", { name: "Fri 27", exact: true });
-    friday.element().scrollIntoView({ block: "center", inline: "nearest" });
+    const details = draft.getByRole("region", { name: "Event details", exact: true }).element();
+    const originalTop = details.scrollTop;
+    await page.viewport(390, 440);
+    friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    const clipped = suiteOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
+    expect(clipped).not.toBe("");
+    const selected = draft.getByRole("button", { name: "Thu 26", exact: true }).element();
+    expect(seeScreen(document)?.controls.some(({ element }) => element === selected)).toBe(true);
+    details.scrollTop += Math.ceil(friday.element().getBoundingClientRect().top - details.getBoundingClientRect().top + 4);
+    const top = friday.element().getBoundingClientRect().top;
+    expect(top).toBeGreaterThan(0);
+    expect(top).toBeLessThan(details.getBoundingClientRect().top);
+    expect(suiteBridge()?.perform(clipped)).toBe("refused");
+    expect(suiteOffer()?.controls.map(({ label }) => label)).not.toContain("Fri 27");
+    expect(seeScreen(document)?.controls.some(({ element }) => element === selected)).toBe(false);
+    await page.viewport(390, 844);
+    details.scrollTop = originalTop;
+    friday.element().scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const away = suiteOffer()?.controls.find(({ label }) => label === "Fri 27")?.id ?? "";
     expect(away).not.toBe("");
     draft.getByRole("button", { name: "Wed 9", exact: true }).element().scrollIntoView({ inline: "center", block: "nearest" });

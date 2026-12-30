@@ -92,9 +92,10 @@ internal class CalendarTask(application: Application) : AndroidViewModel(applica
             cloudProbe = null
             store.setRemoteClient(NoOpCalendarRemoteSyncClient)
         } else {
-            val cloud = AndroidCloudBrokerProbe(getApplication<Application>()) { agentProbe.ownerSession.value === session }
-            cloudProbe = cloud
-            store.setRemoteClient(BinderCalendarRemoteSyncClient(agentProbe.forSession(session), cloud))
+            cloudProbe = if (session.calendarDeviceOnly) null else {
+                AndroidCloudBrokerProbe(getApplication<Application>()) { agentProbe.ownerSession.value === session }
+            }
+            store.setRemoteClient(BinderCalendarRemoteSyncClient(agentProbe.forSession(session), cloudProbe ?: NoOpCloudBrokerProbe))
         }
     }
 
@@ -497,15 +498,18 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     }
 
     private fun refreshRemote() {
-        val cloud = cloudProbe ?: return
+        val session = task.owner ?: return
+        val cloud = cloudProbe
         if (!isActivityResumed || agentFeedBlock != null) return
         fun readFeed() {
-            if (cloud !== cloudProbe || !isActivityResumed || agentFeedBlock != null || store.uiState.value.reminderBusy) return
+            if (task.owner !== session || !task.isCurrent() || !isActivityResumed ||
+                agentFeedBlock != null || store.uiState.value.reminderBusy
+            ) return
             feedRead?.cancel()
             feedRead = lifecycleScope.launch { store.syncRemoteSources() }
         }
-        cloud.connect(onConnected = ::readFeed)
-        if (!cloud.isConnected) readFeed()
+        cloud?.connect(onConnected = ::readFeed)
+        if (cloud?.isConnected != true) readFeed()
     }
 
     override fun onPause() {

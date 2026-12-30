@@ -37,7 +37,7 @@ import { fileRowHeld, moveDestinationParent, selectListedFile } from "./files.vi
 import { type scan, startScan } from "./scan.vibe";
 import { scanDocumentLayer, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
-import { bindScreenControlVisit, bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, screenControlVisit, seeScreen } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination, suiteScreenReview, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
@@ -319,6 +319,39 @@ function libraryRowClick(move: LibraryMove, tell: FileLayersProps["tell"]): Comp
   };
 }
 
+function libraryArrival(runtime: FilesProps["runtime"], before: FilesState, move: LibraryMove) {
+  const destination = libraryVisit(step(before, move, "Owner").state);
+  return (anchor: Element) => {
+    if (anchor.getAttribute("data-alpha-files-navigation") !== destination) return undefined;
+    const after = readFilesState(runtime);
+    return settledLibrary(after) && libraryVisit(after) === destination ? after : undefined;
+  };
+}
+
+function libraryBack(runtime: FilesProps["runtime"], library: RefObject<HTMLDivElement | null>, visit: { readonly source: string },
+  move: LibraryMove): ComponentProps<typeof AppBack>["screenBack"] {
+  return {
+    visit,
+    async press(button) {
+      const source = library.current;
+      const page = seeScreen(button.ownerDocument)?.root;
+      if (!page || !source || !page.contains(source)) return false;
+      const current = (live: FilesState) => library.current === source && source.contains(button) && !button.disabled
+        && screenControlVisit(button) === visit && page.contains(source) && !isScreenTargetProtected(button)
+        && source.dataset.alphaFilesNavigation === visit.source && libraryVisit(live) === visit.source && takesLibraryMove(live, move);
+      const before = readFilesState(runtime);
+      if (!current(before)) return false;
+      const arrived = libraryArrival(runtime, before, move);
+      const result = await runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(move, From.owner, current)));
+      if (Exit.isFailure(result)) return false;
+      return { destination: "same-view", confirmed: () => {
+        const anchor = library.current;
+        return anchor !== null && page.contains(anchor) && arrived(anchor) !== undefined && seeScreen(button.ownerDocument)?.root === page;
+      } };
+    },
+  };
+}
+
 function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }: {
   element: HTMLElement;
   from: LibraryMoveSource;
@@ -329,7 +362,7 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
   const { move } = from;
   return suiteScreenDestination(element, () => {
     const source = currentLibrary();
-    const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+    const before = readFilesState(runtime);
     if (source === null) return undefined;
     const keepsSource = (live: FilesState) => currentLibrary() === source
       && source.dataset.alphaFilesNavigation === sourceVisit && libraryVisit(live) === sourceVisit;
@@ -360,11 +393,11 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
     } else if (!frame || !menu || !canBrowseStorage(before) || before.storage.ticket !== from.ticket) {
       return undefined;
     }
-    const destination = libraryVisit(step(before, move, "Owner").state);
+    const arrived = libraryArrival(runtime, before, move);
     return (anchor) => {
-      if (anchor !== currentLibrary() || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
-      const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-      if (!settledLibrary(after) || libraryVisit(after) !== destination) return false;
+      if (anchor !== currentLibrary()) return false;
+      const after = arrived(anchor);
+      if (after === undefined) return false;
       if (from.kind === "folderPath") return accepted && anchor === source && from.path.parentElement === anchor
         && from.path.querySelector(":scope > [aria-current='location']") !== null;
       if (from.kind === "volume") return accepted && anchor.parentElement === frame && !source.isConnected
@@ -1436,7 +1469,9 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
     : bindLibraryMove({ element, from: "move" in move ? move : { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
+  const backVisit = useMemo(() => navigationVisit === undefined ? undefined : { source: navigationVisit }, [navigationVisit]);
   const back = <AppBack alpha={alpha} thinDestination={parent !== undefined && navigationVisit !== undefined ? "files-library" : undefined}
+    screenBack={backVisit && parent ? libraryBack(runtime, libraryRef, backVisit, parent) : false}
     ref={parent === undefined ? undefined : navigationRef?.(parent)} />;
   const listingCovered = previewing || selecting || filtering || activeNaming !== undefined;
   const listingVisit = listingCovered ? undefined : folderListingVisit(state);

@@ -417,6 +417,18 @@ function createTimer(clk, totalSec, label) {
   return true;
 }
 
+const timerControl = {
+  "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"',
+  "data-quint": "screenStepAllowed",
+};
+
+function newTimerButton() {
+  return ui.iconBtn({
+    icon: "plus", variant: "primary", ariaLabel: "New timer", act: "clk-timer-new-open",
+    attrs: { ...timerControl, ...ui.native("New timer") }, id: "clk-timer-new-btn",
+  });
+}
+
 function renderTimersTab(clk) {
   const rows = clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-timers-tab">
@@ -429,7 +441,7 @@ function renderTimersTab(clk) {
           id: `clk-preset-${p.label}`,
         })).join("")}
       </div>
-      ${ui.iconBtn({ icon: "plus", variant: "primary", ariaLabel: "New timer", act: "clk-timer-new-open", attrs: ui.native("New timer"), id: "clk-timer-new-btn" })}
+      ${P.nativeSuite ? newTimerButton() : ""}
     </div>
 
     ${clk.timers.length === 0 ? ui.emptyState({
@@ -437,7 +449,6 @@ function renderTimersTab(clk) {
       icon: "timer",
       title: "No timers",
       detail: "Pick a quick preset or create a custom countdown.",
-      action: P.nativeSuite ? "" : ui.button({ label: "New timer", size: "sm", icon: "plus", act: "clk-timer-new-open", id: "clk-timers-empty-add" }),
     }) : clk.timers.map((t, index) => {
       const dot = t.status === "Ringing" ? "error" : t.status === "Running" ? "busy" : t.status === "Paused" ? "warn" : "idle";
       const toggle = {
@@ -642,32 +653,57 @@ function renderAlarmEditorSheet(clk) {
 }
 
 const timerUnits = [
-  { key: "h", label: "Hours", limit: 24, step: 1 },
-  { key: "m", label: "Minutes", limit: 60, step: 1 },
-  { key: "s", label: "Seconds", limit: 60, step: 5 },
+  { key: "h", label: "Hours", limit: 24, seconds: 3600, nativeStep: 1 },
+  { key: "m", label: "Minutes", limit: 60, seconds: 60, nativeStep: 1 },
+  { key: "s", label: "Seconds", limit: 60, seconds: 1, nativeStep: 5 },
 ];
 
-function nativeTimerControls(draft) {
-  return timerUnits.map(({ key, label }) => {
-    const button = (icon, direction) => {
-      const name = `${direction} ${label}`;
-      return ui.iconBtn({
-        icon, ariaLabel: name, act: "clk-nt-step", id: `clk-nt-${key}-${direction}`,
-        attrs: { "data-part": key, "data-direction": direction, ...ui.native(name) },
-      });
+function timerValue(draft, { key, limit }) {
+  const value = Number.parseInt(draft[key], 10);
+  return Number.isFinite(value) ? Math.min(limit - 1, Math.max(0, value)) : 0;
+}
+
+function timerSeconds(draft) {
+  return timerUnits.reduce((total, unit) => total + timerValue(draft, unit) * unit.seconds, 0);
+}
+
+function timerStep(draft, unit, direction) {
+  const delta = direction === "Increase" ? 1 : -1;
+  const current = timerValue(draft, unit);
+  if (P.nativeSuite) return (current + unit.limit + delta * unit.nativeStep) % unit.limit;
+  const next = current + delta;
+  return next >= 0 && next < unit.limit ? String(next) : undefined;
+}
+
+function timerControls(draft) {
+  return timerUnits.map(unit => {
+    const { key, label } = unit;
+    const id = `clk-nt-${key}`;
+    const button = (direction) => {
+      const name = `${direction} ${P.nativeSuite ? label : label.toLowerCase()}`;
+      const props = {
+        ariaLabel: name, act: "clk-nt-step", id: `${id}-${direction}`,
+        attrs: { ...timerControl, "data-part": key, "data-direction": direction, ...ui.native(name) },
+        disabled: timerStep(draft, unit, direction) === undefined,
+      };
+      const increase = direction === "Increase";
+      return P.nativeSuite ? ui.iconBtn({ ...props, icon: increase ? "chevronUp" : "chevronDown" })
+        : ui.button({ ...props, label: "", variant: "secondary", icon: increase ? "plus" : "minus", full: true });
     };
-    return `<div class="clk-step-col">
-      <span class="prod-field-label">${label}</span>
-      ${button("chevronUp", "Increase")}
-      <span class="clk-step-val" data-proto-id="clk-nt-${key}">${String(draft[key]).padStart(2, "0")}</span>
-      ${button("chevronDown", "Decrease")}
+    return `<div ${P.nativeSuite ? 'class="clk-step-col"' : 'class="prod-field-group" style="flex:1;min-width:0;text-align:center"'}>
+      ${P.nativeSuite ? `<span class="prod-field-label">${label}</span>` : `<label class="prod-field-label" for="${id}">${label}</label>`}
+      ${button("Increase")}
+      ${P.nativeSuite ? `<span class="clk-step-val" data-proto-id="${id}">${String(draft[key]).padStart(2, "0")}</span>`
+        : `<input id="${id}" aria-label="${label}" inputmode="numeric" class="field tabular" style="text-align:center" value="${esc(draft[key])}" data-input="clk-nt" data-field="${key}" data-proto-id="${id}"
+          data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed">`}
+      ${button("Decrease")}
     </div>`;
   }).join("");
 }
 
 function renderNewTimerPage(clk) {
   const nt = clk.newTimerPage;
-  const totalSec = (Number(nt.h) || 0) * 3600 + (Number(nt.m) || 0) * 60 + (Number(nt.s) || 0);
+  const totalSec = timerSeconds(nt);
   return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock-new-timer"${P.nativeSuite ? ' data-native-title="New timer"' : ""}>
     ${ui.header({
       title: "New timer",
@@ -675,29 +711,23 @@ function renderNewTimerPage(clk) {
       back: true,
       backAct: "clk-timer-new-close",
       backLabel: "Back to timers",
-      backAttrs: ui.native("Back to timers"),
+      backAttrs: { ...timerControl, ...ui.native("Back to timers") },
       id: "clk-nt-header",
-      actions: ui.button({ label: "Start", size: "sm", act: "clk-timer-new-start", disabled: !canCreateTimer(clk, totalSec), id: "clk-nt-start" }),
+      actions: ui.button({
+        label: "Start", size: "sm", act: "clk-timer-new-start", disabled: !canCreateTimer(clk, totalSec), id: "clk-nt-start",
+        attrs: { ...timerControl, "data-consequence": "outward", "data-duration": fmtTime(totalSec) },
+      }),
     })}
     <div class="screen-scroll">
       <div class="prod-stack">
         <div class="prod-row" style="gap:0.75rem">
-          ${P.nativeSuite ? nativeTimerControls(nt) : `          <div class="prod-field-group" style="flex:1">
-            <label class="prod-field-label" for="clk-nt-h">Hours</label>
-            <input id="clk-nt-h" type="number" min="0" max="23" class="field tabular" value="${esc(nt.h)}" data-input="clk-nt" data-field="h" data-proto-id="clk-nt-h">
-          </div>
-          <div class="prod-field-group" style="flex:1">
-            <label class="prod-field-label" for="clk-nt-m">Minutes</label>
-            <input id="clk-nt-m" type="number" min="0" max="59" class="field tabular" value="${esc(nt.m)}" data-input="clk-nt" data-field="m" data-proto-id="clk-nt-m">
-          </div>
-          <div class="prod-field-group" style="flex:1">
-            <label class="prod-field-label" for="clk-nt-s">Seconds</label>
-            <input id="clk-nt-s" type="number" min="0" max="59" class="field tabular" value="${esc(nt.s)}" data-input="clk-nt" data-field="s" data-proto-id="clk-nt-s">
-          </div>`}
+          ${timerControls(nt)}
         </div>
         <div class="prod-field-group">
-          <label class="prod-field-label" for="clk-nt-label">${P.nativeSuite ? "Timer label" : "Label"}</label>
-          <input id="clk-nt-label" class="field" placeholder="Timer label" value="${esc(nt.label)}" data-input="clk-nt" data-field="label" data-proto-id="clk-nt-label"${P.nativeSuite ? ' data-native-control="Timer label"' : ""}>
+          ${P.nativeSuite ? '<label class="prod-field-label" for="clk-nt-label">Timer label</label>' : ""}
+          <input id="clk-nt-label" class="field" aria-label="Timer label" value="${esc(nt.label)}" data-input="clk-nt" data-field="label" data-proto-id="clk-nt-label"
+            data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+            ${P.nativeSuite ? 'placeholder="Timer label" data-native-control="Timer label"' : 'placeholder="Label" maxlength="120"'}>
         </div>
       </div>
     </div>
@@ -712,7 +742,7 @@ function renderClockView(S) {
   const cityResults = WORLD_CATALOG.filter((c) => !cityQ || c.city.toLowerCase().includes(cityQ) || c.region.toLowerCase().includes(cityQ));
 
   return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock"${P.nativeSuite ? ` data-native-title="${clk.tab === "World" ? "World Clock" : esc(clk.tab)}"` : ""}${P.nativeSuite && clk.alarmMenuId ? " data-screen-withheld" : ""}>
-    ${ui.header({ title: "Clock", view: "Clock", id: "clk-header" })}
+    ${ui.header({ title: "Clock", view: "Clock", id: "clk-header", actions: !P.nativeSuite && clk.tab === "Timers" ? newTimerButton() : "" })}
     <div style="padding:0 1rem 0.5rem">
       ${ui.tabs({
         id: "clk-tabs",
@@ -1573,7 +1603,7 @@ P.registerDomain("clock-reminders", {
       if (createTimer(S.clk, Number(el.dataset.sec), label)) ctx.showToast(`Started ${label}`);
     },
     "clk-timer-new-open": (S) => {
-      S.clk.newTimerPage = S.clk.timerDraft || { h: 0, m: 5, s: 0, label: "" };
+      S.clk.newTimerPage = P.nativeSuite ? { h: 0, m: 5, s: 0, label: "", ...S.clk.timerDraft } : { h: "0", m: "5", s: "0", label: "" };
     },
     "clk-timer-new-close": (S) => {
       if (P.nativeSuite) S.clk.timerDraft = S.clk.newTimerPage;
@@ -1582,14 +1612,14 @@ P.registerDomain("clock-reminders", {
     "clk-nt-step": (S, el) => {
       const unit = timerUnits.find(item => item.key === el.dataset.part);
       const draft = S.clk.newTimerPage;
-      if (!P.nativeSuite || !draft || !unit) return;
-      const { key, limit, step } = unit;
-      draft[key] = (draft[key] + limit + (el.dataset.direction === "Increase" ? step : -step)) % limit;
+      if (!draft || !unit) return;
+      const next = timerStep(draft, unit, el.dataset.direction);
+      if (next !== undefined) S.clk.newTimerPage = { ...draft, [unit.key]: next };
     },
     "clk-timer-new-start": (S, _el, ctx) => {
       const nt = S.clk.newTimerPage;
       if (!nt) return;
-      const total = (Number(nt.h) || 0) * 3600 + (Number(nt.m) || 0) * 60 + (Number(nt.s) || 0);
+      const total = timerSeconds(nt);
       if (!createTimer(S.clk, total, nt.label.trim() || `${fmtTime(total)} timer`)) return;
       if (P.nativeSuite) S.clk.timerDraft = { ...nt, label: "" };
       S.clk.newTimerPage = null;
@@ -1875,7 +1905,11 @@ P.registerDomain("clock-reminders", {
   inputs: {
     "clk-city-search": (S, el) => { S.clk.citySearch = el.value; },
     "clk-alarm-ed": editAlarm((ed, el) => { ed.label = el.value; }),
-    "clk-nt": (S, el) => { if (S.clk.newTimerPage) S.clk.newTimerPage[el.dataset.field] = el.value; },
+    "clk-nt": (S, el) => {
+      const draft = S.clk.newTimerPage;
+      const key = el.dataset.field;
+      if (draft && Object.hasOwn(draft, key)) S.clk.newTimerPage = { ...draft, [key]: el.value };
+    },
     "rem-search": (S, el) => { S.rem.searchQuery = el.value; },
     "rem-quick": (S, el) => { S.rem.quickTitle = el.value; },
     "rem-ed": (S, el) => { if (S.rem.editor) S.rem.editor[el.dataset.field] = el.value; },

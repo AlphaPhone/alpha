@@ -141,7 +141,11 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
     if (literal) return "Fill " + literal.label + request.slice("fill ".length + literal.label.length);
     if (truncated || !/^fill the /iu.test(request)) return request;
     const [target, other] = fields("fill the ");
-    if (!target || other || screenControlRun(target, false) !== "ControlNeedsReview") return undefined;
+    if (!target || other) return undefined;
+    const run = screenControlRun(target, false);
+    const searchField = /^search(?: |$)/iu.test(target.label) || (view === "browser" && target.label === "Address");
+    const timerField = view === "clock" && /^(?:Hours|Minutes|Seconds|Timer label)$/u.test(target.label);
+    if (run !== "ControlNeedsReview" && !(run === "ControlRunsNow" && (searchField || timerField))) return undefined;
     return "Fill " + target.label + request.slice("fill the ".length + target.label.length);
   }
   const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
@@ -193,7 +197,8 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const choice = chooseScreenControl(controls, label, press === undefined);
   if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return unavailable;
   const target = choice.control.label;
-  if (named && choice.control.role !== named[2].toLowerCase()) return unavailable;
+  const role = choice.control.role === "toggle" ? "button" : choice.control.role;
+  if (named && role !== named[2].toLowerCase()) return unavailable;
   const pluralTab = named && choice.control.role === "tab" && target.toLowerCase() === label.toLowerCase() + "s";
   const uniqueSearch = typed && /^search$/iu.test(label) && /^search(?: |$)/iu.test(target)
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
@@ -1328,11 +1333,13 @@ const readWords = new Set((
   "exact text names things interact with one two all active selected enabled"
 ).split(" "));
 
+const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu;
 const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu;
 
 function screenReadKind(request: string) {
   if (request.length > 160 || /[\r\n\u2028\u2029]/u.test(request)) return undefined;
   if (menuQuestion.test(request)) return "menu";
+  if (editableFields.test(request)) return { kind: "list" as const, role: "field" as const, enabledOnly: true, section: undefined };
   if (panelFields.test(request)) return { kind: "panelFields" as const, role: "field" as const, enabledOnly: false };
   if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab";
   const more = moreOnScreen.exec(request);

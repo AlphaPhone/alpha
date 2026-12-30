@@ -764,8 +764,8 @@ function bootPrototype(config = {}) {
   function fullyPlaced(el, viewport, bounds) {
     if (bounds.width < 1 || bounds.height < 1) return false;
     const fits = (clip, x, y) =>
-      (!x || (bounds.left + 1 >= clip.left && bounds.right - 1 <= clip.right)) &&
-      (!y || (bounds.top + 1 >= clip.top && bounds.bottom - 1 <= clip.bottom));
+      (!x || (bounds.left >= clip.left && bounds.right <= clip.right)) &&
+      (!y || (bounds.top >= clip.top && bounds.bottom <= clip.bottom));
     if (!fits(viewport, true, true)) return false;
     for (let parent = el; parent && !parent.classList.contains("phone-main"); parent = parent.parentElement) {
       const css = getComputedStyle(parent);
@@ -802,7 +802,8 @@ function bootPrototype(config = {}) {
     if (response && (front || !response.current())) return;
     const page = response ? phone.querySelector('[data-proto-id="inbox-composer"]')
       : front || phone.querySelector(native ? ".view-layer, .full-overlay-pane[data-native-title]" : ".view-layer");
-    if (!page || page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
+    if (!page || page.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false ||
+        page.closest('[data-proto-id^="asst-"],[data-proto-id^="pw-"],[data-proto-id^="approval"]') ||
         page.querySelector('.auth-step-frame[data-alpha-sensitive="true"],[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
         (S.view === "Wallet" && front && !native)) return;
     if (drive && (!page.dataset.nativeTitle || page.closest('[data-screen-withheld-view],[data-alpha-sensitive="true"]'))) return;
@@ -879,7 +880,8 @@ function bootPrototype(config = {}) {
       const name = fixed ? declared : (media?.label || el.dataset.screenLabel || el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
-      const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]') || el.closest("[data-screen-observe-only]") !== null;
+      const disabled = el.matches(":disabled") || el.closest('[aria-disabled="true"],[data-screen-observe-only]') !== null
+        || field && el.closest('[readonly],[aria-readonly="true"]') !== null;
       if (S.view === "Clock" && action === "clk-timer-preset") {
         presets.push({ label: name, disabled });
         if (native) continue;
@@ -925,8 +927,9 @@ function bootPrototype(config = {}) {
   function screenReply(text) {
     const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
       ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
+    const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu.test(text);
     const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
-    const topic = panelFields ? "fields" : list?.[1].toLowerCase();
+    const topic = panelFields || editableFields ? "fields" : list?.[1].toLowerCase();
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
     const tabQuestion = /^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(text);
     const read = presets || tabQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
@@ -934,7 +937,7 @@ function bootPrototype(config = {}) {
     const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
-    const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(command);
+    const fill = clear || /^fill .+? with [\s\S]+$/iu.test(command);
     if (!read && !press && !fill) return;
     const seen = screenControls();
     if (!seen && (P.nativeSuite || S.view === "Drive") && !S.sys.privacy.seeScreen) {
@@ -953,7 +956,7 @@ function bootPrototype(config = {}) {
         return seen.title + "\n\n" + (available.join(", ") || "I don’t see any available preset durations here.");
       }
       const scoped = topic === "fields" || topic === "buttons";
-      const enabledOnly = topic && /\b(?:available|enabled|can I)\b/i.test(text);
+      const enabledOnly = editableFields || topic && /\b(?:available|enabled|can I)\b/i.test(text);
       const offered = scoped ? seen.controls.filter(({ el, field, detail, disabled }) => {
         if (topic === "fields") return field;
         if (field || detail === "selected") return false;
@@ -966,24 +969,53 @@ function bootPrototype(config = {}) {
       const all = !scoped && seen.native ? offered.concat(seen.presets) : offered;
       const visible = enabledOnly ? all.filter(({ disabled }) => !disabled) : all;
       const labels = visible.map(({ label, field, disabled, detail }) =>
-        label + (field ? " (field)" : "") + (detail ? " (" + detail + ")" : "") + (disabled ? " (disabled)" : ""));
+        label + (field ? " (field)" : "") + (detail && topic !== "fields" ? " (" + detail + ")" : "") + (disabled ? " (disabled)" : ""));
       if ((scoped || enabledOnly) && !labels.length) return seen.title + "\n\nI don’t see any " + (enabledOnly ? "available " : "") + topic + " here.";
       return seen.title + (labels.length ? "\n\n" + labels.join(", ") : "\n\nNo controls are available.");
     }
-    const literal = (press || fill)[1].trim().toLowerCase();
-    const exact = seen.controls.some(c => c.label.toLowerCase() === literal);
-    const [alias, other] = !exact && fill && !seen.native && S.view === "Notes"
-      ? seen.controls.filter(c => c.field && c.el.dataset.screenLabel && c.el.getAttribute("aria-label")?.toLowerCase() === literal) : [];
-    const requested = alias && !other ? alias.label.toLowerCase() : press && !exact ? literal.replace(/[.!?]+$/u, "") : literal;
-    const find = view => view?.controls.find(c => !c.disabled && c.label.toLowerCase() === requested &&
-      (c.field === Boolean(fill) || (c.chooser && view.controls.filter(other => other.name.toLowerCase() === requested).length === 1)) &&
-      !(c.detail === "selected" && (view.native || c.el.matches('[role="tab"],[data-act="rem-set-sort"],[data-act="rem-set-prio"]'))));
+    const unavailable = "I couldn’t find that available control on this screen.";
+    const names = name => seen.controls.some(c => c.label.toLowerCase() === name);
+    let requested;
+    let supplied;
+    let button;
+    if (press) {
+      const literal = press[1].trim().toLowerCase();
+      const name = names(literal) ? literal : literal.replace(/[.!?]+$/u, "");
+      if (S.view !== "Home" && !names(name)) button = /^(?:the )?(.+?) button$/u.exec(name)?.[1];
+      requested = button ?? name;
+    } else if (clear) {
+      requested = "alarm label";
+      supplied = "";
+    } else {
+      const fields = (lead, alias = false) => seen.controls.flatMap(c => {
+        if (!c.field) return [];
+        const label = alias ? c.el.dataset.screenLabel && c.el.getAttribute("aria-label") : c.label;
+        if (!label) return [];
+        const prefix = lead + label + " with ";
+        return command.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+          ? [{ label: c.label.toLowerCase(), value: command.slice(prefix.length) }] : [];
+      });
+      let matches = fields("fill ");
+      if (!matches.length && !seen.native && S.view === "Notes") matches = fields("fill ", true);
+      if (!matches.length && S.view !== "Home") matches = fields("fill the ");
+      if (matches.length !== 1 || !matches[0].value.trim()) return unavailable;
+      requested = matches[0].label;
+      supplied = matches[0].value;
+    }
+    const find = view => {
+      const control = view?.controls.find(c => c.label.toLowerCase() === requested);
+      if (!control || control.disabled || control.field !== Boolean(fill) && !control.chooser) return;
+      if ((button || control.chooser) && view.controls.some(c => c !== control && c.name.toLowerCase() === requested)) return;
+      if (button && !control.chooser && !control.el.matches('button:not([role]),[role="button"],[role="switch"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"]')) return;
+      if (control.detail === "selected" && (view.native || control.el.matches('[role="tab"],[data-act="rem-set-sort"],[data-act="rem-set-prio"]'))) return;
+      return control;
+    };
     const target = find(seen);
-    if (!target) return "I couldn’t find that available control on this screen.";
+    if (!target) return unavailable;
     const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
       target.field && target.el.dataset.input === "ph-video-seek" && target.label === "Video position";
-    if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(fill[2])) return "Use seconds to the nearest tenth.";
-    const value = videoPosition ? String(Number(fill[2])) : fill?.[2];
+    if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(supplied)) return "Use seconds to the nearest tenth.";
+    const value = videoPosition ? String(Number(supplied)) : supplied;
     if (seen.native && target.el.dataset.input === "maps-rename-input" && !P.validPlaceName(value)) {
       return "That value doesn’t fit this field.";
     }
@@ -1114,8 +1146,10 @@ function bootPrototype(config = {}) {
     const unreviewedField = videoPosition || (S.view === "Notes" && seen.title === "Note editor") ||
       ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
     const opensMail = el.dataset.act === "inbox-open-msg";
+    const timer = S.view === "Clock" && seen.page.dataset.protoId === "view-clock-new-timer" && S.clk.newTimerPage;
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
-      : fill ? !target.chooser && (seen.response || alarm?.id || el.value !== "") && !/search|filter/i.test(label) :
+      : el.dataset.consequence === "outward" ? true
+      : fill ? !target.chooser && !timer && (seen.response || alarm?.id || el.value !== "") && !/search|filter/i.test(label) :
       opensMail || el.dataset.act === "note-ci-toggle" || el.dataset.act !== "inbox-folder" && /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
     if (!review) return apply(target);
     const owner = opensMail && P.reviewOwner(S);
@@ -1144,6 +1178,7 @@ function bootPrototype(config = {}) {
         : seen.native && el.dataset.act === "rem-list-dialog-close" ? "Closing the editor discards this unsaved list."
         : seen.native && el.dataset.act === "maps-toggle-rename" ? "Canceling discards the unsaved place name."
         : seen.native && el.dataset.act === "fl-open-document" ? "You choose the file to open. Files can keep read access to the file you select."
+        : timer && el.dataset.act === "clk-timer-new-start" ? [seen.title, el.dataset.duration, timer.label.trim()].filter(Boolean).join(" · ")
         : seen.native && el.dataset.act === "note-pin" ? (label === "Pin note"
           ? "This pins the open note and saves the change. An empty note gets a default title."
           : "This unpins the open note and saves the change.")
@@ -1155,7 +1190,7 @@ function bootPrototype(config = {}) {
       onConfirm: () => {
         const current = screenControls();
         const control = find(current);
-        const sameDraft = seen.response ? seen.response.current() : activeDraft() === reviewedDraft && (!alarm || S.clk.alarmEditor === alarm);
+        const sameDraft = seen.response ? seen.response.current() : activeDraft() === reviewedDraft && (!alarm || S.clk.alarmEditor === alarm) && (!timer || S.clk.newTimerPage === timer);
         showToast(sameDraft && currentMail() && control && identity(current, control) === original ? apply(control) : "The screen changed. Ask again.");
       },
     });

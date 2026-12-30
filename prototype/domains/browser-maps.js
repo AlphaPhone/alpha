@@ -1367,7 +1367,7 @@ function renderMaps(S, ctx) {
           : ""}
         ${P.nativeSuite ? ui.iconBtn({ icon: "search", ariaLabel: "Submit search", act: "maps-search-submit", id: "maps-submit", disabled: !M.searchQuery.trim() }) : ""}
       </div>
-      ${M.mode === "Browse" && (P.nativeSuite || M.fromEvent || savedPlaces.length > 0) ? `<div class="mw-maps-chips" data-proto-id="maps-browse-chips">
+      ${M.mode === "Browse" && (P.nativeSuite || M.fromEvent || savedPlaces.length > 0) ? `<div class="mw-maps-chips" data-keep-scroll data-proto-id="maps-browse-chips">
         ${P.nativeSuite ? ui.chip({ label: "Saved places", icon: "bookmark", act: "maps-saved", id: "maps-saved" }) : ""}
         ${M.fromEvent ? `<button type="button" class="mw-maps-chip active" data-act="maps-back-event" data-proto-id="maps-back-event">${icon("calendar", "ico-xs")} Back to event</button>` : ""}
         ${savedPlaces.map((p) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-id="${esc(p.id)}" data-proto-id="maps-saved-chip-${esc(p.id)}">${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("")}

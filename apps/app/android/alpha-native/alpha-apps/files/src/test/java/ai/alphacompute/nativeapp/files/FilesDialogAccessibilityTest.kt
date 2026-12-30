@@ -230,12 +230,16 @@ class FilesDialogAccessibilityTest {
     fun landscapeKeepsRenameEditableAndCancellationReachable() {
         val entry = FileEntry("item", "Trips", storage.rootPath + "/Trips", null, true, 0L, 0L, "inode/directory")
         val store = FilesStore(storage.copy(entries = listOf(entry)))
+        assertTrue(store.toggleSelection(entry))
         store.openInfo(entry)
         store.openRenameDialog(entry)
         store.updateDraftName("Private plans")
         val shown = store.uiState.value
         val draft = requireNotNull(shown.nameDraft)
-        dialog({ FileDialogs(shown) }) { root ->
+        dialog({
+            FilesSelectionHeader(rememberFilesPalette(), shown, {}, {}, {})
+            FileDialogs(shown)
+        }) { root ->
             val visible = placements.visible(draft.group)
             assertTrue(FILES_NAME_LABEL in visible)
             assertFalse(draft.name in visible || entry.name in visible)

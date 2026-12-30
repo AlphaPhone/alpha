@@ -152,6 +152,7 @@ export function matrixDirectory(rootDir: string, cwd: string, flag: string | und
 const drafts = new Map<string, readonly [string, string]>([
   ["Browser", ['header[data-alpha-suite-layer="browser-address"] form[role="search"]', "Address"]],
   ["Calendar", ['[data-alpha-suite-layer="calendar-search"] [role="search"]', "Search events"]],
+  ["Clock", ['[data-alpha-suite-layer="clock-add-city"][data-state="open"]', "Search cities"]],
   ["Contacts", ['form[data-alpha-suite-layer="contacts-new"]', "First name"]],
   ["Notes", ['[data-alpha-suite-layer="notes-editor"]', "Title"]],
   ["Messages", ['[role="group"][aria-label="Recipients"]:not(:has(button))', "To"]],
@@ -162,11 +163,13 @@ const drafts = new Map<string, readonly [string, string]>([
   ["Telegram", ['[data-alpha-telegram-new-chat][data-state="open"]', "Username or phone number"]],
 ]);
 
-function draftOf(view: string, prompt: string, expected: unknown): QaCase["draft"] {
-  const target = drafts.get(view);
+function draftOf(id: string, view: string, prompt: string, expected: unknown): QaCase["draft"] {
+  const target = view === "Clock" && id === "screen.fill-timer-minutes"
+    ? ['[data-alpha-view="Clock"] [data-alpha-suite-layer="clock-timer-draft"]', "Minutes"] as const
+    : drafts.get(view);
   if (!target || typeof expected !== "string" || (expected !== "" && !prompt.split(/\s+/u).includes(expected))) return undefined;
   const [form, label] = target;
-  const scope = view === "Telegram" || view === "Slack" ? form : `[data-alpha-view="${view}"] ${form}`;
+  const scope = view === "Clock" || view === "Telegram" || view === "Slack" ? form : `[data-alpha-view="${view}"] ${form}`;
   return { label, expected, selector: `${scope} input[aria-label="${label}"]` };
 }
 
@@ -208,7 +211,7 @@ export function loadMatrix(directory: string): Matrix {
       if (unread.length > 0) problems.push(`${id}: the lever ignores ${unread.join("; ")}`);
       const after = text(read.after);
       const startView = text(read.startView) || "Home";
-      const draft = draftOf(startView, prompt, read.draft);
+      const draft = draftOf(id, startView, prompt, read.draft);
       if (read.draft !== undefined && !draft) problems.push(`${id}: draft needs a supported start view and an empty string or one word from the prompt`);
       cases.push({
         id, area, prompt, startView, ...(draft ? { draft } : {}), ...(after === "" ? {} : { after }), fixture: text(read.fixture), setup: record(read.setup),
@@ -232,7 +235,15 @@ export function conversations(cases: readonly QaCase[], chosen: ReadonlySet<stri
   const path = (one: QaCase): QaCase[] => {
     const trail: QaCase[] = [];
     for (let at: QaCase | undefined = one; at !== undefined && !trail.includes(at); at = at.after === undefined ? undefined : byId.get(at.after)) trail.unshift(at);
-    return trail;
+    return trail.map((step, index) => {
+      const prior = trail[index - 1];
+      if (step.id === "screen.increase-timer-minutes" && step.startView === "Clock" && prior?.id === "screen.fill-timer-minutes"
+        && prior.draft?.label === "Minutes" && prior.draft.expected === "7") {
+        return { ...step, draft: { ...prior.draft, expected: "8" } };
+      }
+      return step.replySource === "phone" && !step.draft && step.startView === "Clock" && prior?.startView === step.startView && prior.draft
+        ? { ...step, draft: prior.draft } : step;
+    });
   };
   const wanted = new Set(cases.filter((one) => chosen.has(one.id)).flatMap((one) => path(one).map((step) => step.id)));
   const followed = new Set(cases.filter((one) => wanted.has(one.id) && one.after !== undefined).map((one) => one.after));

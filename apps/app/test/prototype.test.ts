@@ -544,6 +544,11 @@ it('Picks a visible Browser tab by its original position in the launcher (spec/a
   const available = await ask("Which controls are available?");
   expect(available).toContain("Search Google or type a URL (field)");
   expect(available).not.toMatch(/\bGo\b|\(disabled\)/);
+  await submit("Please fill the Search Google or type a URL with tea  with roses.");
+  expect(await search.inputValue()).toBe("tea  with roses.");
+  expect(await offer()).not.toContain("roses");
+  await submit("Tap the Clear search button.");
+  expect(await search.inputValue()).toBe("");
   await search.fill("local unsent words");
   const enabled = await ask("List the enabled controls");
   expect(enabled).toContain("Clear search");
@@ -886,6 +891,55 @@ it.each(accountBuilds)('Reviews the exact unsaved Alarm label in %s (spec/app/cl
   expect(await ask("Describe the screen")).toContain("can’t use this screen");
 });
 
+it('Edits the launcher timer through Ask Alpha and starts only the reviewed draft (spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, page, submit, ask, scenario } = await preview("index");
+  await scenario("empty");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const field = (name: string) => phone.getByRole("textbox", { name, exact: true });
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  const approve = review.getByRole("button", { name: "Approve" });
+  await submit("Press Timers");
+  expect(await button("New timer").count()).toBe(1);
+  await submit("Press New timer");
+  expect(await ask("Which fields can I fill?")).toContain("Hours (field), Minutes (field), Seconds (field), Timer label (field)");
+  await submit("Fill the Minutes with 7");
+  expect(await field("Minutes").inputValue()).toBe("7");
+  await submit("Tap the Increase minutes button.");
+  expect(await field("Minutes").inputValue()).toBe("8");
+  await submit("Fill Timer label with Private tea break");
+  expect(await field("Timer label").inputValue()).toBe("Private tea break");
+  expect(await ask("Which fields can I fill?")).not.toContain("Private tea break");
+  await submit("Press Back to timers");
+  expect(await button("Pause").count()).toBe(0);
+  await submit("Press New timer");
+  expect(await field("Timer label").inputValue()).toBe("");
+  expect(await field("Minutes").inputValue()).toBe("5");
+  for (const [name, max] of [["Hours", 23], ["Minutes", 59], ["Seconds", 59]] as const) {
+    const increase = "Increase " + name.toLowerCase();
+    const decrease = "Decrease " + name.toLowerCase();
+    await submit(`Fill ${name} with ${max - 1}`);
+    await submit("Press " + increase);
+    expect(await field(name).inputValue()).toBe(String(max));
+    expect(await button(increase).isDisabled()).toBe(true);
+    await submit(`Fill ${name} with 1`);
+    await submit("Press " + decrease);
+    expect(await field(name).inputValue()).toBe("0");
+    expect(await button(decrease).isDisabled()).toBe(true);
+  }
+  expect(await button("Start").isDisabled()).toBe(true);
+  await submit("Fill Minutes with 07");
+  expect(await field("Minutes").inputValue()).toBe("07");
+  await submit("Press Start");
+  expect(await review.innerText()).toContain("7:00");
+  for (const name of ["Increase minutes", "Decrease minutes"]) await button(name).dispatchEvent("click");
+  await approve.click();
+  expect(await field("Minutes").inputValue()).toBe("7");
+  await submit("Press Start");
+  await approve.click();
+  expect(await button("Pause").count()).toBe(1);
+});
+
 it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visible native alarm and timer rows (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { phone, page, submit, ask } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
@@ -906,6 +960,13 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await phone.getByRole("option", { name: "Chime" }).waitFor();
   await submit("Press Chime");
   await sound.waitFor();
+  expect(await sound.innerText()).toContain("Chime");
+  const editable = await ask("Which fields can I fill?");
+  expect(editable).toContain("Alarm sound (field)");
+  expect(editable).not.toContain("Chime");
+  await submit("Tap the Alarm sound button");
+  await phone.getByRole("option", { name: "Chime" }).waitFor();
+  await submit("Press Close Alarm sound");
   expect(await sound.innerText()).toContain("Chime");
   await submit("Fill Alarm sound with Pulse");
   expect(await sound.innerText()).toContain("Pulse");
@@ -987,6 +1048,11 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await button("New timer").click();
   expect(await ask("What controls are visible")).not.toMatch(/Pause|Resume|Start/);
   expect(await ask("Which preset durations can I choose here?")).toContain("don’t see any available preset durations");
+  const seconds = phone.locator('[data-proto-id="clk-nt-s"]');
+  await submit("Press Decrease Seconds");
+  expect(await seconds.innerText()).toBe("55");
+  await submit("Press Increase Seconds");
+  expect(await seconds.innerText()).toBe("00");
   await button("Back to timers").click();
   expect(await button("Pause").count()).toBe(2);
 });
@@ -1008,7 +1074,7 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
   expect(await name.inputValue()).toBe("Orchard");
-  for (const question of ["Which fields are visible?", "List the visible fields"]) {
+  for (const question of ["Which fields are visible?", "List the visible fields", "Which fields can I fill?", "List the editable fields"]) {
     expect((await ask(question)).trim()).toMatch(/^Rename\s+Name \(field\)$/);
   }
   for (const question of ["What buttons are available?", "Please list visible buttons."]) {
@@ -1472,6 +1538,11 @@ it.each(accountBuilds)('Resumes one kept event from another day or search in %s 
   await submit("Press Reset event search");
   expect(await search.inputValue()).toBe("");
   await submit("Press New event");
+  const day = phone.locator('[data-act="cal-form-day"]').last();
+  const dayLabel = await day.getAttribute("data-native-control") ?? await day.innerText();
+  expect(await ask("What controls are visible")).not.toContain(dayLabel);
+  await day.evaluate(el => el.scrollIntoView({ block: "nearest", inline: "end", behavior: "instant" }));
+  expect(await ask("What controls are visible")).toContain(dayLabel);
   await title.fill(name);
   await submit("Press Back to calendar");
   expect(await search.count()).toBe(0);

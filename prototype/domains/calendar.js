@@ -454,7 +454,7 @@ function renderTimeline(cal) {
   const nowMin = 9 * 60 + 48; // 9:48 AM
   const nowTop = ((nowMin - startHour * 60) / 60) * pxPerHour;
 
-  return `${allDay.length ? `<div class="cal-allday-strip" data-proto-id="cal-allday-strip">
+  return `${allDay.length ? `<div class="cal-allday-strip" data-keep-scroll data-proto-id="cal-allday-strip">
       <span class="prod-meta">All day</span>
       ${allDay.map((e) => `<button type="button" class="cal-allday-pill" data-act="cal-open-event" data-id="${esc(e.id)}" data-proto-id="cal-allday-${esc(e.id)}">${esc(e.title)}</button>`).join("")}
     </div>` : ""}
@@ -1159,7 +1159,7 @@ function renderFormPage(cal) {
 
         <div class="prod-field-group">
           <span class="prod-field-label">Date</span>
-          <div class="cal-day-chips" data-proto-id="cal-form-day-chips">
+          <div class="cal-day-chips" data-keep-scroll data-proto-id="cal-form-day-chips">
             ${dates.map((d) => ui.chip({
               label: `${d.dow} ${d.num}`,
               active: f.day === d.iso,

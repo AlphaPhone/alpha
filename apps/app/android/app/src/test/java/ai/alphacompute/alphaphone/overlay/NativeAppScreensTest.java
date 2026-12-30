@@ -93,7 +93,7 @@ public final class NativeAppScreensTest {
         if ("wallet-sections".equals(layer)) {
             if ("Receive".equals(control.label())) actions.add(action(view, layer, button("Passes & Cards")));
             if ("Add pass".equals(control.label())) actions.add(action(view, layer, button("Crypto")));
-        } else if ("files-selection".equals(layer) && "Select all".equals(control.label())) {
+        } else if ("files-selection".equals(layer) && !"Cancel selection".equals(control.label())) {
             actions.add(action(view, layer, button("Cancel selection")));
         } else if ("telegram".equals(view) && "Clear search".equals(control.label())) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
@@ -144,7 +144,8 @@ public final class NativeAppScreensTest {
         return actions;
     }
 
-    @Test public void fileSelectionOffersOnlyItsOwnNavigationAndNeverRevealsRows() {
+    // spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"
+    @Test public void fileSelectionOffersOnlyItsOwnNavigationAndNeverRevealsRows() throws Exception {
         assertNotNull(parse("files", "files-home", button("All files")));
         assertNull(parse("files", "files-home", button("Internal storage")));
         assertNotNull(parse("files", "files-tools", button("Select")));
@@ -157,6 +158,21 @@ public final class NativeAppScreensTest {
         var choosing = parse("files", "files-selection", cancel, button("Select all"));
         assertNotNull(choosing);
         assertTrue(choosing.summary().contains("File selection"));
+        var details = button("Details");
+        assertNull(parse("files", "files-selection", details));
+        assertNotNull(parse("files", "files-selection", cancel, details));
+        assertNotNull(parse("files", "files-selection", cancel, button("Select all"), details));
+        assertNull(parse("files", "files-library", details));
+        var info = parse("files", "files-info", button("Close"), button("Rename"));
+        assertNotNull(info);
+        assertTrue(info.summary().contains("File details"));
+        var controls = screen(info).getJSONArray("controls");
+        assertEquals(2, controls.length());
+        for (int index = 0; index < controls.length(); index++) {
+            var control = controls.getJSONObject(index);
+            assertFalse(control.has("value"));
+            if ("Rename".equals(control.getString("label"))) assertEquals("destructive", control.getString("consequence"));
+        }
         for (String action : List.of("Share", "Delete", "Rename", "Open folder in position 1", "Select report.pdf")) {
             assertNull(parse("files", "files-selection", cancel, button(action)));
         }

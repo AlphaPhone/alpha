@@ -23,6 +23,7 @@ class ResidentSession private constructor(
     val epoch: Long,
     val signalLoopback: Boolean,
     val assistantDraftVisit: String?,
+    val calendarDeviceOnly: Boolean,
 ) {
     private val provider = MutableStateFlow<HostedInference?>(null)
     val inferenceProvider = provider.asStateFlow()
@@ -45,12 +46,14 @@ class ResidentSession private constructor(
             if (epoch <= 0L || !ownerPattern.matches(owner)) return null
             val loopback = json.opt("signalBackend") == "android-loopback"
             val draftVisit = (json.opt("assistantDraftVisit") as? String)?.takeIf(ownerPattern::matches)
+            val calendarDeviceOnly = json.opt("calendarDeviceOnly") == true
             val session = if (previous?.ownerScope == owner && previous.epoch == epoch &&
-                previous.signalLoopback == loopback && previous.assistantDraftVisit == draftVisit
+                previous.signalLoopback == loopback && previous.assistantDraftVisit == draftVisit &&
+                previous.calendarDeviceOnly == calendarDeviceOnly
             ) {
                 previous
             } else {
-                ResidentSession(owner, epoch, loopback, draftVisit)
+                ResidentSession(owner, epoch, loopback, draftVisit, calendarDeviceOnly)
             }
             session.provider.value = HostedInference.fromId(json.opt("inferenceProvider") as? String)
             val revision = json.opt("calendarCompletionRevision")

@@ -184,10 +184,16 @@ internal class RenameListing(state: FilesUiState) {
     private val directory = state.currentDirectoryPath
     private val rows = if (home) state.recentFiles else state.entries
     private val preview = state.previewState
+    private val selection = state.selection
+    private val sort = state.sortField
+    private val direction = state.sortDirection
+    private val layout = state.layoutMode
 
     fun matches(state: FilesUiState) = state.atHome == home && state.section == section && state.rootPath == root &&
         state.currentDirectoryPath == directory && state.listing == FilesListing.READY &&
-        rows === (if (home) state.recentFiles else state.entries) && state.previewState === preview
+        rows === (if (home) state.recentFiles else state.entries) && state.previewState === preview &&
+        state.selection === selection &&
+        (selection == null || (state.sortField == sort && state.sortDirection == direction && state.layoutMode == layout))
 
     companion object {
         fun capture(state: FilesUiState, entry: FileEntry): RenameListing? {
@@ -195,6 +201,12 @@ internal class RenameListing(state: FilesUiState) {
                 state.listing != FilesListing.READY || state.section == FilesSection.TRASH
             ) return null
             val preview = state.previewState
+            if (state.selection != null) {
+                if (state.hasOwnerDialog || state.singleListedSelection() !== entry ||
+                    (state.selectedInfoEntry != null && state.selectedInfoEntry !== entry)
+                ) return null
+                return RenameListing(state)
+            }
             if (preview == null) {
                 if (state.selectedInfoEntry !== entry) return null
             } else {

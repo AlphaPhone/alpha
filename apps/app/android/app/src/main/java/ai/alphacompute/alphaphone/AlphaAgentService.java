@@ -393,6 +393,19 @@ public final class AlphaAgentService extends AgentService {
     Session loopback = bridge != null && serving != null && serving.equals(bridge.session())
         && bridge.current().getAsBoolean() ? bridge.session() : null;
     describeSuiteSession(result, serving, loopback, servingProvider(context, serving));
+    result.remove("calendarDeviceOnly");
+    if ("ai.alphacompute.native.calendar".equals(verifiedPackage) && serving != null
+        && serving.ownerScope().equals(result.opt("ownerScope"))) {
+      var visit = AlphaAgentCredentials.preferenceVisit(context);
+      if (visit != null && "".equals(visit.credential()) && visit.scope().equals(serving.ownerScope())
+          && serving.equals(servingSession(context))) {
+        try {
+          result.put("calendarDeviceOnly", true);
+        } catch (JSONException impossible) {
+          throw new IllegalStateException(impossible);
+        }
+      }
+    }
     describeSignIn(result, verifiedPackage, () -> AlphaIpcContract.isInteractiveAndUnlocked(context)
         && !held(context) && "cloud".equals(resolvedLlmMode(context)) && !pausedForUpdate()
         && DeviceCustody.deviceOnly(context, BuildConfig.CLOUD_API_ORIGIN));
