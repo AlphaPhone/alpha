@@ -2278,6 +2278,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await vi.waitFor(() => expect(sheetHeader()?.textContent).toBe(""));
     world.ask.metadata = [];
     const question = "Summarize this chat about my notes";
+    if (phone) await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
     write(question);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
@@ -2288,6 +2289,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       notesFolders: expect.any(Array),
       phoneStatus: expect.any(Object),
     });
+    if (phone) expect(locationIn(world.ask.metadata.at(-1))).toMatchObject({ latitude: 43.73, longitude: 7.42 });
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));
@@ -2305,6 +2307,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
     expect(withheld).not.toHaveProperty("notesFolders");
     expect(withheld).not.toHaveProperty("phoneStatus");
+    expect(withheld).not.toHaveProperty("observation.location");
   });
 
   // spec/app/assistant/index.md, "A sensitive screen is never sent, and no reply is awaited over one"
