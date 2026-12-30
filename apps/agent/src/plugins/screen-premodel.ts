@@ -1455,6 +1455,7 @@ const [screenStart, screenEnd] = wrapExternalContent("PHONE_SCREEN", { source: "
 /** Keep only information the live device and the masked host note agree to share. */
 export function currentScreenMessages(messages: readonly Record<string, unknown>[], turn: DeviceTurn | undefined) {
   let facts: readonly string[] = [];
+  let visibleText = "";
   let partial = false;
   const cleaned = messages.map((message, index) => {
     const owner = ownerPrefix(message);
@@ -1476,13 +1477,15 @@ export function currentScreenMessages(messages: readonly Record<string, unknown>
     const { observation, screen } = readTurnContext(turn.message);
     const shared = content.slice(start + screenStart.length, end);
     if (observation?.sensitive !== false || !screen || !shared.startsWith(`view: ${screen.view}\n`)) return trimmed;
-    const listed = screenFacts(screen, "screen", shared);
-    const text = screen.text && shared.endsWith("\n" + screen.text) ? screen.text : "";
-    facts = text && !listed.facts.includes(text) ? [...listed.facts, text] : listed.facts;
-    partial = listed.partial || (screen.text !== "" && !text);
+    const controls = screen.controls.toSorted((a, b) => Number(!!a.disabled) - Number(!!b.disabled));
+    const listed = screenFacts({ ...screen, controls }, "screen", shared);
+    facts = listed.facts;
+    visibleText = shared.endsWith("\n" + screen.text) ? screen.text : "";
+    partial = listed.partial || visibleText !== screen.text;
+    if (facts.includes(visibleText)) visibleText = "";
     return trimmed;
   });
-  return { messages: cleaned, facts, partial };
+  return { messages: cleaned, facts, visibleText, partial };
 }
 
 function selectedFacts(answer: string, facts: readonly string[], nameView: boolean): string | undefined {

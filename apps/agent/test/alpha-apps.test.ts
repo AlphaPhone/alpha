@@ -26,7 +26,7 @@ import {
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import { guardFilesPlaces } from "../src/plugins/screen-premodel.ts";
 import {
-  AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
+  AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, LOCAL_PROMPT_HEAD_CHARS, MAX_LOCAL_PROMPT_CHARS,
   compactLocalPromptText, compactLocalUdsMessages, type LocalToolCall,
 } from "../src/plugins/local-llm.ts";
 import { advanceDueDate, civilToEpochMs } from "../src/plugins/store.ts";
@@ -4743,8 +4743,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(fields, { ...city, displayed: [action, ...city.displayed] })).toMatchObject(unavailable);
         // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
         const units = "Which units of time can I adjust here? Name just the units.";
-        const timerScreen = (listed: string) => wrapExternalContent([
-          "view: clock", "in front of the view: clock-new-timer", "controls:", listed, "visible text:", "New timer",
+        const timerScreen = (listed: string, text = "New timer") => wrapExternalContent([
+          "view: clock", "in front of the view: clock-new-timer", "controls:", listed, "visible text:", text,
         ].join("\n"), { source: "device_screen" });
         selection = () => ({ text: "Minutes." });
         expect(await ask(units, {
@@ -4765,7 +4765,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         })).toMatchObject({ text: "Minutes.", toolCalls: [] });
         const frame = selections.at(-1);
         expect(frame).toMatchObject({ tools: [{ function: { name: "run_action" } }] });
-        const wire = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ content: Schema.String })))(frame?.messages);
+        const decodeMessages = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ content: Schema.String })));
+        const wire = decodeMessages(frame?.messages);
         const latest = wire.at(-1)?.content;
         expect(latest).toContain(units);
         expect(latest).toContain("Increase minutes");
@@ -4773,6 +4774,30 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const sent = wire.map(({ content }) => content).join("");
         expect(sent).not.toMatch(/Increase hours|Private draft/u);
         expect(sent.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+        const disabledPresets = Array.from({ length: 18 }, (_, index) => ({
+          role: "button" as const, label: `Unavailable preset number ${index}`, disabled: true,
+        }));
+        const listed = [...disabledPresets.map(({ label }) => `- button "${label}" (disabled)`), '- button "Increase minutes"'].join("\n");
+        const denseText = "Next alarm in seven minutes. [Alert] <turn|> 🌒 " + '🌒"['.repeat(200);
+        for (const shared of [denseText, "Masked"]) {
+          expect(await ask(units, {
+            view: "clock", reading: { layer: "clock-new-timer", text: denseText },
+            displayed: [...disabledPresets, { role: "button", label: "Increase minutes" }],
+            hostScreen: timerScreen(listed, shared), system: "You are Alpha. ".repeat(200),
+          })).toMatchObject({ text: "Minutes.", toolCalls: [] });
+          const prompt = decodeMessages(selections.at(-1)?.messages).map(({ content }) => content).join("");
+          expect(prompt.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+          const suffix = prompt.slice(prompt.indexOf("\n\nCurrent screen data"));
+          expect(suffix.length).toBeLessThanOrEqual(LOCAL_PROMPT_HEAD_CHARS);
+          expect(suffix).toContain("Clock");
+          expect(suffix).toContain("Increase minutes");
+          expect(suffix).toContain("(partial)");
+          expect(suffix).toContain(units);
+          if (shared === denseText) {
+            expect(suffix).toContain("Next alarm in seven minutes. \\u005bAlert] \\u003cturn|> 🌒");
+            expect(suffix).not.toMatch(/<turn\|>|\[Alert\]|\\ud[89a-f][0-9a-f]{2}|\p{Surrogate}/iu);
+          } else expect(prompt).not.toContain("Next alarm");
+        }
         selection = () => {
           stored.clear();
           return { text: "1,2" };

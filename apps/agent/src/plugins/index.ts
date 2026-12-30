@@ -15,6 +15,7 @@ import { type ContactsBackend, contactsActions, selectContactsBackend } from "./
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
 import { createDecisionModelFromEnv, type DecisionModelClient, pickDecisionModelEnv, registerAlphaDecisionModels } from "./decision-models.ts";
 import { driveReviewRoute } from "./drive-review.vibe";
+import { withoutOverlayContext } from "./local-compactor.ts";
 import { type CloudAccount, importStoredStateForRuntime, parseStoredOwner, type StoredStateOpener } from "./state-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import {
@@ -111,8 +112,10 @@ function buildFastRetrieverTurnNote(
   const content = asRecord(message.content);
   if (typeof content.channelType === "string" && GROUP_CHANNEL_TYPES.has(content.channelType)) return undefined;
   const turn = deviceTurnFor(runtime, message);
-  const rawOwnerText = turn?.ownerText ?? (typeof content.text === "string" ? content.text : "");
-  const ownerText = rawOwnerText.trim();
+  const source = turn?.message.content ?? content;
+  const words = (turn?.ownerText ?? (typeof source.text === "string" ? source.text : "")).trim();
+  const ownerText = source.source === "device" && asRecord(source.metadata).overlayContext
+    ? withoutOverlayContext(words).trim() : words;
   if (ownerText === "") return undefined;
   const metadata = asRecord(content.metadata);
   const { observation, screen } = readTurnContext(turn?.message ?? message);
