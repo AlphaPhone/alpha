@@ -809,7 +809,8 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
         if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
       } else {
-        const pending = owned.nextVisit !== undefined && screenControlVisit(target.element) !== owned.nextVisit
+        const pending = Effect.try(() => owned.nextVisit !== undefined && screenControlVisit(target.element) !== owned.nextVisit) catch () => undefined
+        if (pending === undefined) return undefined
         if (named(operation, visit, pending ? undefined : owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
         if (pending) continue
       }
