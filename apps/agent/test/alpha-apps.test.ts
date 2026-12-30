@@ -4204,8 +4204,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         })).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view: "clock" } }] });
         expect(await ask("Open Clock", { ...linked, renderer: false })).toMatchObject(inference);
         expect(await ask("Open Clock", { ...linked, displayed: [{ role: "button", label: "Clock" }] })).toMatchObject(inference);
-        declaredViews.push("browser");
+        declaredViews.push("browser", "settings", "sound settings", "software update", "stopwatch", "bookmarks");
+        for (const request of ["Could you open my documents?", "Open the downloads?", "Open the settings?",
+          "Can you open Sound settings?", "Could you open updates?", "Show the software update?"]) {
+          expect(await ask(request, { ...linked, view: "inbox", reading: { text: "Inbox" } })).toMatchObject(inference);
+          expect(await ask(request, { ...linked, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
         const browserHome = { view: "home", renderer: true, tools: linked.tools, displayed: [{ role: "button", label: "Browser" }] } as const;
+        for (const [prompt, view] of [["Open the stopwatch", "stopwatch"], ["Show my bookmarks", "bookmarks"]]) {
+          expect(await ask(prompt, browserHome)).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view } }] });
+        }
         for (const prompt of ["Open the browser", "Could you open the browser?"]) {
           expect(await ask(prompt, browserHome)).toMatchObject({
             toolCalls: [{ name: "VIEWS", arguments: { view: "browser" } }],

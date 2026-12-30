@@ -7,7 +7,7 @@ import {
 } from "@elizaos/agent-host";
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, wrapExternalContent, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
-import { localTimeLeft } from "../../gen/agent.ts";
+import { launchViews, localTimeLeft } from "../../gen/agent.ts";
 import { currentHomeInstructions, homeEditTarget, launcherPanels } from "./app-guide.ts";
 import {
   HOST_CONTACT_GUIDANCE,
@@ -273,6 +273,10 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
   | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly review: Extract<DeviceOperation, { type: "sms_compose"; target: unknown }>; readonly branch: Record<string, unknown> }
   | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation }
 );
+
+const guardedDestinations: ReadonlySet<string> = new Set(launchViews
+  .filter(({ path }) => path === "/settings" || path.startsWith("/settings/") || path.startsWith("/files/"))
+  .flatMap(({ id, label, aliases }) => [id, label, ...aliases].map(foldViewName)));
 
 function filesViewFor(request: string): string | undefined {
   const place = /^(?:open|show(?: me)?) (?:my |the )?(downloads|all files|documents|trash)[.!]?$/iu.exec(request)?.[1]?.toLowerCase();
@@ -552,6 +556,7 @@ async function screenTarget(
       || asRecord(properties.view).type !== "string" || !Array.isArray(schema.required)
       || !schema.required.includes("view") || schema.required.some((key) => key !== "cue" && key !== "view")) return undefined;
     const view = opening.toLowerCase();
+    if (!openUpdates && !filesView && !settingsView && guardedDestinations.has(view)) return undefined;
     const metadata = asRecord(turn.message.content.metadata);
     const explicitDestination = openUpdates || filesView !== undefined;
     if ((blankNote || explicitDestination) && (!screen || screen.truncated || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript)) return undefined;
