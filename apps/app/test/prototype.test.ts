@@ -500,6 +500,8 @@ it('Picks a visible Browser tab by its original position in the launcher (spec/a
   expect(await search.inputValue()).toBe("");
   await submit("Fill this Search Google or type a URL with Orchard");
   expect(await search.inputValue()).toBe("Orchard");
+  await submit("Fill the Search Google or type a URL field with Tea with  milk");
+  expect(await search.inputValue()).toBe("Tea with  milk");
   await search.fill("local unsent words");
   const enabled = await ask("List the enabled controls");
   expect(enabled).toContain("Clear search");

@@ -138,16 +138,20 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   const body = explicitFill.exec(command)?.[1]
   let request = command
   if (body !== undefined) {
-    const fields = (lead: string) => offer.controls.filter(({ role, label }) => {
-      const prefix = `${lead}${label} with `
-      return role === "field" && body.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+    const qualified = /^(?:the|my|this) /iu.exec(body)?.[0]
+    const fields = (lead: string) => offer.controls.flatMap((control) => {
+      const end = lead.length + control.label.length
+      if (body.slice(lead.length, end).toLowerCase() !== control.label.toLowerCase()) return []
+      const connector = /^( field)? with /iu.exec(body.slice(end))
+      return connector ? [{ control, start: end + connector[0].length, suffix: !!connector[1], lead }] : []
     })
-    const literal = fields("")
-    const lead = literal.length === 0 ? /^(?:the|my|this) /iu.exec(body)?.[0] : undefined
-    const [field, other] = lead === undefined ? literal : fields(lead)
-    if (!field) return undefined
-    if (other || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false) return "unavailable"
-    request = `Fill ${field.label}${body.slice((lead?.length ?? 0) + field.label.length)}`
+    const matches = [...fields(""), ...(qualified ? fields(qualified) : [])]
+    const match = matches.find(({ suffix }) => !suffix) ?? matches[0]
+    if (!match) return / field with /iu.test(body) ? "unavailable" : undefined
+    const { control: field, start, lead, suffix } = match
+    if (field.role !== "field" || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false
+      || matches.some((other) => other.start !== start || (other !== match && other.lead === lead && other.suffix === suffix))) return "unavailable"
+    request = `Fill ${field.label} with ${body.slice(start)}`
   }
   const fill = literalScreenFill(offer.controls, request)
   if (fill === undefined) return body === undefined ? undefined : "unavailable"
