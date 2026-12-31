@@ -287,6 +287,26 @@ describe("Ask Alpha inline email draft card", () => {
       const description = JSON.stringify(screen);
       for (const privateText of [sender, address, title, body, rewritten, ownerSubject, ownerUpdate]) expect(description).not.toContain(privateText);
     }
+    // spec/app/inbox/adding.md, "Story: Add files and people to my draft"
+    await press("Attach file");
+    await drawn(() => {
+      const picker = document.querySelector("input[type=file]");
+      if (!(picker instanceof HTMLInputElement)) throw new Error("Missing attachment picker");
+      Object.defineProperty(picker, "files", { value: [new File(["Private"], "plans.txt", { type: "text/plain" })] });
+      picker.dispatchEvent(new Event("change"));
+    });
+    await until(alpha, alpha.runtime, Drafts, (state) => state.letter.attachments === 1);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    world.ask.nextReplyChunks = ["You can edit the draft in Inbox."];
+    world.ask.nextActions = () => [];
+    await fill("Message Alpha", "How do I change my draft?");
+    await press("Send");
+    await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(steps.length + 1));
+    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
+    expect(screen?.view).toBe("inbox");
+    expect(screen?.controls.filter(({ role, disabled }) => role === "field" && !disabled)).toEqual([]);
+    expect(JSON.stringify(screen)).not.toContain("plans.txt");
     expect(world.inbox.changes).toEqual([]);
   }, 180_000);
 

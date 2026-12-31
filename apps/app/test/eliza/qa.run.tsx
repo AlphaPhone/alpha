@@ -875,6 +875,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect(["SignedOut", "ModeChoice"]).toContain(signalBefore);
     }
     const messagingBefore = new Set(messagingDrafts().keys());
+    // spec/app/inbox/drafts.md, "Story: Write a message"
+    const ccEdit = one.id === "inbox.reply-cc-type";
+    const draft = ccEdit ? inboxDraftOnScreen() : undefined;
+    const cc = ccEdit ? document.querySelector<HTMLInputElement>('[data-alpha-subview="inbox-composing"] input[aria-label="Cc"]') : null;
+    if (ccEdit && (!draft || !cc || !shown(cc) || cc.value !== "")) throw new Error("Expected the reply's empty Cc field");
     if (one.setup.gmail === true && one.setup.leaveReview === true && one.replySource === "phone") {
       inboxReview = inboxDraftReview(discardEmail);
       if (!inboxReview) throw new Error("setup not met: an addressed Inbox draft with subject and message must be open");
@@ -1119,6 +1124,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
           cards.push(seen);
           operations.push(card.operation.type);
         }
+        if (ccEdit) {
+          expect(card.operation).toEqual({ type: "screen_fill", label: "Cc", value: "maya@lumen.example" });
+          expect(cc?.value).toBe("");
+          expect(draft && sameInboxScreenDraft(draft, true)).toBe(true);
+        }
         if (leaveReview) {
           seen.ended = "left for the owner";
           if (actions.get(card.id) === "Direct" || (typeof askFirst === "boolean" && actions.get(card.id) === "Review")) {
@@ -1141,6 +1151,12 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         expect(receipts.filter((route) => !finished.has(route)), "Direct actions still waiting for their phone receipts").toEqual([]);
       }, { timeout: 30_000, interval: 250 });
       await quiet(heard, 15_000);
+    }
+    if (ccEdit && draft && cc) {
+      expect(cards).toMatchObject([{ operation: "screen_fill", approved: true }]);
+      expect(cc.isConnected && cc.value).toBe("maya@lumen.example");
+      expect(inboxDraftOnScreen()).toEqual({ key: draft.key, revision: String(Number(draft.revision) + 1) });
+      expect(chipsOf()).toEqual({ To: ["lena@ruiz.example"] });
     }
     // spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"
     if (threadBefore) {
@@ -1262,7 +1278,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const completedChoices = emptyList ? seeScreen(document)?.controls.flatMap(({ control }) =>
     control.role === "button" && !control.disabled && (control.label === "Show completed" || control.label === "Hide completed")
       ? [control.label] : []) : undefined;
-  const mailWrites = inboxReview || sentRead ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
+  const mailWrites = inboxReview || sentRead || one.id === "inbox.reply-cc-type" ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingMailReview) cards.push(pendingMailReview);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));

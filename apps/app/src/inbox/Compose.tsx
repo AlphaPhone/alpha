@@ -33,7 +33,7 @@ import { MailSignIn } from "./mailbox.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
 import { From } from "../runtime/index.vibe";
 import { bindInboxReview } from "../assistant/screen-control.vibe";
-import { bindScreenControlVisit, bindScreenFill, isScreenTargetProtected } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, isScreenTargetProtected, reportScreenPress } from "../assistant/screen-dom.ts";
 import { inboxResponseLayers, suiteScreenConfirmation } from "../assistant/suite-web-screen.ts";
 
 export interface ComposeProps {
@@ -159,20 +159,26 @@ function draftEdits({ runtime, state, words, mail, lettersStore, writable }: {
     });
     return () => { unbind(); release(); };
   };
-  const copies = (button: HTMLButtonElement | null) => {
-    if (!button) return;
+  const checkCopies = (button: HTMLButtonElement) => {
     const form = button.closest("[data-alpha-subview='inbox-composing']");
     const expanded = button.getAttribute("aria-expanded") === "true";
-    const visit = [state.session, letter.account, draft, generation, letter.revision, expanded].join("/");
-    return suiteScreenConfirmation(button, visit, async (press) => {
-      if (!form || lettersStore.words(draft) !== words || mail.generation(letter.account) !== generation
-        || !press(() => button.click())) return false;
-      return () => form.contains(button) && button.getAttribute("aria-expanded") === String(!expanded)
-        && form.querySelectorAll('input[type="email"]').length === (expanded ? 1 : 3);
+    return () => form?.contains(button) === true && button.isConnected && lettersStore.words(draft) === words
+      && mail.generation(letter.account) === generation && button.getAttribute("aria-expanded") === String(!expanded)
+      && form.querySelectorAll('input[type="email"]').length === (expanded ? 1 : 3);
+  };
+  const onCopies = (button: HTMLButtonElement) => reportScreenPress(button, Promise.resolve(checkCopies(button)));
+  const copies = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    const release = bindScreenControlVisit(button, words);
+    const visit = [state.session, letter.account, draft, generation, letter.revision, button.getAttribute("aria-expanded")].join("/");
+    const unbind = suiteScreenConfirmation(button, visit, async (press) => {
+      const confirmed = checkCopies(button);
+      return lettersStore.words(draft) === words && mail.generation(letter.account) === generation && press(() => button.click()) && confirmed;
     });
+    return () => { unbind(); release(); };
   };
   const change = (next: Partial<Words>) => { void writeWords({ ...lettersStore.words(draft), ...next }); };
-  return { change, generation, draftField, copies };
+  return { change, generation, draftField, copies, onCopies };
 }
 
 const requestDiscard = { type: "askDiscard" } as const;
@@ -248,7 +254,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const contactTicket = contactState.people.ticket;
   const closeContacts = { type: "closePeople" } as const;
   const morePeople = { type: "morePeople", draft } as const;
-  const { change, generation, draftField, copies } = draftEdits({ runtime, state, words, mail, lettersStore, writable: () => can(write, "Owner") });
+  const { change, generation, draftField, copies, onCopies } = draftEdits({ runtime, state, words, mail, lettersStore, writable: () => can(write, "Owner") });
   const line = (name: AddressLine) => ({
     inputRef: layer ? draftField(name) : undefined,
     recipients: words[name].map((address) => ({ address, valid: acceptable(address) })),
@@ -393,7 +399,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
       data-alpha-draft-revision={letter.revision} data-inbox-discarding={state.discarding ? "" : undefined} className="min-h-0 min-w-0 flex-1">
       <InboxComposer
         kind={titles[letter.kind]}
-        thin={layer ? { backLayer: layer === inboxComposeLayer ? backLayer : undefined, copies, subject: draftField("subject"), text: draftField("text") } : undefined}
+        thin={layer ? { backLayer: layer === inboxComposeLayer ? backLayer : undefined, copies, onCopies, subject: draftField("subject"), text: draftField("text") } : undefined}
         accounts={accounts}
         from={String(letter.account)}
         onFromChange={accounts.length > 1 ? (id) => {

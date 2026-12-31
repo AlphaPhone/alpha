@@ -3514,9 +3514,13 @@ describe("Browser hit-test", () => {
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(review).not.toBeInTheDocument();
     await expect.element(back).toBeEnabled();
+    await actThin("Cc and Bcc");
+    await page.getByRole("textbox", { name: "Bcc", exact: true }).click();
+    await actThin("Bcc", "returning@example.test", true);
+    await later(alpha, 2_000);
     const staleMessage = suiteOffer()?.controls.find(({ label }) => label === "Message")?.id ?? "";
     expect(staleMessage).not.toBe("");
-    await back.click();
+    await actThin("Back from draft");
     await expect.element(compose).toBeEnabled();
     await compose.click();
     await expect.element(message).toHaveValue("");
@@ -3530,6 +3534,12 @@ describe("Browser hit-test", () => {
     await page.getByText(words.subject, { exact: true }).click();
     await expect.element(subject).toHaveValue(words.subject);
     await expect.element(message).toHaveValue(words.message);
+    const savedBcc = page.getByRole("textbox", { name: "Bcc", exact: true });
+    await expect.element(savedBcc).toHaveValue("returning@example.test");
+    await actThin("Bcc", "", true);
+    await expect.element(savedBcc).toHaveValue("");
+    await actThin("Cc and Bcc");
+    await expect.element(savedBcc).not.toBeInTheDocument();
     expect([world.inbox.drafts.size, world.inbox.changes, world.inbox.attached]).toEqual([0, [], []]);
   }, 30_000);
 

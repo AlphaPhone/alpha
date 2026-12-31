@@ -23,6 +23,7 @@ export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail"
     thin?: {
       readonly backLayer?: string;
       readonly copies: RefCallback<HTMLButtonElement>;
+      readonly onCopies: (button: HTMLButtonElement) => void;
       readonly subject: RefCallback<HTMLInputElement>;
       readonly text: RefCallback<HTMLTextAreaElement>;
     };
@@ -102,10 +103,11 @@ export function InboxComposer({
   kind, thin, accounts, from, onFromChange, to, suggestions = [], onContacts, contactsOpen = false, contactsStatus, onMoreContacts, cc, bcc, subject, onSubjectChange, text, onTextChange, attachments, onRemoveAttachment, onAttach, clash = false,
   onRestoreMine, onUseSaved, notice, onNoticeAction, onTurnOnSending, outcome, storage, onReloadStorage, keeping, gmail, sent, describeCopy, onKeepAgain, onSend, onSaveToGmail, onCheckCopy, onDeleteGmailCopy, onSetAside, onDiscard,
 }: InboxComposerProps) {
-  const [more, setMore] = useState(false);
-  const hasCopies = cc.recipients.length > 0 || bcc.recipients.length > 0 || cc.value !== "" || bcc.value !== "";
+  const pendingCopies = cc.value !== "" || bcc.value !== "";
+  const [more, setMore] = useState(pendingCopies);
+  const hasCopies = cc.recipients.length > 0 || bcc.recipients.length > 0 || pendingCopies;
   const showMore = more || hasCopies;
-  const response = thin && kind !== "new";
+  const response = kind !== "new";
   const menu = onSaveToGmail || onCheckCopy || onDeleteGmailCopy || onDiscard;
   const unsure = describeCopy && notice === "gmailCopyUnknown";
   return (
@@ -126,7 +128,7 @@ export function InboxComposer({
         {onAttach ? <button type="button" aria-label="Attach file" onClick={onAttach} className={cn(inboxHeaderButton, "[&_svg]:size-5.5")}><Paperclip aria-hidden /></button> : null}
         <button type="button" aria-label="Send email" data-screen-withheld="" disabled={!onSend} onClick={onSend} className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground disabled:opacity-50 [&_svg]:size-5.5")}><Send aria-hidden /></button>
       </InboxHeader>
-      <main aria-label={titles[kind]} tabIndex={0} className={cn(
+      <main aria-label={titles[kind]} tabIndex={0} data-screen-scrollport="" className={cn(
         focusRing,
         dockClearance,
         "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-5 [scrollbar-width:none] focus-visible:-outline-offset-2 *:shrink-0",
@@ -156,8 +158,10 @@ export function InboxComposer({
               trailing={<>
                 {onContacts ? <button type="button" aria-label="Choose contacts" aria-expanded={contactsOpen} onClick={onContacts} className={inboxLineButton}><UserRound aria-hidden /></button> : null}
                 <button type="button" aria-label="Cc and Bcc" aria-expanded={showMore} disabled={hasCopies}
+                  data-screen-viewport-only="" data-screen-press-receipt={thin && !hasCopies ? "" : undefined}
+                  data-screen-observe-only={thin ? undefined : ""}
                   ref={hasCopies ? undefined : thin?.copies} data-alpha-suite-control={thin && !hasCopies ? "" : undefined}
-                  onClick={() => setMore(!more)} className={inboxLineButton}><ChevronDown aria-hidden /></button>
+                  onClick={(event) => { thin?.onCopies(event.currentTarget); setMore(!more); }} className={inboxLineButton}><ChevronDown aria-hidden /></button>
               </>}
             />
             {contactsStatus ? <p role="status" className="py-2 text-sm text-muted-foreground">{contactsStatus}</p> : null}
@@ -185,6 +189,7 @@ export function InboxComposer({
             <input
               aria-label="Subject"
               ref={thin?.subject}
+              data-screen-observe-only={thin ? undefined : ""}
               data-screen-value-withheld={response ? "" : undefined}
               data-consequence={response ? "destructive" : undefined}
               data-alpha-suite-control={thin ? "" : undefined}
@@ -194,7 +199,7 @@ export function InboxComposer({
               className={cn(focusRing, "h-13 rounded-sm border-b border-border bg-transparent p-0 text-lg leading-tight font-semibold text-foreground placeholder:text-muted-foreground")}
             />
             {attachments.length > 0 ? (
-              <ul aria-label="Attachments" className="flex flex-col gap-1.5 pt-2.5">
+              <ul aria-label="Attachments" data-screen-withheld="" className="flex flex-col gap-1.5 pt-2.5">
                 {attachments.map(({ id, name }) => (
                   <li key={id} className="flex min-h-11 max-w-full items-center gap-2.5 rounded-lg bg-secondary pr-1 pl-3 text-secondary-foreground">
                     <Paperclip aria-hidden className="size-4 shrink-0 text-primary" />
@@ -208,6 +213,7 @@ export function InboxComposer({
               <textarea
                 aria-label="Message"
                 ref={thin?.text}
+                data-screen-observe-only={thin ? undefined : ""}
                 data-screen-value-withheld={response ? "" : undefined}
                 data-consequence={response ? "destructive" : undefined}
                 data-alpha-suite-control={thin ? "" : undefined}

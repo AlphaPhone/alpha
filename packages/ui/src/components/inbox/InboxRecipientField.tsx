@@ -76,6 +76,8 @@ export function InboxRecipientField({ label, inputRef, recipients, value, onValu
             ref={inputRef}
             data-story='spec/app/inbox/drafts.md, "Story: Write a message"' data-quint="write"
             data-screen-value-withheld=""
+            data-screen-viewport-only=""
+            data-screen-commit-on-blur={value ? "" : undefined}
             data-consequence="outward"
             data-screen-observe-only={inputRef ? undefined : ""}
             data-alpha-suite-control={inputRef ? "" : undefined}
