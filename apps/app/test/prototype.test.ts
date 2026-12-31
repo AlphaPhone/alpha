@@ -638,6 +638,9 @@ it.each([
   await submit("Press Clear search (2)");
   expect(await search.inputValue()).toBe("");
   expect(await result.isVisible()).toBe(true);
+  await submit("Could you please enter " + match + " in the " + label + " field");
+  expect(await search.inputValue()).toBe(match);
+  expect(await ask("Which fields can I fill?")).not.toMatch(privateText);
 });
 
 it.each(accountBuilds)('Opens and titles a new note in %s through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async build => {
@@ -1044,6 +1047,22 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   expect(await seconds.innerText()).toBe("00");
   await button("Back to timers").click();
   expect(await button("Pause").count()).toBe(2);
+  await submit("Press World");
+  await submit("Press Add city");
+  const city = phone.getByRole("textbox", { name: "Search cities" });
+  await submit("Type London into the Search cities field");
+  expect(await city.inputValue()).toBe("London");
+  for (const request of [
+    "Type Tokyo into the “Search cities” field",
+    "Type Tokyo! into the Search cities field",
+    "Enter Tokyo and press Add city in the Search cities field",
+    "Type Tokyo into Name in the Search cities field",
+    "Type Tokyo into Name in the Search cities field.",
+    "Type Tokyo into the Alarm label field",
+  ]) {
+    expect(await ask(request)).toContain("couldn’t find");
+    expect(await city.inputValue()).toBe("London");
+  }
 });
 
 it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {

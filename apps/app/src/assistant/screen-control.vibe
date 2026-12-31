@@ -95,6 +95,18 @@ const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the cur
 const readAgenda = /^(?:(?:please )?(?:read|describe) (?:the |my )?(?:home )?agenda card|what does (?:the |my )?(?:home )?agenda card(?: on (?:my |the )?home(?: screen)?)? say)[.!?]?$/iu
 const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)([.!?]*)$/iu
 const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
+const explicitTyping = /^(?:(?:can|could|would) you (?:please )?|please[ ,]+)?(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field[.!?]*$/isu
+
+function typedField(words: string) {
+  const typed = explicitTyping.exec(words)
+  if (!typed) return undefined
+  const [, value, label] = typed
+  if (value.length > 4_000 || value !== value.trim() || label !== label.trim()
+    || /[\p{Cc}\p{Zl}\p{Zp}"“”]|__ELIZA_(?:SECRET|CONTACT)_/u.test(words)
+    || / in(?:to)? /iu.test(label)
+    || /[.!?]$|\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\b/iu.test(value)) return "unavailable"
+  return { label, value }
+}
 
 function normalLabel(words: string): string {
   return words.trim().replace(/\s+/gu, " ").toLowerCase()
@@ -136,6 +148,20 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   if (press === "unavailable") return press
   if (press !== undefined) return { type: "screen_press", label: press.label }
   const command = words.trimStart()
+  const typed = typedField(command)
+  if (typed === "unavailable") return typed
+  if (typed) {
+    const choice = chooseScreenControl(offer.controls, typed.label, true)
+    if (choice.kind !== "one") return "unavailable"
+    const field = choice.control
+    const search = /^search$/iu.test(typed.label) && /^search(?: |$)/iu.test(field.label)
+      && offer.controls.filter((control) => control.role === "field" && /\bsearch\b/iu.test(control.label)).length === 1
+    if (field.role !== "field" || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false
+      || (!search && field.label.toLowerCase() !== typed.label.toLowerCase())
+      || offer.controls.some((other) => other !== field && other.role === "field"
+        && other.label.toLowerCase() === field.label.toLowerCase())) return "unavailable"
+    return { type: "screen_fill", label: field.label, value: typed.value }
+  }
   const body = explicitFill.exec(command)?.[1]
   let request = command
   if (body !== undefined) {
@@ -190,10 +216,11 @@ function controlsForPress(seen: SeenScreen, press: string | undefined): readonly
 function requestedControl(seen: SeenScreen, words: string, press: string | undefined): SeenControl | undefined {
   if (seen.partial) return undefined
   const fill = press === undefined ? explicitFill.exec(words.trim())?.[1] : undefined
-  if (press === undefined && fill === undefined) return undefined
-  const requested = normalLabel(press ?? fill ?? "")
-  const names = (label: string) => press !== undefined ? requested === normalLabel(label) : requested.startsWith(`${normalLabel(label)} with `)
-  const [match, ambiguous] = seen.controls.filter(({ control, sharedLabel }) => (control.role === "field") === (fill !== undefined)
+  const typed = press === undefined && fill === undefined ? typedField(words.trimStart()) : undefined
+  if (typed === "unavailable" || (press === undefined && fill === undefined && !typed)) return undefined
+  const requested = normalLabel(press ?? fill ?? typed?.label ?? "")
+  const names = (label: string) => fill === undefined ? requested === normalLabel(label) : requested.startsWith(`${normalLabel(label)} with `)
+  const [match, ambiguous] = seen.controls.filter(({ control, sharedLabel }) => (control.role === "field") === (press === undefined)
     && (names(control.label) || sharedLabel !== undefined && names(sharedLabel)))
   return match !== undefined && ambiguous === undefined && match.near && !match.control.disabled
     ? match : undefined

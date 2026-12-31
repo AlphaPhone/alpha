@@ -3588,7 +3588,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(typeCity, { ...city, reading: { ...city.reading, truncated: true } })).toMatchObject(inference);
         await expectUnavailable(typeCity, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] });
         expect(await ask(typeCity, { ...city, signed: false })).toMatchObject(inference);
-        expect(await ask(typeCity, { ...city, sensitive: true })).toMatchObject(inference);
+        await expectUnavailable(typeCity, { ...city, sensitive: true });
         expect(await ask(typeCity, { ...city, asReply: true })).toMatchObject(inference);
         const hostedFill = (label: string, value: string) => ({
           toolChoice: "required", tools: [{ name: proposalTool.name, parameters: { properties: {
@@ -3596,6 +3596,22 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const enterCity = "Could you please enter New  York in the Search cities field";
+        const typeLondon = "Please type London into the Search cities field";
+        const typedCity = { type: "screen_fill", label: "Search cities", value: "New  York" } as const;
+        expect(await ask(enterCity, city)).toMatchObject(proposal(typedCity));
+        expect(await ask(enterCity + "?", city)).toMatchObject(proposal(typedCity));
+        expect(await ask(enterCity, { ...city, hosted: true })).toMatchObject(hostedFill(typedCity.label, typedCity.value));
+        expect(await ask(typeLondon, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] }))
+          .toMatchObject(proposal({ ...typedCity, value: "London" }));
+        await expectUnavailable(enterCity, { ...city, view: "notes" });
+        await expectUnavailable(typeLondon, { ...city, displayed: [{ ...city.displayed[0], disabled: true }] });
+        await expectUnavailable(typeLondon, { ...city, displayed: [...city.displayed, { role: "field", label: "Search Cities" }] });
+        for (const value of ["private and send", "private into Title", "private!", "“private”", " private", "private\ttext"]) {
+          const refused = await ask("Would you type " + value + " into the Search cities field", { ...city, hosted: true });
+          expect(refused).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(refused)).not.toContain("private");
+        }
         const fillCity = "Please fill the Search cities with New  York";
         expect(await ask(fillCity, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "New  York" }));
         expect(await ask(fillCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "New  York"));
@@ -3770,7 +3786,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           await ask("Fill Message with title with private details", overlapping),
           await ask(overlapRequest, { ...overlapping, displayed: [reviewedField, { ...longerField, label: "Message with Title" }] }),
           await ask(draftRequest, { ...draftControl, hosted: true, sensitive: true }),
+          await ask("Could you please enter private details in the Message field", { ...draftControl, hosted: true, sensitive: true }),
+          await ask("Type private details into the Message field.", { ...draftControl, hosted: true, sensitive: true }),
           await ask(privateRequest, protectedDraft),
+          await ask("Can you enter " + privateValue + " in the Message field", protectedDraft),
           await ask(privateRequest, { ...protectedDraft, shownPrefix: privateRequest }),
           await ask("Fill the Message with __ELIZA_SECRET_unknown__", { ...draftControl, hosted: true }),
         ]) {
@@ -3895,7 +3914,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             .toMatchObject({ toolChoice: "auto", tools: [delegated] });
         }
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
-        for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
+        const sensitiveCity = await ask(typeCity, { ...city, hosted: true, sensitive: true });
+        expect(sensitiveCity).toMatchObject(notOffered);
+        expect(JSON.stringify(sensitiveCity)).not.toContain("Tokyo");
+        for (const invalid of [{ signed: false }, { asReply: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
           expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
         }
         expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });

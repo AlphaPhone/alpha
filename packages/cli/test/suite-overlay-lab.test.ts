@@ -1676,7 +1676,7 @@ test('the Assistant journey keeps the exact Runtime draft and Send above the sam
 
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const step = liveStep("clock-city", 3);
-  const result = liveStep("clock-city");
+  const result = liveStep("clock-city", 6);
   const city = liveStep("clock-pin", 7);
   const choice = (name: string, checked: boolean) =>
     `<node bounds="[1,2][20,34]" clickable="true" checkable="true" checked="${checked}" enabled="true">`
@@ -1959,6 +1959,12 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(fields.reply.test("Add city is open in Clock. Field “Search cities”.")).toBe(true);
   expect(fields.reply.test("Add city is open in Clock. Field “Search cities”. London")).toBe(false);
   expect(result.after(picker)).toBe(true);
+  const tokyo = liveStep("clock-city", 7);
+  const changed = liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("Tokyo")
+    + liveField("Search cities", "Tokyo") + liveNode("Close add city") + liveNode("Clear search"));
+  expect([tokyo.after(picker), tokyo.after(changed)]).toEqual([false, true]);
+  const london = liveStep("clock-city");
+  expect([london.after(changed), london.after(picker)]).toEqual([false, true]);
   expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 10.")).toBe(false);
   expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 1.")).toBe(true);
   expect(city.after(picker)).toBe(false);

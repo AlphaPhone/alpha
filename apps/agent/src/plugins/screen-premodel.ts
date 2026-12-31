@@ -96,11 +96,31 @@ function validInboxReader({ view, layer, text, controls, truncated }: ScreenDesc
 }
 
 function screenWords(text: string): string {
-  return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)(?=(?:press|tap|click|fill) )/iu, "");
+  return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)(?=(?:press|tap|click|fill|type|enter) )/iu, "");
+}
+
+const unsafeTypedValue = /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|[\p{Cc}\p{Zl}\p{Zp}"“”]| in(?:to)? |[.!?]$/iu;
+
+const typedFieldRequest = /^(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field[.!?]*$/iu;
+
+function fieldRequest(text: string): boolean {
+  const words = screenWords(text);
+  return /^fill /iu.test(words) || typedFieldRequest.test(words);
+}
+
+function qualifiedFieldAllowed({ controls, view, layer, truncated }: ScreenDescription, target: ScreenControl): boolean {
+  if (truncated || view === "home") return false;
+  const owner = layer?.split("-", 1)[0];
+  if (layer && owner && owner !== view && (screenPanelTitles.get(owner)?.has(layer) || nativePanelTitles.get(owner)?.has(layer))) return false;
+  const run = screenControlRun(target, false);
+  if (run === "ControlNotRun") return false;
+  return run === "ControlNeedsReview" || !/^message$/iu.test(target.label)
+    || (view === "inbox" && controls.some((field) => field.role === "field" && field.label === "Subject" && !field.disabled));
 }
 
 /** Resolve field aliases and reviewed qualifiers against the current screen only. */
-function namedScreenRequest(request: string, { controls, view, layer, text, truncated }: ScreenDescription): string | undefined {
+function namedScreenRequest(request: string, screen: ScreenDescription): string | undefined {
+  const { controls, view, layer, text, truncated } = screen;
   const response = layer === undefined ? undefined : inboxResponseTitles.get(layer);
   if (response && (view !== "inbox" || text !== response || truncated
     || controls.some(({ role, label, consequence, disabled, value, answers }) => role !== "field" || (label !== "Subject" && label !== "Message")
@@ -126,7 +146,7 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
   }
   const search = /^(?:tap|click|press)(?: on)? (?:the )?search (?:bar|field) and (?:type|enter) (.+)$/iu.exec(request)?.[1];
   if (search !== undefined) {
-    if (truncated || /(?:\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|["\u201c\u201d]| (?:in|into) |[.!?]$)/iu.test(search)
+    if (truncated || unsafeTypedValue.test(search)
       || controls.some(({ role, label }) => role !== "field" && /^search (?:bar|field)$/iu.test(label))
       || controls.filter(({ role, label }) => role === "field" && /\bsearch\b/iu.test(label)).length !== 1) return undefined;
     return "Type " + search + " into the search field";
@@ -148,14 +168,7 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
       || (other !== match && other.lead === lead && other.suffix === suffix))) return undefined;
     const command = "Fill " + target.label + " with " + request.slice(start);
     if (!suffix && lead === "fill ") return command;
-    if (truncated || view === "home") return undefined;
-    const owner = layer?.split("-", 1)[0];
-    if (layer && owner && owner !== view && (screenPanelTitles.get(owner)?.has(layer) || nativePanelTitles.get(owner)?.has(layer))) return undefined;
-    const run = screenControlRun(target, false);
-    if (run === "ControlNotRun") return undefined;
-    if (run !== "ControlNeedsReview" && /^message$/iu.test(target.label)
-      && (view !== "inbox" || !controls.some((field) => field.role === "field" && field.label === "Subject" && !field.disabled))) return undefined;
-    return command;
+    return qualifiedFieldAllowed(screen, target) ? command : undefined;
   }
   const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
   if (!press || truncated || press[3]?.toLowerCase() !== view
@@ -192,14 +205,16 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const fill = literalScreenFill(controls, request);
   const named = press && !controls.some((control) => control.label.toLowerCase() === press.toLowerCase())
     ? /^(?:the )?(.+?) (button|tab)$/iu.exec(press) : undefined;
-  const typed = /^(?:type|enter) (.+?) (?:in|into) (?:the )?(.+?) field$/iu.exec(request);
+  const typed = typedFieldRequest.exec(request);
   const set = fill ? undefined : /^set (?:the )?(.+?) to (.+)$/iu.exec(request)
     ?? /^fill in (?:the )?(.+?) with (.+)$/iu.exec(request);
   const supplied = typed?.[1] ?? set?.[2];
   if (truncated && (named || supplied)) return undefined;
-  if (supplied && /(?:\b(?:then|instead|unless|without)\b|["\u201c\u201d]| (?:in|into) )/iu.test(supplied)) return undefined;
+  if (set && supplied && /(?:\b(?:then|instead|unless|without)\b|["\u201c\u201d]| (?:in|into) )/iu.test(supplied)) return undefined;
   const label = named?.[1] ?? press ?? fill?.label ?? typed?.[2] ?? set?.[1] ?? /^fill (.+?) with .+$/iu.exec(request)?.[1];
   if (label === undefined) return undefined;
+  if (typed && (!supplied || supplied.length > 4_000 || supplied !== supplied.trim() || unsafeTypedValue.test(supplied)
+    || label !== label.trim() || /[\p{Cc}\p{Zl}\p{Zp}"“”]| in(?:to)? /iu.test(label))) return withheldFill;
   const unavailable: UnavailableControl | undefined = /^set /iu.test(request)
     || /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open))\b/iu.test(label)
     ? undefined : { type: "unavailable", action: press ? "screen_press" : "screen_fill", label };
@@ -212,6 +227,8 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const uniqueSearch = typed && /^search$/iu.test(label) && /^search(?: |$)/iu.test(target)
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
   if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;
+  if (typed && (!qualifiedFieldAllowed(screen, choice.control) || controls.some((other) =>
+    other !== choice.control && other.role === "field" && other.label.toLowerCase() === target.toLowerCase()))) return withheldFill;
   if (press !== undefined) {
     if (controls.some((other) => other !== choice.control && other.role !== "field" && other.label.toLowerCase() === target.toLowerCase())) return unavailable;
     if (choice.control.answers || dedicatedPress.test(target)) return undefined;
@@ -525,7 +542,7 @@ async function screenTarget(
   const turn = deviceTurnFor(runtime, message);
   if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const { observation, screen, voiceUi, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
-  if (observation?.sensitive === true && /^fill /iu.test(screenWords(request)) && /^fill /iu.test(screenWords(turn.ownerText))) {
+  if (observation?.sensitive === true && fieldRequest(request) && fieldRequest(turn.ownerText)) {
     return { ...withheldFill, turn };
   }
   const metadata = asRecord(turn.message.content.metadata);

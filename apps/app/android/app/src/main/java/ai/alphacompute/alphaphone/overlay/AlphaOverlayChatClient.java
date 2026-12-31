@@ -2617,7 +2617,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             boolean readingPresets = !hasUserAttachments && screenRead == AlphaIpcContract.ScreenRead.TIMER_PRESETS
                 && notes != null && coreScreen != null && "clock".equals(coreScreen.viewAtSubmission());
             NamedPhoneUse named = hasUserAttachments ? null : namedPhoneUse(prompt);
-            boolean nativePage = seeScreen && screen != null && screen.canShare() && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
+            boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
+            boolean nativePage = seeScreen && browser && screen.canShare();
+            boolean controlRequest = named != null || !hasUserAttachments && !browser && quotedText.isEmpty()
+                && prompt.length() <= MAX_SCREEN_REQUEST_UNITS && AlphaIpcContract.isTypedFieldRequest(prompt);
+            boolean ownedRequest = controlRequest && coreScreen != null
+                && (coreScreen.viewAtSubmission() != null || coreScreen.admittedOwnedApp().getAsBoolean());
+            boolean needsOffer = named != null || ownedRequest;
             if ((readingScreen || readingPresets) && !seeScreen) {
                 finishLocal(screenRead.reply("Turn on See screen to describe the active app screen."), speakReply, turnCurrent);
                 return;
@@ -2694,15 +2700,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && (screen == null || screen.prepared == null || coreScreen != null && coreScreen.admittedOwnedApp().getAsBoolean());
             var screenOwner = seeScreen && (readScreen || screen != null) ? servingSession.get() : null;
             JSONObject peer = readScreen || listener.chatHeight() != null
-                ? residentStatus(channel, epoch, readScreen && named != null ? CONTROL_TIMEOUT_MS : 750L) : null;
+                ? residentStatus(channel, epoch, readScreen && needsOffer ? CONTROL_TIMEOUT_MS : 750L) : null;
             boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isEmpty();
             if (BuildConfig.DEBUG && readScreen && !acceptsContext) Log.d(TAG, "event=screen_read reason=AGENT_UNCONFIRMED");
             AlphaNativeScreen.Description description = acceptsContext && readScreen
-                ? readNativeOffer(notes, consent, named != null ? CONTROL_TIMEOUT_MS : SCREEN_CONTEXT_TIMEOUT_MS) : null;
+                ? readNativeOffer(notes, consent, needsOffer ? CONTROL_TIMEOUT_MS : SCREEN_CONTEXT_TIMEOUT_MS) : null;
             if (!continueScreenTurn(turnCurrent, origin)) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
             JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
-            boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
             boolean pageQuestion = browser && seeScreen && !readingScreen && !hasUserAttachments
                 && screen.browserPage != null && shouldAttachScreenVisual(prompt, screen) && named == null
                 && (shown == null || "browser-page".equals(shown.optString("layer")));
@@ -2713,7 +2718,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
             String forkContext = null;
             Map<String, Object> preparedHeaders = null;
-            boolean mayOmitScreen = requestedBy == null && named == null && !readingScreen && !readingPresets
+            boolean mayOmitScreen = requestedBy == null && !needsOffer && !readingScreen && !readingPresets
                 && !pageQuestion && (hasUserAttachments || !shouldAttachScreenVisual(prompt, screen));
             BooleanSupplier offerCurrent = () -> consent.getAsBoolean() && description != null && description.current().getAsBoolean();
             boolean expiredOffer = false;
@@ -2747,7 +2752,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && AlphaNativeScreen.isOwnedScreenPackage(screen.packageName)) {
                 ownedScreen = AlphaIpcContract.hasCoreSignature(appContext, screen.packageName);
             }
-            String unavailable = named == null ? null : missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
+            String unavailable = controlRequest ? missingOwnedScreenReply(prompt, ownedScreen || ownedRequest, seeScreen) : null;
             if (unavailable != null) {
                 if (!turnCurrent.getAsBoolean()) return;
                 BooleanSupplier heading = !browser && coreScreen != null && controls != null && controls.length() == 0
@@ -3175,7 +3180,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
-        if (!ownedScreen || prompt.length() > MAX_SCREEN_REQUEST_UNITS || AlphaIpcContract.namedScreenRequest(prompt) == null) return null;
+        if (!ownedScreen || prompt.length() > MAX_SCREEN_REQUEST_UNITS
+            || (AlphaIpcContract.namedScreenRequest(prompt) == null && !AlphaIpcContract.isTypedFieldRequest(prompt))) return null;
         return seeScreen ? SCREEN_UNAVAILABLE : "Turn on See screen to use the app’s controls.";
     }
 

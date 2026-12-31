@@ -194,6 +194,8 @@ public final class AlphaIpcContract {
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
         "(?i:please )?(?:(?i:press|tap|click) (\\S.{0,119})|(?i:fill) (\\S.{0,119}?) (?i:with) (\\S.*))"
     );
+    private static final Pattern POLITE_COMMAND = Pattern.compile("(?i)^(?:please[ ,]+|(?:can|could|would) you (?:please )?)");
+    private static final Pattern TYPED_FIELD_REQUEST = Pattern.compile("(?i)(?:type|enter) .+? in(?:to)? (?:the )?.{1,120} field[.!?]*");
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
     private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:(?:please )?(?:press release|tap into|fill me in))\\b");
 
@@ -300,10 +302,15 @@ public final class AlphaIpcContract {
         return match.matches() ? match : null;
     }
 
+    public static boolean isTypedFieldRequest(String prompt) {
+        return prompt != null && !SCREEN_REQUEST_BREAK.matcher(prompt).find()
+            && TYPED_FIELD_REQUEST.matcher(POLITE_COMMAND.matcher(prompt).replaceFirst("")).matches();
+    }
+
     // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
     public static boolean isScreenCommandChoice(String value) {
-        return value != null && (screenRead(value) != ScreenRead.NONE || namedScreenRequest(value) != null
-            || localComposerDraft(value) != null);
+        return value != null && (screenRead(value) != ScreenRead.NONE || namedScreenRequest(POLITE_COMMAND.matcher(value).replaceFirst("")) != null
+            || isTypedFieldRequest(value) || localComposerDraft(value) != null);
     }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */
