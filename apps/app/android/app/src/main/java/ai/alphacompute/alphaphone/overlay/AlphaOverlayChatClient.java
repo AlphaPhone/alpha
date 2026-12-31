@@ -449,11 +449,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private enum StreamTurnResult { SETTLED, NOT_READY, TRANSIENT_RETRY }
+    private enum StreamTurnResult { SETTLED, NOT_READY, TRANSIENT_RETRY, SCREEN_EXPIRED_BEFORE_SEND }
 
     /** Automatic screen content belongs to a single live source and serving generation, including retries. */
     private record SharedScreen(long epoch, BooleanSupplier current) {}
     static final class ScreenChanged extends IllegalStateException {}
+    private static final class OwnerChanged extends IllegalStateException {}
     private static final class ConversationUnavailable extends Exception {}
 
     static void verifyTurnSource(BooleanSupplier verifyProvider, BooleanSupplier currentSource) {
@@ -2691,6 +2692,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && (coreScreen == null || coreScreen.current().getAsBoolean());
             boolean readScreen = notes != null && consent.getAsBoolean()
                 && (screen == null || screen.prepared == null || coreScreen != null && coreScreen.admittedOwnedApp().getAsBoolean());
+            var screenOwner = seeScreen && (readScreen || screen != null) ? servingSession.get() : null;
             JSONObject peer = readScreen || listener.chatHeight() != null
                 ? residentStatus(channel, epoch, readScreen && named != null ? CONTROL_TIMEOUT_MS : 750L) : null;
             boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isEmpty();
@@ -2711,6 +2713,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
             String forkContext = null;
             Map<String, Object> preparedHeaders = null;
+            boolean mayOmitScreen = requestedBy == null && named == null && !readingScreen && !readingPresets
+                && !pageQuestion && (hasUserAttachments || !shouldAttachScreenVisual(prompt, screen));
+            BooleanSupplier offerCurrent = () -> consent.getAsBoolean() && description != null && description.current().getAsBoolean();
+            boolean expiredOffer = false;
             if (!browser && !hasUserAttachments && !readingScreen && description != null
                 && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 if (coreScreen != null && controls != null && controls.length() > 0
@@ -2718,20 +2724,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     String convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos, submission.pending());
                     if (!continueScreenTurn(turnCurrent, origin)) return;
                     if (!convId.isEmpty() && !conversationRoom.isEmpty()) {
-                        if (!description.current().getAsBoolean() || !coreScreen.current().getAsBoolean()
-                            || !listener.isSeeScreenEnabled()) throw new ScreenChanged();
-                        if (!turnCurrent.getAsBoolean()) return;
+                        expiredOffer = !offerCurrent.getAsBoolean();
                         // Core alone registers the full negotiated set. The worker verifies its own screen-only context.
                         var enrollment = deviceActionClient;
-                        if (enrollment != null) {
+                        if (!expiredOffer && enrollment != null) {
                             preparedHeaders = enrollment.prepareTurnHeaders(channel, epoch, turnCurrent);
                             if (!continueScreenTurn(turnCurrent, origin)) return;
-                            if (!description.current().getAsBoolean() || !coreScreen.current().getAsBoolean()
-                                || !listener.isSeeScreenEnabled()) throw new ScreenChanged();
+                            expiredOffer = !offerCurrent.getAsBoolean();
                         }
-                        forkContext = takeFork(submission);
-                        String request = applyQuoteAndForkContext(prompt, quotedText, forkContext);
-                        if (runCoreScreen(convId, request, speakReply, origin, turnCurrent, coreScreen, description)) return;
+                        if (expiredOffer && !mayOmitScreen) throw new ScreenChanged();
+                        if (!expiredOffer) {
+                            forkContext = takeFork(submission);
+                            String request = applyQuoteAndForkContext(prompt, quotedText, forkContext);
+                            if (runCoreScreen(convId, request, speakReply, origin, turnCurrent, coreScreen, description)) return;
+                        }
                     }
                 }
             }
@@ -2780,11 +2786,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     payload = existingTurnPayload(prompt, fresh, true, true, userAttachments, quotedText, forkContext);
                     shared = new SharedScreen(epoch, pageCurrent);
                 }
-            } else if (!readingScreen && description != null && consent.getAsBoolean()
-                && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
-                payload = turnPayload(applyQuoteAndForkContext(prompt, quotedText, forkContext),
-                    new JSONObject(description.metadata().toString()), quotedText, AlphaOverlayAttachments.toTurnImagesJson(userAttachments));
-                shared = new SharedScreen(epoch, () -> consent.getAsBoolean() && description.current().getAsBoolean());
+            } else if (!readingScreen && description != null) {
+                if (!expiredOffer && offerCurrent.getAsBoolean() && origin.current()) {
+                    payload = turnPayload(applyQuoteAndForkContext(prompt, quotedText, forkContext),
+                        new JSONObject(description.metadata().toString()), quotedText, AlphaOverlayAttachments.toTurnImagesJson(userAttachments));
+                    shared = new SharedScreen(epoch, offerCurrent);
+                }
             } else if (!readingScreen || !ownedScreen) {
                 BooleanSupplier visibleNow = () -> consent.getAsBoolean() && leaseSourceCurrent.getAsBoolean() && !isActiveContextSensitive();
                 var visible = !browser && !ownedScreen && screen != null && screen.canShare() && !screen.ownedDirectActionApp
@@ -2794,31 +2801,43 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     && (visible.prepared == null || visible.prepared.isVisibleCurrent()), false));
             }
             if (!turnCurrent.getAsBoolean()) return;
-            if (payload == null) {
-                finishLocal(screenRead.reply(SCREEN_UNAVAILABLE), speakReply, turnCurrent);
-                return;
-            }
-            AlphaHeadlessViewOpenHandler.enrichTurnPayload(appContext, payload, headlessViewClientId, prompt);
-            boolean imageTurn = hasUserAttachments || payload.has("images");
-            boolean sensitiveTurn = isTurnPayloadSensitive(payload, screen)
+            if (payload == null && !mayOmitScreen) throw new ScreenChanged();
+            if (payload != null) AlphaHeadlessViewOpenHandler.enrichTurnPayload(appContext, payload, headlessViewClientId, prompt);
+            boolean imageTurn = hasUserAttachments || payload != null && payload.has("images");
+            boolean sensitiveTurn = payload == null || isTurnPayloadSensitive(payload, screen)
                 || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, payload.optJSONObject("metadata"));
             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
             AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews =
                 coordinator != null && !sensitiveTurn
                     ? coordinator.captureSnapshot(false)
                     : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
-            AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(payload, preTurnReviews);
-            attachAskBeforeActingMetadata(payload, askBeforeActingSupplier.getAsBoolean());
             // spec/app/assistant/index.md, "Story: Ask Alpha something"
-            payload.put("clientMessageId", UUID.randomUUID().toString());
+            String clientMessageId = UUID.randomUUID().toString();
+            boolean askBeforeActing = askBeforeActingSupplier.getAsBoolean();
+            if (payload != null) {
+                AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(payload, preTurnReviews);
+                attachAskBeforeActingMetadata(payload, askBeforeActing);
+                payload.put("clientMessageId", clientMessageId);
+            }
             boolean retriedRefusal = false;
             while (turnCurrent.getAsBoolean()) {
-                if (epoch != channel.policy().servingEpoch() || !convId.equals(conversationId)) {
+                if (!origin.current() || epoch != conversationEpoch || !convId.equals(conversationId)) {
                     notifyAssistantError(AGENT_STARTING_UP);
                     return;
                 }
-                if (shared != null && (shared.epoch() != channel.policy().servingEpoch()
-                    || !listener.isSeeScreenEnabled() || !shared.current().getAsBoolean())) throw new ScreenChanged();
+                if (payload == null || shared != null && (!listener.isSeeScreenEnabled() || !shared.current().getAsBoolean())) {
+                    if (!mayOmitScreen || retriedRefusal) throw new ScreenChanged();
+                    var owned = existingTurnPayload(prompt, null, false, false, userAttachments, quotedText, forkContext);
+                    attachAskBeforeActingMetadata(owned, askBeforeActing || askBeforeActingSupplier.getAsBoolean());
+                    owned.put("clientMessageId", clientMessageId);
+                    if (!continueScreenTurn(turnCurrent, origin)) return;
+                    if (screenOwner == null || screenOwner.epoch() != epoch || !screenOwner.equals(servingSession.get())) {
+                        throw new OwnerChanged();
+                    }
+                    streamTurnInternal(turnGen, channel, convId, owned.toString().getBytes(StandardCharsets.UTF_8),
+                        Map.of(), null, speakReply, new StreamedReply(prompt), CHAT_TIMEOUT_MS, false, null, null, screenOwner);
+                    return;
+                }
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
                 Map<String, Object> rawTurnHeaders = preparedHeaders != null ? preparedHeaders
                     : devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
@@ -2870,9 +2889,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     CHAT_TIMEOUT_MS,
                     !retriedRefusal,
                     leaseSourceCurrent,
-                    shared
+                    shared,
+                    null
                 );
                 if (result == StreamTurnResult.SETTLED) return;
+                if (result == StreamTurnResult.SCREEN_EXPIRED_BEFORE_SEND) {
+                    payload = null;
+                    continue;
+                }
                 retriedRefusal = true;
                 if (result == StreamTurnResult.TRANSIENT_RETRY) {
                     if (!waitTransientRetryBackoff(turnGen) || !turnCurrent.getAsBoolean()) return;
@@ -2897,6 +2921,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (turnCurrent.getAsBoolean()) {
                 notifyAssistantError(new TurnError("Couldn’t open this chat. Choose a chat or start a new one.", false, ErrorAction.NONE));
             }
+        } catch (OwnerChanged replaced) {
+            refuseReplacedTurn(submission, turnCurrent);
         } catch (ScreenChanged stale) {
             if (turnCurrent.getAsBoolean()) finishLocal(screenRead.reply(SCREEN_UNAVAILABLE), speakReply, turnCurrent);
         } catch (InterruptedException interrupted) {
@@ -3788,12 +3814,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     void streamTurn(AgentChannel channel, String convId, byte[] body, ScreenSnapshot screen, boolean speakReply,
         StreamedReply reply, long timeoutMs) throws Exception {
-        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, () -> false, null);
+        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, () -> false, null, null);
     }
 
     void streamTurn(AgentChannel channel, String convId, byte[] body, ScreenSnapshot screen, boolean speakReply,
         StreamedReply reply, long timeoutMs, BooleanSupplier leaseSourceCurrent) throws Exception {
-        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, leaseSourceCurrent, null);
+        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, leaseSourceCurrent, null, null);
     }
 
     private StreamTurnResult streamTurnInternal(
@@ -3808,11 +3834,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         long timeoutMs,
         boolean allowRefusalRetry,
         BooleanSupplier leaseSourceCurrent,
-        SharedScreen shared
+        SharedScreen shared,
+        AlphaAgentService.Session recoveryOwner
     ) throws Exception {
         var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel,
             turnGen < 0 ? channel.policy().servingEpoch() : conversationEpoch);
-        reply.viewOrigin = origin;
+        reply.viewOrigin = recoveryOwner == null ? origin : null;
         Map<String, Object> safeHeaders = requestHeaders == null ? Map.of() : requestHeaders;
         long epoch = origin.epoch();
         BooleanSupplier current = () -> origin.current() && (turnGen < 0 || isTurnCurrent(turnGen));
@@ -3828,8 +3855,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         CompletableFuture<StreamTurnResult> done = new CompletableFuture<>();
         CompletableFuture<AgentChannel.Call> opened = new CompletableFuture<>();
         activeCall.set(opened);
-        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(origin, convId, safeHeaders);
+        AlphaMapsNavigationRelay.Session mapsRelay = recoveryOwner == null
+            ? openMapsNavigationRelay(origin, convId, safeHeaders) : AlphaMapsNavigationRelay.noop();
         AgentChannel.Call call;
+        boolean dispatchStarted = false;
         try {
             var stream = new AgentChannel.Listener() {
                 @Override public void head(String id, long index, int status, Map<String, String> headers) {
@@ -3962,7 +3991,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                 );
                             }
                             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
-                            if (coordinator != null) {
+                            if (coordinator != null && recoveryOwner == null) {
                                 extractUnaryReviewResultsIfMissing(replyBody, reply);
                                 Set<String> decidedIds = coordinator.applyDecisions(
                                     reply.preTurnReviews,
@@ -4027,6 +4056,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             reply.localInference = AlphaAgentService.localInferenceForTurn(appContext, channel, epoch);
             verifyTurnSource(() -> AlphaAgentService.verifyInference(epoch, "POST", path),
                 shared == null ? null : shared.current());
+            if (recoveryOwner != null && (recoveryOwner.epoch() != epoch || !recoveryOwner.equals(servingSession.get()))) {
+                throw new OwnerChanged();
+            }
             synchronized (channel.policy()) {
                 if (shared != null && (shared.epoch() != epoch || !listener.isSeeScreenEnabled())) throw new ScreenChanged();
                 if (!current.getAsBoolean() || (turnGen >= 0 && !convId.equals(conversationId))) {
@@ -4035,6 +4067,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 // spec/app/assistant/reply.md, "Story: Know what my agent changed"
                 var wireHeaders = new java.util.LinkedHashMap<>(safeHeaders);
                 wireHeaders.put("x-eliza-device-cut-off-effect", "applied");
+                dispatchStarted = true;
                 call = AlphaAgentService.dispatchChecked(channel.policy(), epoch, "POST", path, null,
                     stream, watched -> channel.requestStream(CallerKind.RENDERER, "POST", path, body, wireHeaders, watched));
                 if (call == null) throw new IllegalStateException("Alpha is confirming your AI provider. Try again shortly.");
@@ -4044,6 +4077,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (reply.drive != null) reply.drive.close();
             activeCall.compareAndSet(opened, null);
             opened.completeExceptionally(failed);
+            if (!dispatchStarted && failed instanceof ScreenChanged && shared != null && shared.epoch() == epoch) {
+                return StreamTurnResult.SCREEN_EXPIRED_BEFORE_SEND;
+            }
             throw failed;
         }
         opened.complete(call);
