@@ -1032,6 +1032,30 @@ describe("The Browser on a phone", () => {
     await ask(running, "Press Edit address");
     await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: edit.proposal.id, outcome: "applied" }));
     await until(alpha, runtime, Tabs, (s) => s.layer === "Address");
+    const fillBlank = async (value: string, ownerEdit?: string) => {
+      const { asking } = running;
+      const { context, observing } = asking.runSync(Effect.flatMap(Conversation, (machine) => machine.get()));
+      const words = `Fill Address with ${value}`;
+      const shown = screenShown("browser", context.revision, context.sensitive, observing, false, words);
+      const operation = { type: "screen_fill", label: "Address", value } as const;
+      const run = () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), false, screenVisit(shown, words)));
+      let receipt: ReturnType<typeof run> | undefined;
+      await drawn(async () => {
+        receipt = run();
+        await later(alpha, 200);
+      });
+      expect(input("Address")?.value).toBe(value);
+      if (ownerEdit !== undefined) {
+        await fill("Address", ownerEdit);
+        await fill("Address", value);
+      }
+      await later(alpha, 150);
+      return receipt;
+    };
+    expect(await fillBlank("orchid.invalid")).toEqual({ kind: "applied" });
+    expect(await fillBlank("maple.invalid", "owner.invalid")).toBeUndefined();
+    expect(input("Address")?.value).toBe("maple.invalid");
+    expect([...world.browser.tabs.values()].flatMap((item) => item.history)).toEqual([]);
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown");

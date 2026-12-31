@@ -794,7 +794,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
     if (!dispatched) return undefined
     const place = visit.place
-    const checks = owned.waitForReadback ? 8 : 1
+    const checks = owned.waitForReadback || owned.nextVisit !== undefined ? 8 : 1
     for (let check = 0; check < checks; check++) {
       try sleep(Duration.millis(settleMillis))
       const after = try conversation.get()
@@ -808,7 +808,12 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
         if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
-      } else if (named(operation, visit, owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
+      } else {
+        const pending = Effect.try(() => owned.nextVisit !== undefined && screenControlVisit(target.element) !== owned.nextVisit) catch () => undefined
+        if (pending === undefined) return undefined
+        if (named(operation, visit, pending ? undefined : owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
+        if (pending) continue
+      }
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
       if (confirmed) return { kind: "applied" } as const
     }
