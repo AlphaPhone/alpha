@@ -297,7 +297,7 @@ class PhoneLogicTest {
         mounts.foregroundChanged(true)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         fun frame(filters: Set<String> = setOf("All calls", "Missed")) = store.uiState.value.let {
-            mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), visibleFilters = filters)
+            mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), visibleButtons = filters)
         }
         fun offer() = requireNotNull(actions.offer(assistant, frame()))
         val first = MountedRecentRow(rows.first().id, 1, { true }, { _, _ -> true })
@@ -476,8 +476,9 @@ class PhoneLogicTest {
         val searchView = SearchPillView()
         mounts.searchPills.placed(searchView.mount, true)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
+        var visibleKeys = emptySet<String>()
         fun frame() = store.uiState.value.let {
-            mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), allowsContactRows = store.canReadContactRows(it))
+            mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), allowsContactRows = store.canReadContactRows(it), visibleButtons = visibleKeys)
         }
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), id, input))
@@ -760,9 +761,11 @@ class PhoneLogicTest {
         mounts.retireContactDraft(reopenedView.mount)
 
         assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
-        val keypad = requireNotNull(offer())
         val tabs = setOf("Recents", "Contacts", "Keypad", "Voicemail")
         val keys = ('0'..'9').map(Char::toString).toSet() + setOf("*", "#")
+        assertEquals(tabs, requireNotNull(offer()).targets.map { it.label }.toSet())
+        visibleKeys = keys + "Backspace"
+        val keypad = requireNotNull(offer())
         assertEquals("phone-keypad", keypad.layer)
         assertEquals((tabs + keys).map { it to "button" }.toSet(), keypad.targets.map { it.label to it.role }.toSet())
         assertFalse(perform(keypad.id("Recents"), ScreenInput.Fill("123")))
@@ -770,7 +773,12 @@ class PhoneLogicTest {
         assertFalse(perform(keypad.id("#"), ScreenInput.Press))
         val nonempty = requireNotNull(offer())
         assertEquals(tabs + keys + "Backspace", nonempty.targets.map { it.label }.toSet())
-        assertTrue(perform(nonempty.id("*"), ScreenInput.Press))
+        visibleKeys = keys - "*"
+        assertFalse(perform(nonempty.id("*"), ScreenInput.Press))
+        assertEquals(tabs + visibleKeys, requireNotNull(offer()).targets.map { it.label }.toSet())
+        assertEquals("2", store.uiState.value.dialInput)
+        visibleKeys = keys + "Backspace"
+        assertTrue(perform(requireNotNull(offer()).id("*"), ScreenInput.Press))
         assertTrue(perform(requireNotNull(offer()).id("#"), ScreenInput.Press))
         assertEquals("2*#", store.uiState.value.dialInput)
         assertTrue(perform(requireNotNull(offer()).id("Backspace"), ScreenInput.Press))
@@ -1227,7 +1235,8 @@ class PhoneLogicTest {
         val mounts = PhoneScreenMounts({ Float.POSITIVE_INFINITY }, store::canOpenContactDraft)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         store.selectTab(PhoneTab.KEYPAD)
-        val keypad = requireNotNull(actions.offer(caller, mounts.frame(store.uiState.value)))
+        mounts.foregroundChanged(true)
+        val keypad = requireNotNull(actions.offer(caller, mounts.frame(store.uiState.value, visibleButtons = setOf("2"))))
         val digit = keypad.targets.single { it.label == "2" }
 
         store.startCall("4155550142")
@@ -1236,7 +1245,7 @@ class PhoneLogicTest {
         assertEquals(initialCount, calls.size)
         assertTrue(store.uiState.value.recents.isEmpty())
         store.onTelecomChanged(ActiveCallState("Maya Lin", "4155550142"))
-        assertEquals(false, actions.perform(caller, mounts.frame(store.uiState.value), digit.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(caller, mounts.frame(store.uiState.value, visibleButtons = setOf("2")), digit.id, ScreenInput.Press))
         assertNull(actions.offer(caller, mounts.frame(store.uiState.value)))
         assertEquals("", store.uiState.value.dialInput)
         assertNotNull(store.uiState.value.activeCall)
