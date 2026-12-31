@@ -142,6 +142,7 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
     const fields = (lead: string) => offer.controls.flatMap((control) => {
       const end = lead.length + control.label.length
       if (body.slice(lead.length, end).toLowerCase() !== control.label.toLowerCase()) return []
+      if (control.role === "button" && offer.controls.some((other) => other.role === "field" && other.label === control.label)) return []
       const connector = /^( field)? with /iu.exec(body.slice(end))
       return connector ? [{ control, start: end + connector[0].length, suffix: !!connector[1], lead }] : []
     })

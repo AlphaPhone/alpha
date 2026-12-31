@@ -136,6 +136,7 @@ function namedScreenRequest(request: string, { controls, view, layer, text, trun
     const fields = (lead: string) => controls.flatMap((control) => {
       const end = lead.length + control.label.length;
       if (request.slice(lead.length, end).toLowerCase() !== control.label.toLowerCase()) return [];
+      if (control.role === "button" && controls.some((other) => other.role === "field" && other.label === control.label)) return [];
       const connector = /^( field)? with /iu.exec(request.slice(end));
       return connector ? [{ control, start: end + connector[0].length, suffix: !!connector[1], lead }] : [];
     });
