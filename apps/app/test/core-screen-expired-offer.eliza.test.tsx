@@ -32,6 +32,7 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
   const replies: { id: string; kind: string; text?: string }[] = [];
   const unplug = plugIn({
     ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
+    AlphaPreferences: () => ({ get: () => ({ found: false }) }),
     AlphaCoreScreen: (emit) => {
       sendEvent = emit;
       return {
@@ -138,7 +139,7 @@ it('Keeps a declined picker press separate from a fresh request for its button (
     };
     const settled = async (id: string, text: string) => {
       const reply = () => host.replies.find((entry) => entry.id === id && entry.kind !== "preview");
-      await onScreen(() => expect(reply()).toBeDefined(), 60_000);
+      await onScreen(() => expect(reply(), id).toBeDefined(), 60_000);
       expect(reply()).toEqual({ id, kind: "finished", text });
     };
     const fieldLease = await ask("set-snooze", "Fill the Snooze duration field with 10m", { type: "screen_fill", label, value: "10m" });
