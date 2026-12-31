@@ -397,6 +397,10 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await ask("Describe this screen")).toContain("Phone Use");
   for (const app of ["Telegram", "Slack", "Signal"]) {
     await page.getByRole("combobox", { name: "Jump to app" }).selectOption(app);
+    if (app !== "Signal") {
+      expect(await ask("Which tab is selected?")).toContain("can’t use this screen");
+      await phone.locator(".view-layer").getByRole("button", { name: "Decline", exact: true }).click();
+    }
     expect(await ask("Which tab is selected?")).toContain("“All”");
     await submit("Press Unread");
     expect(await ask("Which tab is selected?")).toContain("“Unread”");
