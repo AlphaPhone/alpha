@@ -17,7 +17,7 @@ import inbox from "../src/inbox/index.tsx";
 import photos from "../src/photos/index.tsx";
 import { button, chatAction, drawn, fill, hardware, only, openOver, press, pressOnTop, until } from "./alpha.tsx";
 import { askProductivity, elizaOwner, finishTurn, onScreen, raiseConversation, sendAndHear } from "./eliza/conversation.ts";
-import { forward } from "./eliza/forward.ts";
+import { type Exchange, forward } from "./eliza/forward.ts";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -31,8 +31,9 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   if (!source) throw new Error("The test mailbox has no review email");
   const mailbox = services(world).cloud;
   const cloud = forward(mine.cloud.local, mine.key.token);
+  const heard: Exchange[] = [];
   const { alpha } = await openOver(fakeWorld(world, {
-    agent: forward(mine.agent.origin, mine.agent.token),
+    agent: forward(mine.agent.origin, mine.agent.token, heard),
     cloud: (request) => new URL(request.url).pathname.startsWith("/api/v1/eliza/google/") ? mailbox(request) : cloud(request),
   }), only("home", "view:Inbox", "assistant", "notice"));
   const mail = inbox.runtime(alpha);
@@ -85,7 +86,19 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   expect(ownerPart).not.toContain("Use the following user-reviewed email");
   expect(hostPart).toContain("<<<EXTERNAL_UNTRUSTED_CONTENT>>>");
   expect(hostPart).toContain("<<<END_EXTERNAL_UNTRUSTED_CONTENT>>>");
-  expect(hostPart).toContain(`from: ${source.card.from}`);
+  // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+  const sent = heard.filter(({ method, path }) => method === "POST" && /\/messages(\/stream)?$/u.test(path));
+  expect(sent).toHaveLength(1);
+  expect(JSON.parse(sent[0]?.asked ?? "null")).toHaveProperty("metadata.reviewedEmail", {
+    from: source.card.from, to: [...source.card.to, ...source.card.cc], subject: source.card.subject, bodyText: source.body,
+  });
+  const [screen, email] = hostPart.split("Source: Email");
+  const [, sender, recipient] = /from: Sam Okafor <(__ELIZA_CONTACT_[\da-f]+_\d+__)>\nto: (__ELIZA_CONTACT_[\da-f]+_\d+__)/u.exec(email ?? "") ?? [];
+  if (!sender || !recipient) throw new Error("The shared email must identify both contacts by reference");
+  expect(sender).not.toBe(recipient);
+  expect(screen).toContain(`Sam Okafor <${sender}>`);
+  expect(screen).toContain(`To\n${recipient}`);
+  expect(JSON.stringify(await mine.asked())).not.toMatch(/sam@okafor\.example|you@gmail\.example/iu);
   expect(hostPart).toContain(`subject: ${source.card.subject}`);
   expect(hostPart).toContain(source.body);
   const roomList = Schema.decodeUnknownSync(Schema.Struct({ conversations: Schema.Array(ConversationRecord) }));
