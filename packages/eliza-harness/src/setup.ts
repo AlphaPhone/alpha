@@ -63,7 +63,7 @@ export default async function setup(project: TestProject) {
     const running = await cloud;
     const key = running.owners.get(email(name));
     if (key === undefined) throw new Error(`no owner ${name}: an owner is named after its journey's file, test/${name}.eliza.test.tsx`);
-    const character = characterOf(email(name));
+    const character = characterOf(name);
     const agent = await startAgent(path.join(state, name), running, key, character, false);
     agents.set(name, agent);
     return { agent: { origin: agent.origin, token: agent.token }, cloud: { local: running.local, provider: running.provider }, key, system: character.system, granted };

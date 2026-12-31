@@ -111,6 +111,18 @@ it("matches the owner's scripted prompt across standalone agent-host notes", asy
     ]), repairNote)).toMatchObject(fallback);
     expect(await chat(user("An earlier question"), user([{ type: "text", text: prompt }]), progressNote, repairNote))
       .toMatchObject({ status: 200, json: { choices: [{ message: { content: answer } }] } });
+    const slot = "__ELIZA_CONTACT_1234abcd_1__";
+    const reference = "__ELIZA_CONTACT_abcdef12_5__";
+    const operation = (value: string) => ({ operation: { type: "screen_fill", label: "Cc", value } });
+    await postJson(`${provider.origin}/operator/model`, {
+      system, prompt: `Type ${slot} into Cc`, reply: { kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: operation(slot) },
+    });
+    for (const other of [`Type ${reference} into Bcc`, "Type __ELIZA_SECRET_abcdef12_5__ into Cc", `Type ${reference} ${reference} into Cc`, "Type maya@example.test into Cc"]) {
+      expect(await chat(user(other))).toMatchObject({ json: { choices: [{ message: { content: `[answer] You said: ${other}` } }] } });
+    }
+    expect(await chat(user(`Type ${reference} into Cc`), progressNote)).toMatchObject({
+      json: { choices: [{ message: { tool_calls: [{ function: { name: "PROPOSE_DEVICE_ACTION", arguments: JSON.stringify(operation(reference)) } }] } }] },
+    });
   } finally {
     await provider.stop();
   }

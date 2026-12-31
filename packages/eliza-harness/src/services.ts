@@ -634,8 +634,8 @@ export async function startCloud(
   }
 }
 
-/** The character of the agent of `email`: its system prompt names its owner, which is also how the local cloud's model tells one journey's agent from another's. */
-export const characterOf = (email: string) => ({ name: "Alpha", system: `You are Alpha, the phone agent of ${email}.` });
+/** The scripted provider routes each journey by its name so the owner’s address stays private. */
+export const characterOf = (journey: string) => ({ name: "Alpha", system: `You are Alpha, the phone agent for journey ${journey}.` });
 
 export const DECISION_CHILD_ENV_KEYS = [
   "ALPHA_DECISION_PROVIDER",

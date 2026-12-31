@@ -1,5 +1,6 @@
 import { owned, type Reply } from "@repo/eliza-harness";
 import { ConversationRecord } from "@elizaos/agent";
+import { SecretSwapSession } from "@elizaos/core";
 import { Effect, Schema } from "effect";
 import { afterEach, beforeAll, expect, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
@@ -26,7 +27,17 @@ export function elizaOwner(name: string) {
   let current: Awaited<ReturnType<typeof owned>> | undefined;
   underAct();
   afterEach(closeAll);
-  beforeAll(async () => { current = await owned(name); }, 600_000);
+  beforeAll(async () => {
+    const mine = await owned(name);
+    current = {
+      ...mine,
+      script: (reply, prompt) => {
+        const session = new SecretSwapSession();
+        const masked = session.substituteText(prompt);
+        return mine.script(masked === prompt ? reply : session.substituteInValue(reply), masked);
+      },
+    };
+  }, 600_000);
   return () => {
     if (current === undefined) throw new Error(`Journey owner ${name} is not ready`);
     return current;
