@@ -38,7 +38,7 @@ function senderName(from) {
 
 function senderAddress(from) {
   const m = /<([^>]+)>/.exec(String(from || ""));
-  return m ? m[1] : String(from || "");
+  return (m ? m[1] : String(from || "")).trim();
 }
 
 function syncInboxBadge(S) {
@@ -79,6 +79,7 @@ function createInboxState() {
       earlierSend: null, // null | "sending" | "sent" | "unknown"
       // Composer & shelf
       composeOpen: false,
+      nextDraft: 1,
       composeKind: "Fresh", // "Fresh" | "Reply" | "ReplyAll" | "Forward" | "Saved"
       contactsPickerOpen: false,
       discardConfirm: false,
@@ -111,7 +112,9 @@ function createInboxState() {
           to: ["pilot-team@alphacompute.ai"],
           subject: "Pilot release checklist",
           body: "1. Verify OTA signature\n2. Confirm Pixel carrier bundle\n3. Notify early testers",
-          gmailCopy: true,
+          composeKind: "Saved", revision: 0,
+          cc: [], bcc: [], toInput: "", ccInput: "", bccInput: "",
+          attachments: [], keeping: "kept", gmailSync: "saved", refusal: null,
         },
       ],
       mails: [
@@ -223,10 +226,39 @@ function copiesInUse(draft) {
   return Boolean(draft.cc.length || draft.bcc.length || draft.ccInput || draft.bccInput);
 }
 
+function localDraft(I) {
+  return {
+    id: `d-${I.nextDraft++}`, account: I.selectedAccount || 1, revision: 0,
+    to: [], toInput: "", cc: [], ccInput: "", bcc: [], bccInput: "",
+    subject: "", body: "", attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
+  };
+}
+
+function untouchedDraft({ composeKind, draft }) {
+  return composeKind === "Fresh" && !draft.subject && !draft.body && !draft.attachments.length
+    && !draft.to.length && !draft.toInput && !copiesInUse(draft) && draft.gmailSync === "none";
+}
+
+function setAside(I, ctx) {
+  if (!I.composeOpen) return;
+  const keep = !untouchedDraft(I);
+  if (keep && I.shelf.length >= 50) return ctx.showToast("Drafts is full.");
+  if (keep && (I.draft.keeping !== "kept" || I.draft.gmailSync === "saving" || I.sendOutcome === "sending")) {
+    return ctx.showToast("This draft isn’t ready to set aside.");
+  }
+  if (keep) I.shelf.unshift({ ...I.draft, composeKind: I.composeKind, sendOutcome: I.sendOutcome });
+  I.composeOpen = false;
+  I.contactsPickerOpen = false;
+  I.sendOutcome = null;
+  I.composeKind = "Fresh";
+  I.draft = localDraft(I);
+  if (keep) ctx.showToast("Draft set aside on phone");
+}
+
 function editDraftText(draft, field, value) {
   draft[field] = value;
   draft.keeping = "kept";
-  if (draft.revision !== undefined) draft.revision++;
+  draft.revision++;
 }
 
 P.captureInboxDraft = (S) => {
@@ -249,8 +281,10 @@ P.captureInboxDraft = (S) => {
           /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(label === "Message" ? value.replace(/[\n\t]/g, "") : value)) return false;
       if (el.dataset.input !== "inbox-draft-rcpt" || value === "") return true;
       if (!validEmail(value)) return false;
+      const key = value.toLowerCase();
+      const matches = address => address.trim().toLowerCase() === key;
       for (const line of addressLines.keys()) {
-        if (draft[line].includes(value) || line !== el.dataset.field && draft[line + "Input"] === value) return false;
+        if (draft[line].some(matches) || line !== el.dataset.field && matches(draft[line + "Input"])) return false;
       }
       return true;
     },
@@ -281,14 +315,14 @@ function renderComposer(S) {
   const unfinished = !P.nativeSuite && Boolean(d.toInput || d.ccInput || d.bccInput);
   const canSubmit = d.to.length > 0 && !hasInvalid && !unfinished && canSendGrant;
 
-  const untouched = I.composeKind === "Fresh" && !d.subject && !d.body && !d.attachments.length
-    && !["to", "cc", "bcc"].some(field => d[field].length || d[field + "Input"]);
-  const webDraft = !P.nativeSuite && Object.hasOwn(draftTitles, I.composeKind);
+  const untouched = untouchedDraft(I);
+  const local = Object.hasOwn(draftTitles, I.composeKind);
+  const webDraft = !P.nativeSuite && local;
   const response = webDraft && I.composeKind !== "Fresh";
   const copies = copiesInUse(d);
   const showCopies = !webDraft || copies || Boolean(d.showCopies);
   const replacement = response ? ' data-consequence="destructive"' : "";
-  const nativeDraft = P.nativeSuite && !I.draftReview && !I.discardConfirm && !I.sendOutcome && !I.contactsPickerOpen;
+  const nativeDraft = P.nativeSuite && local && !I.draftReview && !I.discardConfirm && !I.sendOutcome && !I.contactsPickerOpen;
   const chipField = (field, label = addressLines.get(field)) => P.nativeSuite && field !== "bcc"
     ? `<input class="field" aria-label="${label}" placeholder="${label}" value="${esc(d[field + "Input"] || d[field].join(", "))}" data-native-control="${label}" data-input="inbox-recipient" data-field="${field}" data-proto-id="compose-${field}-input" />`
     : `<div style="display:flex;flex-direction:column;gap:0.25rem">
@@ -380,7 +414,7 @@ function renderComposer(S) {
     ].join(""),
   }) : "";
 
-  return `<div class="full-overlay-pane" data-proto-id="inbox-composer"${nativeDraft ? ' data-native-title="Compose email"' : ""}${webDraft && S.confirmDialog?.id === "screen-review" ? " inert" : ""}>
+  return `<div class="full-overlay-pane" data-proto-id="inbox-composer"${local ? "" : " data-screen-withheld"}${nativeDraft ? ' data-native-title="Compose email"' : ""}${webDraft && S.confirmDialog?.id === "screen-review" ? " inert" : ""}>
     ${ui.header({
       title: draftTitles[I.composeKind] || "Draft",
       detail: true,
@@ -1119,39 +1153,46 @@ P.registerDomain("inbox", {
       S.inbox.composeKind = "Fresh";
       S.inbox.optionsOpen = false;
       S.inbox.sendOutcome = null;
-      S.inbox.draft = {
-        id: `d-${Date.now()}`, account: S.inbox.selectedAccount || 1, revision: 0,
-        to: [], toInput: "", cc: [], ccInput: "", bcc: [], bccInput: "",
-        subject: "", body: "", attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
-      };
+      S.inbox.draft = localDraft(S.inbox);
     },
-    "inbox-compose-reply": (S, el) => {
-      const m = S.inbox.mails.find((x) => x.id === el.dataset.id);
-      if (!m) return;
+    "inbox-compose-reply": (S, el, ctx) => {
+      const I = S.inbox;
+      const account = activeAccount(S);
+      const m = I.mails.find(x => x.id === el.dataset.id && x.account === account?.id);
+      if (!m || !account.grant.read || I.openId !== m.id) return;
       const kind = el.dataset.kind || "Reply";
-      S.inbox.composeOpen = true;
-      S.inbox.composeKind = kind;
-      S.inbox.sendOutcome = null;
-      const toAddr = m.replyTo || senderAddress(m.from);
-      S.inbox.draft = {
-        id: `d-${Date.now()}`, account: m.account, revision: 0,
-        to: kind === "Forward" ? [] : [toAddr], toInput: "",
-        cc: kind === "ReplyAll" ? [...(m.cc || [])] : [], ccInput: "", bcc: [], bccInput: "",
+      const toAddr = validEmail(m.replyTo) ? m.replyTo : senderAddress(m.from);
+      if (kind !== "Forward" && !validEmail(toAddr)) return ctx.showToast("There’s no address to reply to.");
+      const cc = [];
+      if (kind === "ReplyAll") {
+        const covered = new Set([toAddr.toLowerCase(), account.email.toLowerCase()]);
+        for (const recipient of [...m.to, ...m.cc]) {
+          const address = senderAddress(recipient);
+          const key = address.toLowerCase();
+          if (!validEmail(address) || covered.has(key)) continue;
+          covered.add(key);
+          cc.push(address);
+        }
+      }
+      I.composeOpen = true;
+      I.composeKind = kind;
+      I.sendOutcome = null;
+      I.draft = {
+        ...localDraft(I), to: kind === "Forward" ? [] : [toAddr], cc,
         subject: kind === "Forward" ? `Fwd: ${m.subject}` : (m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`),
         body: kind === "Forward" ? `\n\n--- Forwarded message ---\n${m.body}` : "",
         attachments: kind === "Forward" ? (m.attachments ?? []).map(({ name, size }) => ({ name, size })) : [],
-        keeping: "kept", gmailSync: "none", refusal: null,
       };
     },
     "inbox-resume-shelf": (S, el) => {
-      const s = S.inbox.shelf.find((x) => x.id === el.dataset.id);
-      if (!s) return;
-      S.inbox.composeOpen = true;
-      S.inbox.composeKind = "Saved";
-      S.inbox.draft = {
-        id: s.id, account: s.account, to: [...s.to], toInput: "", cc: [], ccInput: "", bcc: [], bccInput: "",
-        subject: s.subject, body: s.body, attachments: [], keeping: "kept", gmailSync: s.gmailCopy ? "saved" : "none", refusal: null,
-      };
+      const I = S.inbox;
+      const index = I.shelf.findIndex(d => d.id === el.dataset.id && d.account === I.selectedAccount);
+      if (index < 0 || I.composeOpen || !activeAccount(S)?.grant.read) return;
+      const { composeKind = "Saved", sendOutcome = null, ...draft } = I.shelf.splice(index, 1)[0];
+      I.composeOpen = true;
+      I.composeKind = composeKind;
+      I.sendOutcome = sendOutcome;
+      I.draft = { ...draft, revision: draft.revision + 1 };
     },
     "inbox-shelf-toggle-pick": (S, el) => {
       const id = el.dataset.id;
@@ -1168,17 +1209,7 @@ P.registerDomain("inbox", {
       S.inbox.selecting = false;
       ctx.showToast("Discarded selected drafts");
     },
-    "inbox-set-aside": (S, el, ctx) => {
-      const d = S.inbox.draft;
-      const existing = S.inbox.shelf.find((x) => x.id === d.id);
-      if (existing) {
-        existing.to = [...d.to]; existing.subject = d.subject; existing.body = d.body;
-      } else if (d.to.length || d.subject.trim() || d.body.trim()) {
-        S.inbox.shelf.unshift({ id: d.id, account: d.account, to: [...d.to], subject: d.subject, body: d.body, gmailCopy: d.gmailSync === "saved" });
-      }
-      S.inbox.composeOpen = false;
-      ctx.showToast("Draft set aside on phone");
-    },
+    "inbox-set-aside": (S, el, ctx) => setAside(S.inbox, ctx),
     "inbox-ask-discard": (S) => { S.inbox.discardConfirm = true; },
     "inbox-cancel-discard": (S) => { S.inbox.discardConfirm = false; },
     "inbox-confirm-discard": (S, el, ctx) => {
@@ -1315,7 +1346,7 @@ P.registerDomain("inbox", {
     "*": (S) => { S.inbox.optionsOpen = false; S.inbox.foldersOpen = false; syncInboxBadge(S); },
   },
 
-  onBack: (S) => {
+  onBack: (S, ctx) => {
     if (S.view !== "Inbox" || S.account.sheetOpen) return false;
     const I = S.inbox;
     if (I.fileOffer) { I.fileOffer = null; return true; }
@@ -1326,7 +1357,9 @@ P.registerDomain("inbox", {
     if (I.shelfDiscardOpen) { I.shelfDiscardOpen = false; return true; }
     if (I.linkReview) { I.linkReview = null; return true; }
     if (I.attachmentReview) { I.attachmentReview = null; return true; }
-    if (I.composeOpen) { I.composeOpen = false; return true; }
+    if (I.composeOpen && S.assistantDetent !== "Bar") return false;
+    if (I.contactsPickerOpen) { I.contactsPickerOpen = false; return true; }
+    if (I.composeOpen) { setAside(I, ctx); return true; }
     if (I.openId) { I.openId = null; return true; }
     if (I.optionsOpen) { I.optionsOpen = false; return true; }
     if (I.foldersOpen) { I.foldersOpen = false; return true; }
