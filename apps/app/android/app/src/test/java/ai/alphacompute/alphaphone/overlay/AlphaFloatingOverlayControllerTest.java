@@ -1054,10 +1054,13 @@ public final class AlphaFloatingOverlayControllerTest {
             }
             var pixels = Bitmap.createBitmap(540, 960, Bitmap.Config.ARGB_8888);
             var bytes = new java.io.ByteArrayOutputStream();
-            assertTrue(pixels.compress(Bitmap.CompressFormat.PNG, 100, bytes));
-            pixels.recycle();
-            var image = new AlphaOverlayAttachments.AttachmentItem("saved-1", "First.png", "image/png",
-                android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP), true);
+            try {
+                assertTrue(pixels.compress(Bitmap.CompressFormat.JPEG, 85, bytes));
+            } finally {
+                pixels.recycle();
+            }
+            var image = AlphaOverlayAttachments.fromJpegBytes(bytes.toByteArray(), "First.jpg");
+            assertNotNull(image);
             var other = new AlphaOverlayAttachments.AttachmentItem("saved-2", "Second.png", "image/png", "Ag==", true);
             var receipts = new ArrayList<Integer>();
             Runnable attached = () -> receipts.add(overlay.pendingAttachmentCount());
@@ -1087,7 +1090,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(send.isEnabled());
             LinearLayout row = getField(overlay, "pendingAttachmentsRow");
             var buttons = new ArrayList<View>();
-            row.findViewsWithText(buttons, "Remove First.png", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            row.findViewsWithText(buttons, "Remove " + image.name(), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
             assertEquals(1, buttons.size());
             View remove = buttons.get(0);
             next.accept(other);
