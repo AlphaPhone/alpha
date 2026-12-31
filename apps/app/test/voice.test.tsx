@@ -3209,12 +3209,17 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(ordinary?.controls.map(({ label }) => label)).not.toContain(field);
     expect(ordinary?.controls.map(({ label }) => label)).not.toContain(toggle);
 
+    await type(`Type ${value} into the ${field} field`, 2);
+    expect(sent()?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
+    expect(JSON.stringify(sent())).not.toContain(value);
+    expect(row(59)?.value).toBe(items[59]?.t);
+
     world.ask.nextReplyChunks = ["Review the checklist edit on your phone."];
     world.ask.nextActions = () => {
       review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
       return [reviewProposal("crowded-fill")];
     };
-    await type(`Fill ${field} with ${value}`, 2);
+    await type(`Fill ${field} with ${value}`, 3);
     expect(sent()?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
     expect(JSON.stringify(sent())).not.toContain(value);
     expect(row(59)?.value).toBe(items[59]?.t);

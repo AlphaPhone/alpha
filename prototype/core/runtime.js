@@ -935,7 +935,8 @@ function bootPrototype(config = {}) {
     const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
-    const fill = clear || /^fill .+? with [\s\S]+$/iu.test(command);
+    const typing = S.view !== "Browser" && /^(?:type|enter) .+? in(?:to)? /iu.test(command) && /\bfield\b/iu.test(command);
+    const fill = clear || typing || /^fill .+? with [\s\S]+$/iu.test(command);
     if (!read && !press && !fill) return;
     const seen = screenControls();
     if (!seen && (P.nativeSuite || S.view === "Drive") && !S.sys.privacy.seeScreen) {
@@ -989,6 +990,13 @@ function bootPrototype(config = {}) {
     } else if (clear) {
       requested = "alarm label";
       supplied = "";
+    } else if (typing) {
+      const typed = /^(?:type|enter) (.{1,4000}?) in(?:to)? (?:the )?(.{1,120}) field$/iu.exec(command);
+      if (!typed || S.view === "Home" || typed[1].length > 4_000 || typed[1] !== typed[1].trim()
+        || /[\p{Cc}\p{Zl}\p{Zp}"“”]|__ELIZA_(?:SECRET|CONTACT)_|\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\b/iu.test(command)
+        || /[.!?]$| in(?:to)? /iu.test(typed[1]) || /(?:^| )in(?:to)? /iu.test(typed[2])) return unavailable;
+      requested = typed[2].toLowerCase();
+      supplied = typed[1];
     } else {
       const fields = (lead, alias = false) => seen.controls.flatMap(c => {
         const label = alias ? c.el.dataset.screenLabel && c.el.getAttribute("aria-label") : c.label;
@@ -1014,7 +1022,7 @@ function bootPrototype(config = {}) {
     const find = view => {
       const control = view?.controls.find(c => c.label.toLowerCase() === requested);
       if (!control || control.disabled || control.field !== Boolean(fill) && !control.chooser) return;
-      if ((button || control.chooser) && view.controls.some(c => c !== control && c.name.toLowerCase() === requested)) return;
+      if ((button || control.chooser || typing) && view.controls.some(c => c !== control && c.name.toLowerCase() === requested)) return;
       if (button && !control.chooser && !control.el.matches('button:not([role]),[role="button"],[role="switch"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"]')) return;
       if (control.detail === "selected" && (view.native || control.el.matches('[role="tab"]'))) return;
       return control;

@@ -829,6 +829,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 for (var step : List.of(
                     new Step("Press Clear address", AlphaScreenContextActivity.Access.HIDDEN),
                     new Step("Fill Address with Sunflowers", AlphaScreenContextActivity.Access.GRANTED),
+                    new Step("Can you please enter London in the Search cities field", AlphaScreenContextActivity.Access.GRANTED),
                     new Step("What controls are visible?", AlphaScreenContextActivity.Access.GRANTED),
                     new Step("Press Clear address", AlphaScreenContextActivity.Access.BLOCKED)
                 )) {
@@ -839,7 +840,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     client.sendPrompt(step.prompt(), null, true, false, offer, access);
                     assertTrue(settled.await(5, TimeUnit.SECONDS));
                 }
-                assertEquals(List.of(unconfirmed, unconfirmed, "Edit address",
+                assertEquals(List.of(unconfirmed, unconfirmed, unconfirmed, "Edit address",
                     "Screen access is off. Check Android’s digital assistant settings."), listener.replies);
                 assertTrue(listener.errors.isEmpty());
                 assertTrue(requests.isEmpty());
@@ -992,7 +993,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     @Test
-    public void commandsWithAnImageReachOrdinaryChatOnceWithoutOperatingTheScreen() throws Exception {
+    public void ownedCommandsRequireTheirOfferWhileCommandsWithAnImageReachOrdinaryChatOnce() throws Exception {
         var requests = new CopyOnWriteArrayList<JSONObject>();
         var channel = newTestChannel("Image received", requests);
         var listener = new RecordingListener();
@@ -1005,8 +1006,25 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertTrue(channel.open(1, "image-command", Path.of("/tmp/image-command.sock")));
         try (var client = new AlphaOverlayChatClient(app, listener)) {
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            String type = "Type London into the Search cities field";
+            for (var prompt : List.of(type, "Please enter London in Search cities field", "Could you type London into the Search cities field",
+                "Would you please enter New  York in the Search cities field", "Press New timer")) {
+                var admitted = new AtomicBoolean(true);
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, admitted::get, () -> false,
+                    turn -> { throw new AssertionError("A retired app cannot receive a control request"); }, () -> null);
+                var done = new CountDownLatch(1);
+                listener.nextSettled.set(done);
+                client.sendPrompt(prompt, null, true, false, (current, reply) -> {
+                    admitted.set(false);
+                    reply.accept(null);
+                }, access);
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of("I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.replies);
+                listener.replies.clear();
+                assertTrue(requests.isEmpty());
+            }
             record Send(String text, boolean home, boolean enabled) {}
-            for (var send : List.of(new Send("Press New timer", false, true), new Send("Press New timer", false, false),
+            for (var send : List.of(new Send(type, false, true), new Send("Press New timer", false, true), new Send("Press New timer", false, false),
                 new Send("Press Apps list", true, true), new Send("Fill Search apps with Calendar", true, true))) {
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> !send.home(), send::home,
                     turn -> { throw new AssertionError("An image cannot authorize a direct action"); }, () -> null);

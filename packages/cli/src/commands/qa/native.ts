@@ -1235,7 +1235,9 @@ function readContactTypes(work: boolean) {
 }
 const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No cities") && has("Add city");
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
-const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
+const searchedCity = (city: string) => ({ has, field }: LiveWindow) =>
+  has("Close add city") && field?.text === city && has("Clear search") && has(city);
+const london = searchedCity("London");
 type Matches = (ui: LiveWindow) => boolean;
 type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string; readonly shownPrompt?: string; readonly review?: DraftReview };
 type LiveInstruction = LiveStep | ((ui: LiveWindow) => LiveStep);
@@ -2243,8 +2245,14 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Mute alarm sound", reply: /^Done\.$/u, after: lowerAlarm("15m", false, true) },
     ],
   },
-  { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
-    criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
+  {
+    id: "live-clock-city", app: "Clock", initial: alarms,
+    criterion: "Ask Alpha opens Add city, identifies Search cities and switches the search from London to Tokyo and back without adding a city",
+    steps: [...clockSteps,
+      { prompt: "Type Tokyo into the Search cities field", after: searchedCity("Tokyo"), reply: /^Done\.$/ },
+      { prompt: "Could you please enter London in the Search cities field", after: london, reply: /^Done\.$/ },
+    ],
+  },
   {
     id: "live-clock-pin", app: "Clock", initial: alarms,
     criterion: "Ask Alpha pins London and opens its options by position without sharing the city or offering Remove",
