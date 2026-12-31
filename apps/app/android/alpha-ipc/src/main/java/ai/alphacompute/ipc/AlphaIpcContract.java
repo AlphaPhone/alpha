@@ -183,6 +183,9 @@ public final class AlphaIpcContract {
     private static final Pattern SELECTED_TAB_QUESTION = Pattern.compile(
         "(?i)(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?"
     );
+    private static final Pattern OPEN_MENU_QUESTION = Pattern.compile(
+        "(?i)(?:which|what) menu is (?:open|visible|in front)(?: right now)?[?.!]?"
+    );
     private static final Pattern TIMER_PRESET_QUESTION = Pattern.compile(
         "(?i)(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)"
             + "|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?"
@@ -233,14 +236,15 @@ public final class AlphaIpcContract {
 
     public enum ScreenRead {
         NONE, CURRENT, WITH_SCROLL_REQUEST, CONTROLS, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS,
-        SELECTED_TAB, TIMER_PRESETS;
+        SELECTED_TAB, OPEN_MENU, TIMER_PRESETS;
 
         public boolean forAnyApp() {
             return this != NONE && this != TIMER_PRESETS;
         }
 
         public boolean controlsOnly() {
-            return this == CONTROLS || this == AVAILABLE_CONTROLS || this == SELECTED_TAB || this == TIMER_PRESETS || role() != null;
+            return this == CONTROLS || this == AVAILABLE_CONTROLS || this == SELECTED_TAB || this == OPEN_MENU
+                || this == TIMER_PRESETS || role() != null;
         }
 
         public boolean enabledOnly() {
@@ -261,9 +265,8 @@ public final class AlphaIpcContract {
     }
 
     public static boolean asksForScreenControls(String request) {
-        if (request == null) return false;
-        String command = request.trim();
-        return EDITABLE_FIELDS.matcher(command).matches() || CONTROL_QUESTION.matcher(command).matches();
+        ScreenRead read = screenRead(request);
+        return read.controlsOnly() && read != ScreenRead.SELECTED_TAB && read != ScreenRead.TIMER_PRESETS;
     }
 
     public static ScreenRead screenRead(String request) {
@@ -280,6 +283,7 @@ public final class AlphaIpcContract {
         }
         if (command.length() > 160) return ScreenRead.NONE;
         if (SELECTED_TAB_QUESTION.matcher(command).matches()) return ScreenRead.SELECTED_TAB;
+        if (OPEN_MENU_QUESTION.matcher(command).matches()) return ScreenRead.OPEN_MENU;
         if (TIMER_PRESET_QUESTION.matcher(command).matches()) return ScreenRead.TIMER_PRESETS;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);
         if (!followUp.matches()) return ScreenRead.NONE;

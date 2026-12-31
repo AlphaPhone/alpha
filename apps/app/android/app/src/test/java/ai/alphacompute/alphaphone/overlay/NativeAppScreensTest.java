@@ -454,6 +454,9 @@ public final class NativeAppScreensTest {
         var menu = new Control("heading", "City options");
         var cityMenu = parse("clock", "clock-city-options", menu);
         assertEquals("City options", cityMenu.summary());
+        var openMenu = AlphaIpcContract.screenRead("What menu is in front right now?");
+        assertEquals("City options is open.", cityMenu.summary(openMenu, "Clock"));
+        assertEquals(AlphaNativeScreen.MENU_UNAVAILABLE, cities.summary(openMenu, "Clock"));
         assertNull(cityMenu.measured(AlphaNativeScreen.Operation.parse(openCity)));
         assertNull(parse("clock", "clock-city-options", new Control("heading", "Tokyo options")));
         assertNull(parse("clock", "clock-city-options", menu, firstCity));
@@ -751,7 +754,12 @@ public final class NativeAppScreensTest {
         assertNotNull(parse("browser", "browser-find", find, close));
         assertNotNull(parse("browser", "browser-find", find, close, next, previous));
         assertNull(parse("browser", "browser-menu", find));
-        assertNotNull(parse("browser", "browser-menu", button("Find in page")));
+        var browserMenu = parse("browser", "browser-menu", button("Find in page"));
+        assertNotNull(browserMenu);
+        String question = "Which menu is visible?";
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls(question, true));
+        var read = AlphaIpcContract.screenRead(question);
+        assertEquals("Browser menu is open.", browserMenu.summary(read, "Browser"));
         var retry = button("Retry");
         assertNull(parse("browser", "browser-page", retry));
         assertNull(parse("browser", "browser-library", retry));
@@ -760,7 +768,9 @@ public final class NativeAppScreensTest {
         var chrome = button("Menu");
         var local = button("Reload");
         assertNull(parse("browser", "browser-page", local));
-        var page = screen(parse("browser", "browser-page", chrome, local));
+        var offer = parse("browser", "browser-page", chrome, local);
+        assertEquals(AlphaNativeScreen.MENU_UNAVAILABLE, offer.summary(read, "Browser"));
+        var page = screen(offer);
         assertEquals(1, page.getJSONArray("controls").length());
         assertFalse(page.toString().contains("Reload"));
         assertNull(parse("browser", "browser-page", chrome, field("Reload")));

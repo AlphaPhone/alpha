@@ -9622,13 +9622,14 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && consent.getAsBoolean()
             && revision == composerRevision && !controlActive && !protectedForeground && origin.equals(chatOrigin());
         if (read) {
-            assist.describe(screenRead, live, shown -> {
+            BooleanSupplier sheet = readVisit();
+            assist.describe(screenRead, () -> sheet.getAsBoolean() && consent.getAsBoolean() && !protectedForeground, shown -> {
                 if (!live.getAsBoolean()) return;
                 var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
                 boolean available = observation != null && "browser".equals(observation.optString("view"))
                     && shown.current().getAsBoolean() && !shown.summary().isBlank();
                 showLocalAssistantReply(screenRead.reply(available ? shown.summary()
-                    : "Browser controls aren’t available on this screen."), speakReply);
+                    : "Browser controls aren’t available on this screen."), speakReply, available ? shown.current() : null);
             });
         } else {
             assist.browserControl(command, live, reply -> showLocalAssistantReply(reply, speakReply));
@@ -9666,11 +9667,15 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void showLocalAssistantReply(String text, boolean speakReply) {
+        showLocalAssistantReply(text, speakReply, null);
+    }
+
+    private void showLocalAssistantReply(String text, boolean speakReply, BooleanSupplier screenCurrent) {
         appendMessageBubble(false, text);
         scrollToLatestMessage();
         if (speakReply) {
             AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, true);
-            if (!chatClient.speakText(text)) {
+            if (!chatClient.speakText(text, screenCurrent)) {
                 AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
             }
         }
@@ -9807,8 +9812,10 @@ public final class AlphaFloatingOverlayController implements
         String text = request.trim();
         boolean read = "What controls are on the Ask Alpha sheet?".equalsIgnoreCase(text)
             || "What controls are on the Ask Alpha sheet".equalsIgnoreCase(text);
-        boolean hide = "Hide Ask Alpha".equalsIgnoreCase(text) || "Press Hide Ask Alpha".equalsIgnoreCase(text);
-        if (!read && !hide && !text.regionMatches(true, 0, "Press ", 0, 6)) return false;
+        var named = AlphaIpcContract.namedScreenRequest(text);
+        String pressed = named == null ? "" : java.util.Objects.toString(named.group(1), "");
+        boolean hide = "Hide Ask Alpha".equalsIgnoreCase(text) || "Hide Ask Alpha".equalsIgnoreCase(pressed);
+        if (!read && !hide && pressed.isEmpty()) return false;
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         if (read) {
             if (source == Submission.SUGGESTED || !pendingAttachments.isEmpty() || !clearSheetCommand(visit, request)) return true;
@@ -9827,9 +9834,9 @@ public final class AlphaFloatingOverlayController implements
             scrollToLatestMessage();
             return true;
         }
-        int end = text.length() - SHEET_SUFFIX.length();
-        boolean scoped = end > 6 && text.regionMatches(true, end, SHEET_SUFFIX, 0, SHEET_SUFFIX.length());
-        String name = hide ? "" : text.substring(6, scoped ? end : text.length());
+        int end = pressed.length() - SHEET_SUFFIX.length();
+        boolean scoped = end > 0 && pressed.regionMatches(true, end, SHEET_SUFFIX, 0, SHEET_SUFFIX.length());
+        String name = scoped ? pressed.substring(0, end) : pressed;
         if (name.regionMatches(true, 0, HISTORY_POSITION, 0, HISTORY_POSITION.length())) {
             if (source == Submission.TYPED && (scoped || !hasAppBehindSheet())) pressHistoryRow(visit, name, request);
             return true;

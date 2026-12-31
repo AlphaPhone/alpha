@@ -308,6 +308,7 @@ final class AlphaNativeScreen {
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
     static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
     static final String TAB_UNAVAILABLE = "I can’t tell which tab is selected here.";
+    static final String MENU_UNAVAILABLE = "I can’t tell which menu is open here.";
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
@@ -342,10 +343,13 @@ final class AlphaNativeScreen {
             String command = request.trim();
             if (AlphaIpcContract.isExplicitScreenRead(command)
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
+            var named = AlphaIpcContract.namedScreenRequest(command);
+            String target = named == null ? null : named.group(1);
+            if (target == null) return null;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
                 if (navigation.control == null) continue;
                 String scope = navigation.appOnly() ? ASSISTANT_SCOPE : "";
-                if (("Press " + navigation.control.label() + scope).equalsIgnoreCase(command)) return navigation;
+                if ((navigation.control.label() + scope).equalsIgnoreCase(target)) return navigation;
             }
             return null;
         }
@@ -937,6 +941,14 @@ final class AlphaNativeScreen {
             Map.entry(NATIVE_PHONE_RECENTS, "Recent calls"), Map.entry(NATIVE_PHONE_CONTACTS, "Phone contacts"),
             Map.entry(NATIVE_PHONE_KEYPAD, "Keypad"), Map.entry(NATIVE_PHONE_VOICEMAIL, "Voicemail"),
             Map.entry("photos-all", "Photo library"), Map.entry("photos-videos", "Videos"), Map.entry("photos-albums", "Albums"));
+        private static final Set<String> MENU_LAYERS = Set.of(
+            "launcher-home-menu", "browser-menu", "clock-options", "clock-city-options",
+            "files-tools", "files-preview-actions", "files-preview-options",
+            "inbox-menu", "inbox-options", "inbox-message-actions",
+            NATIVE_NOTES_OPTIONS, NATIVE_NOTE_OPTIONS, "notes-options", "notes-editor-actions", "notes-detail-actions",
+            "photos-tools", "photos-albums-tools", "photos-album-tools", "photos-selection-tools", "photos-viewer-actions",
+            REMINDERS_FILTERS, "reminders-sort-filter", "slack-menu", "slack-options", "slack-conversation-options",
+            "telegram-menu", "telegram-options", "telegram-chat-options");
 
         String text() {
             return title == null ? labels : title;
@@ -944,6 +956,7 @@ final class AlphaNativeScreen {
 
         String localAssistantSummary(ScreenRead read) {
             if (read == ScreenRead.SELECTED_TAB) return TAB_UNAVAILABLE;
+            if (read == ScreenRead.OPEN_MENU) return MENU_UNAVAILABLE;
             String panel = switch (layer) {
                 case ASSISTANT_CHAT -> "Chat";
                 case ASSISTANT_ATTACH -> "Actions";
@@ -963,6 +976,10 @@ final class AlphaNativeScreen {
 
         String summary(ScreenRead read, String app) {
             if (read == ScreenRead.SELECTED_TAB) return tabSummary(app);
+            if (read == ScreenRead.OPEN_MENU) {
+                return layer.startsWith(view + "-") && MENU_LAYERS.contains(layer) && title != null && !title.isBlank()
+                    ? title + " is open." : MENU_UNAVAILABLE;
+            }
             if (read == ScreenRead.TIMER_PRESETS && "clock".equals(view)) {
                 var durations = new ArrayList<String>();
                 if ("clock-timer".equals(layer) || "clock-timers".equals(layer)) {

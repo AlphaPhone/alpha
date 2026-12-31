@@ -2799,6 +2799,9 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void readsNativeBrowserControlsOnlyOnTheirMountedLayer() throws Exception {
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are visible", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which menu is open?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What menu is in front right now?", false));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Which menu is open and press Library", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which fields are visible?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What fields can I edit on this screen?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields", true));
@@ -4164,6 +4167,10 @@ public final class AlphaFloatingOverlayControllerTest {
             var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", entry.getValue(), "button", label)), 1);
             assertEquals(Set.of(offer.layer()), press.layers());
             assertTrue(offer.actions().containsKey(press.control()));
+            assertEquals(press, AlphaNativeScreen.AssistantCommand.parse("Please tap " + label + " in the Assistant app"));
+            assertEquals(press, AlphaNativeScreen.AssistantCommand.parse("Click " + label + " in the Assistant app"));
+            assertNull(AlphaNativeScreen.AssistantCommand.parse("Tap " + label + " on the Ask Alpha sheet"));
+            assertNull(AlphaNativeScreen.AssistantCommand.parse("Tap " + label + " in the Assistant app and press Send"));
             assertNull(AlphaNativeScreen.AssistantCommand.parse("Press " + label));
         }
         var field = nativeAction("assistant", "assistant-search", "field", "Search messages");
@@ -5068,6 +5075,8 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(resting.contains("See screen is on."));
                 submit.accept("Press Talk" + onSheet);
                 submit.accept("Press Send" + onSheet);
+                submit.accept("Please tap Talk" + onSheet);
+                submit.accept("Click Send" + onSheet);
                 assertEquals(afterRecognition, voiceCalls.size());
 
                 View expand = root.findViewById(R.id.alpha_overlay_expand);
@@ -5086,6 +5095,10 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(expanded.contains("Close attachments"));
                 assertFalse(expanded.contains("Add attachment"));
                 submit.accept("Press Close attachments" + onSheet);
+                assertFalse(panel.isShown());
+                submit.accept("Please tap Add attachment" + onSheet);
+                assertTrue(panel.isShown());
+                submit.accept("Click Close attachments" + onSheet);
                 assertFalse(panel.isShown());
                 keepPrivate.accept("Press Search" + onSheet);
                 keepPrivate.accept("Press New chat" + onSheet);

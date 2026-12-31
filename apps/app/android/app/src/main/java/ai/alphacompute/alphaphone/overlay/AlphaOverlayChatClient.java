@@ -2611,7 +2611,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             var calendarRead = listener.captureCalendarRead();
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
             boolean readingScreen = !hasUserAttachments && screenRead.forAnyApp();
-            boolean readingTab = readingScreen && screenRead == AlphaIpcContract.ScreenRead.SELECTED_TAB;
+            boolean readingSection = readingScreen && (screenRead == AlphaIpcContract.ScreenRead.SELECTED_TAB
+                || screenRead == AlphaIpcContract.ScreenRead.OPEN_MENU);
             boolean readingPresets = !hasUserAttachments && screenRead == AlphaIpcContract.ScreenRead.TIMER_PRESETS
                 && notes != null && coreScreen != null && "clock".equals(coreScreen.viewAtSubmission());
             NamedPhoneUse named = hasUserAttachments ? null : namedPhoneUse(prompt);
@@ -2620,8 +2621,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(screenRead.reply("Turn on See screen to describe the active app screen."), speakReply, turnCurrent);
                 return;
             }
-            if (readingTab && (notes == null || coreScreen == null || coreScreen.viewAtSubmission() == null || nativePage)) {
-                finishLocal(AlphaNativeScreen.TAB_UNAVAILABLE, speakReply, turnCurrent);
+            if (readingSection && (notes == null || coreScreen == null || coreScreen.viewAtSubmission() == null || nativePage)) {
+                finishLocal(screenRead == AlphaIpcContract.ScreenRead.OPEN_MENU ? AlphaNativeScreen.MENU_UNAVAILABLE
+                    : AlphaNativeScreen.TAB_UNAVAILABLE, speakReply, turnCurrent);
                 return;
             }
             if (readingScreen && notes == null && (screen == null || !screen.canShare())) {
@@ -2634,7 +2636,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(screenRead.reply(unsupported), speakReply, turnCurrent);
                 return;
             }
-            if (readingScreen && !readingTab && screen != null && screen.canShare()
+            if (readingScreen && !readingSection && screen != null && screen.canShare()
                 && (nativePage || (!screen.ownedDirectActionApp
                     && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())))) {
                 String observed = readExternalScreen(screen, screenRead, leaseSourceCurrent, reveal);
@@ -2649,7 +2651,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     && coreScreen.current().getAsBoolean() && coreScreen.admittedOwnedApp().getAsBoolean();
                 var shown = readNativeOffer(notes, current, CONTROL_TIMEOUT_MS);
                 if (closed.get() || !turnCurrent.getAsBoolean()) return;
-                String requestedView = readingPresets || readingTab ? coreScreen.viewAtSubmission() : null;
+                String requestedView = readingPresets || readingSection ? coreScreen.viewAtSubmission() : null;
                 var observed = requestedView != null && shown != null ? shown.metadata().optJSONObject("screen") : null;
                 boolean visible = shown != null && current.getAsBoolean()
                     && shown.current().getAsBoolean() && !shown.summary().isBlank()
@@ -5120,7 +5122,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     boolean speakText(String text) {
-        return speakText(text, false, () -> true, null, null);
+        return speakText(text, null);
+    }
+
+    boolean speakText(String text, BooleanSupplier screenCurrent) {
+        return speakText(text, false, () -> true, null, screenCurrent);
     }
 
     // spec/app/voice/index.md, "Story: Hold a spoken conversation"
