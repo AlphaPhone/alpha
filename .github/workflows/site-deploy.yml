@@ -66,6 +66,11 @@ jobs:
           test -s og.png
           test -s terms.html
           test -s privacy.html
+          test -s solutions.html
+          test -s articles.html
+          test -s 404.html
+          grep -Fq '<loc>https://alphaphone.dev/solutions/custom-android-os</loc>' sitemap.xml
+          grep -Fq 'href="/#contact"' solutions/custom-android-os.html
           test -s _worker.js
           jq -e '.include == ["/api/inquiries"]' _routes.json
       - name: Deploy to Cloudflare Pages
