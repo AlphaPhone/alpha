@@ -443,7 +443,11 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     card = undefined;
     await prompt("open-snooze", "Press the Snooze duration button", openSnooze);
     const buttonLease = lease;
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "open-snooze" && kind === "finished")?.text).toBe("Done."), 60_000);
+    const opened = () => replies.find(({ id, kind }) => id === "open-snooze" && kind !== "preview");
+    await onScreen(() => expect(opened() ?? reviewing.card()).toBeDefined(), 60_000);
+    expect({ reply: opened(), review: reviewing.card() }).toEqual({
+      reply: { id: "open-snooze", kind: "finished", text: "Done." }, review: undefined,
+    });
     expect([snooze, chooserOpen]).toEqual(["10m", true]);
     expect(actions.slice(beforePicker)).toEqual([
       { lease: fieldLease, label: snoozeLabel, role: "field", value: "10m" },
