@@ -568,6 +568,11 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   expect(await ask("Press Open tab in position 3")).toContain("couldn’t find");
   await control("br-tab-select-tab-4").click();
   const search = control("browser-newtab-search");
+  await submit("Could you please type tea  with roses into the Search Google or type a URL field");
+  expect(await search.inputValue()).toBe("tea  with roses");
+  expect(await offer()).not.toContain("roses");
+  await submit("Press Clear search");
+  expect(await search.inputValue()).toBe("");
   await search.fill("https://docs.elizaos.ai/vibestack");
   await search.press("Enter");
   await submit("Press Tabs");

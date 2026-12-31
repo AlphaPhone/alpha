@@ -9528,7 +9528,7 @@ public final class AlphaFloatingOverlayController implements
         if (!local && !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(foregroundPackage)
             && (source == null || !AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(source.packageName))) return false;
         String text = request.stripLeading();
-        var named = AlphaOverlayChatClient.namedPhoneUse(text);
+        var named = AlphaNativeScreen.BrowserCommand.localRequest(text);
         boolean fill = named != null && "fill".equals(named.kind());
         boolean speakReply = submission == Submission.SPOKEN;
         boolean alone = pendingAttachments.isEmpty() && submission != Submission.SUGGESTED;

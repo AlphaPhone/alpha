@@ -527,8 +527,24 @@ function sensitiveBrowserDraft(value) {
     /\p{Nd}{13,}/u.test(text.replace(/[\s\p{Pd}.]/gu, ""));
 }
 
-P.acceptBrowserFill = (label, value) => [HOME_SEARCH, "Address", "Find in page"].includes(label) &&
-  typeof value === "string" && value.length <= 4000 && !!value.trim() && !/[\r\n]/.test(value) && !sensitiveBrowserDraft(value);
+const browserFields = [HOME_SEARCH, "Address", "Find in page"];
+const destination = "(?:(?:the|my|this) )?(" + browserFields.join("|") + ")(?: field)?";
+const browserFill = new RegExp("^fill " + destination + " with (\\S.*)$", "iu");
+const browserType = new RegExp("^(?:type|enter) (\\S(?:.*?\\S)?) in(?:to)? " + destination + "$", "iu");
+const draftTarget = new RegExp("^(?:fill " + destination + " with(?!\\p{L})|(?:type|enter).*? in(?:to)? " + destination + "(?!\\p{L}))", "iu");
+P.acceptBrowserFill = (label, value) => browserFields.includes(label) &&
+  typeof value === "string" && value.length <= 4000 && !!value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && !sensitiveBrowserDraft(value);
+
+P.browserDraft = text => {
+  const command = words => words.trimStart().replace(/^(?:(?:can|could|would) you (?:please )?|please,? )/iu, "");
+  if (!draftTarget.test(command(text.replace(/[\p{Z}\p{Cc}]+/gu, " ")))) return;
+  const fill = browserFill.exec(command(text));
+  const typed = fill ? undefined : browserType.exec(command(text));
+  if (typed && /["“”]| in(?:to)? |\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\b/iu.test(typed[1])) return null;
+  const label = browserFields.find(field => field.toLowerCase() === (fill?.[1] ?? typed?.[2])?.toLowerCase());
+  const value = fill?.[2] ?? typed?.[1];
+  return P.acceptBrowserFill(label, value) ? { label, value } : null;
+};
 
 function nativePageAllowed(tab, page) {
   if (tab.status !== "shown" || tab.history[tab.historyIdx] !== tab.url || !page?.https || page.sensitive || page.isLogin) return false;

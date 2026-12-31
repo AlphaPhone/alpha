@@ -1130,7 +1130,7 @@ function bootPrototype(config = {}) {
     };
     const { el, label } = target;
     const unreviewedField = videoPosition || (S.view === "Notes" && seen.title === "Note editor") ||
-      ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
+      ["Phone", "Messages", "Telegram", "Slack", "Browser"].includes(S.view);
     const opensMail = el.dataset.act === "inbox-open-msg";
     const timer = S.view === "Clock" && seen.page.dataset.protoId === "view-clock-new-timer" && S.clk.newTimerPage;
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))

@@ -415,12 +415,34 @@ final class AlphaNativeScreen {
 
     record BrowserCommand(Control control, String value) {
         private static final List<String> FIELD_PREFIXES = List.of("", "the ", "my ", "this ");
-        private static final List<String> FIELD_SUFFIXES = List.of("", " field");
+        private static final List<String> FIELD_SUFFIXES = List.of(" field", "");
         private static final Pattern BUTTON = Pattern.compile("(?i)(?:the )?(.+?) button");
         private static final Pattern SPACING = Pattern.compile("[\\p{Z}\\p{Cc}]+");
+        private static final Pattern POLITE = Pattern.compile("(?i)^(?:(?:can|could|would) you (?:please )?|please,? )(?=fill |type |enter )");
+        private static final Pattern TYPING = Pattern.compile("(?i)(?:type|enter) ");
+        private static final Pattern DESTINATION = Pattern.compile("(?i) in(?:to)? ((?:" + String.join("|", FIELD_PREFIXES)
+            + ")(?:" + String.join("|", BROWSER.layers().values().stream().flatMap(Set::stream)
+                .filter(control -> "field".equals(control.role())).map(control -> Pattern.quote(control.label())).toList())
+            + ")(?:" + String.join("|", FIELD_SUFFIXES) + "))(?!\\p{L})");
+        private static final Pattern UNSAFE_LITERAL = Pattern.compile(
+            "(?i)^\\p{Z}|\\p{Z}$|[\\p{Cc}\\p{Zl}\\p{Zp}\"“”]| in(?:to)? "
+                + "|\\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\\b");
+
+        static AlphaOverlayChatClient.NamedPhoneUse localRequest(String request) {
+            String command = POLITE.matcher(request).replaceFirst("");
+            var typing = TYPING.matcher(command);
+            if (!typing.lookingAt()) return AlphaOverlayChatClient.namedPhoneUse(command);
+            var destination = DESTINATION.matcher(command);
+            if (!destination.find() || destination.end() != command.length() || destination.start() <= typing.end()
+                || destination.start() - typing.end() > MAX_FIELD_LENGTH) return null;
+            String value = command.substring(typing.end(), destination.start());
+            if (UNSAFE_LITERAL.matcher(value).find()) return null;
+            return new AlphaOverlayChatClient.NamedPhoneUse("fill", destination.group(1), value);
+        }
 
         static boolean targetsDraft(String request) {
-            String normalized = SPACING.matcher(request).replaceAll(" ");
+            String normalized = POLITE.matcher(SPACING.matcher(request).replaceAll(" ").stripLeading()).replaceFirst("");
+            if (TYPING.matcher(normalized).lookingAt()) return DESTINATION.matcher(normalized).find();
             for (var controls : BROWSER.layers().values()) {
                 for (Control control : controls) {
                     if (!"field".equals(control.role())) continue;
