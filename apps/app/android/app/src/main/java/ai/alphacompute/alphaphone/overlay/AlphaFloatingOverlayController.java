@@ -9468,8 +9468,14 @@ public final class AlphaFloatingOverlayController implements
             Toast.makeText(appContext, R.string.alpha_overlay_toast_draft_wrong_session, Toast.LENGTH_SHORT).show();
             return;
         }
-        String request = answer != null ? answer.value()
-            : inputField.getText() == null ? "" : inputField.getText().toString();
+        if (answer != null) {
+            closeAttachMediaSheet();
+            closeExpandedMessageActions();
+            clearVoiceInterimBubble();
+            dispatchTurnSubmission(answer.value().trim(), source, "", List.of(), answer.offer().scope(), answer, null);
+            return;
+        }
+        String request = inputField.getText() == null ? "" : inputField.getText().toString();
         String text = request.trim();
         if (text.isEmpty() && pendingAttachments.isEmpty()) return;
         boolean typed = source == Submission.TYPED && pendingAttachments.isEmpty();
@@ -9490,10 +9496,6 @@ public final class AlphaFloatingOverlayController implements
         closeAttachMediaSheet();
         closeExpandedMessageActions();
         clearVoiceInterimBubble();
-        if (answer != null) {
-            dispatchTurnSubmission(text, source, "", List.of(), answer.offer().scope(), answer, null);
-            return;
-        }
 
         List<AlphaOverlayAttachments.AttachmentItem> sentAttachments = List.copyOf(pendingAttachments);
         String sentQuote = quotedMessageText;
@@ -9548,6 +9550,11 @@ public final class AlphaFloatingOverlayController implements
         updateComposerActionButton();
         updatePillAppearance();
         scrollToLatestMessage();
+        if (answer != null) {
+            chatClient.sendChoice(text, sent.owner());
+            updateSheetComposerMode();
+            return;
+        }
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
         BooleanSupplier permitted = currentAssistConsent(visit);
         AlphaOverlayChatClient.NotesReader notes = visit == null ? null : (current, reply) ->

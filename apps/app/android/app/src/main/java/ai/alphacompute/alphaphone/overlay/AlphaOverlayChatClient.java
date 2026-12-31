@@ -553,7 +553,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile Object reviewVisit = new Object();
     private record PendingConversation(AlphaHeadlessViewOpenHandler.ViewOrigin launch, String handed, String fork) {}
     private record TurnSource(AlphaHeadlessViewOpenHandler.ViewOrigin launch, PendingConversation pending,
-        AlphaAgentService.Session requestedBy) {}
+        AlphaAgentService.Session requestedBy, boolean choice) {}
     private final AtomicReference<PendingConversation> pendingConversation = new AtomicReference<>();
     private volatile boolean freshConversation;
     private volatile CompletedPair completedPair;
@@ -1467,6 +1467,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         Supplier<Runnable> reveal,
         AlphaAgentService.Session requestedBy
     ) {
+        submit(rawPrompt, screen, seeScreen, speakReply, notes, coreScreen, userAttachments, quotedText,
+            leaseSourceCurrent, reveal, requestedBy, false);
+    }
+
+    void sendChoice(String text, AlphaAgentService.Session owner) {
+        submit(text, null, false, false, null, null, List.of(), "", null, null, owner, true);
+    }
+
+    private void submit(String rawPrompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply,
+        NotesReader notes, CoreScreenAccess coreScreen, List<AlphaOverlayAttachments.AttachmentItem> userAttachments,
+        String quotedText, BooleanSupplier leaseSourceCurrent, Supplier<Runnable> reveal,
+        AlphaAgentService.Session requestedBy, boolean choice) {
         if (closed.get()) return;
         String prompt = rawPrompt == null ? "" : rawPrompt.trim();
         List<AlphaOverlayAttachments.AttachmentItem> safeAttachments =
@@ -1475,7 +1487,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (prompt.isEmpty() && safeAttachments.isEmpty()) return;
         var staged = pendingConversation.get();
         var launch = staged == null ? new AlphaHeadlessViewOpenHandler.ViewOrigin(channelSupplier.get()) : staged.launch();
-        var submission = new TurnSource(launch, staged, requestedBy);
+        var submission = new TurnSource(launch, staged, requestedBy, choice);
         cancelActiveTurn();
         long turnGen = activeTurnGeneration.incrementAndGet();
         var voice = speakReply ? new SpokenTurn() : null;
@@ -2601,7 +2613,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     ) {
         if (!turnCurrent.getAsBoolean()) return;
         var requestedBy = submission.requestedBy();
-        var screenRead = AlphaIpcContract.screenRead(prompt);
+        var screenRead = submission.choice() ? AlphaIpcContract.ScreenRead.NONE : AlphaIpcContract.screenRead(prompt);
         try {
             if (submission.pending() != pendingConversation.get()
                 || (requestedBy != null && !requestedBy.equals(servingSession.get()))
@@ -2609,14 +2621,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 refuseReplacedTurn(submission, turnCurrent);
                 return;
             }
-            var calendarRead = listener.captureCalendarRead();
+            var calendarRead = submission.choice() ? null : listener.captureCalendarRead();
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
             boolean readingScreen = !hasUserAttachments && screenRead.forAnyApp();
             boolean readingSection = readingScreen && (screenRead == AlphaIpcContract.ScreenRead.SELECTED_TAB
                 || screenRead == AlphaIpcContract.ScreenRead.OPEN_MENU);
             boolean readingPresets = !hasUserAttachments && screenRead == AlphaIpcContract.ScreenRead.TIMER_PRESETS
                 && notes != null && coreScreen != null && "clock".equals(coreScreen.viewAtSubmission());
-            NamedPhoneUse named = hasUserAttachments ? null : namedPhoneUse(prompt);
+            NamedPhoneUse named = hasUserAttachments || submission.choice() ? null : namedPhoneUse(prompt);
             boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
             boolean nativePage = seeScreen && browser && screen.canShare();
             boolean controlRequest = named != null || !hasUserAttachments && !browser && quotedText.isEmpty()
@@ -2692,6 +2704,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (submission.pending() != pendingConversation.get() || (channelReady && !initial.equals(origin))
                 || (requestedBy != null && (requestedBy.epoch() != epoch || !requestedBy.equals(servingSession.get())))) {
                 refuseReplacedTurn(submission, turnCurrent);
+                return;
+            }
+            if (submission.choice()) {
+                String convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos, submission.pending());
+                if (!continueScreenTurn(turnCurrent, origin)) return;
+                if (convId.isEmpty()) {
+                    notifyAssistantError(AGENT_STARTING_UP);
+                    return;
+                }
+                JSONObject answer = turnPayload(prompt, new JSONObject(), "", new JSONArray());
+                attachAskBeforeActingMetadata(answer, true);
+                answer.put("clientMessageId", UUID.randomUUID().toString());
+                streamPlainTurn(turnGen, channel, convId, answer, prompt, false, requestedBy);
                 return;
             }
             BooleanSupplier consent = () -> turnCurrent.getAsBoolean() && seeScreen && listener.isSeeScreenEnabled()
@@ -2836,11 +2861,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     attachAskBeforeActingMetadata(owned, askBeforeActing || askBeforeActingSupplier.getAsBoolean());
                     owned.put("clientMessageId", clientMessageId);
                     if (!continueScreenTurn(turnCurrent, origin)) return;
-                    if (screenOwner == null || screenOwner.epoch() != epoch || !screenOwner.equals(servingSession.get())) {
-                        throw new OwnerChanged();
-                    }
-                    streamTurnInternal(turnGen, channel, convId, owned.toString().getBytes(StandardCharsets.UTF_8),
-                        Map.of(), null, speakReply, new StreamedReply(prompt), CHAT_TIMEOUT_MS, false, null, null, screenOwner);
+                    streamPlainTurn(turnGen, channel, convId, owned, prompt, speakReply, screenOwner);
                     return;
                 }
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
@@ -3826,6 +3847,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     void streamTurn(AgentChannel channel, String convId, byte[] body, ScreenSnapshot screen, boolean speakReply,
         StreamedReply reply, long timeoutMs, BooleanSupplier leaseSourceCurrent) throws Exception {
         streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, leaseSourceCurrent, null, null);
+    }
+
+    private void streamPlainTurn(long turnGen, AgentChannel channel, String convId, JSONObject payload, String prompt,
+        boolean speakReply, AlphaAgentService.Session owner) throws Exception {
+        if (owner == null || owner.epoch() != conversationEpoch || !owner.equals(servingSession.get())) throw new OwnerChanged();
+        streamTurnInternal(turnGen, channel, convId, payload.toString().getBytes(StandardCharsets.UTF_8),
+            Map.of(), null, speakReply, new StreamedReply(prompt), CHAT_TIMEOUT_MS, false, null, null, owner);
     }
 
     private StreamTurnResult streamTurnInternal(
