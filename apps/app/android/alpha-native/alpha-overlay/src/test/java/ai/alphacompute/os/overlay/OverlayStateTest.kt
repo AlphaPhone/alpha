@@ -846,6 +846,7 @@ class OverlayStateTest {
             "Describe the screen", "What do you see?", "Please click Next", "Fill Message Alpha with text",
             "List the visible fields",
             "Fill Message Alpha with  private draft", "Please fill Message Alpha on the Ask Alpha sheet with  private draft",
+            "Type Tokyo into the Search cities field", "Could you please enter private words in the Title field",
             "Fill Message Alpha on the Ask Alpha sheet with: private draft", "Fill Message Alpha with\tprivate draft",
         )) {
             val turn = choiceTurn.copy(answer = choiceTurn.answer.replace("Yes share=Yes", "$command=Skip"))

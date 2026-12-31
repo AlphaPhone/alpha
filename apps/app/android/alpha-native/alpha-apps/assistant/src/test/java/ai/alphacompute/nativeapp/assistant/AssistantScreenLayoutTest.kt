@@ -199,6 +199,7 @@ class AssistantScreenLayoutTest {
         val transport = liveChoices()
         for (command in listOf(
             "Please describe this screen", "Press Next", "Please fill Search with private words",
+            "Type Tokyo into the Search cities field", "Could you please enter private words in the Title field",
             "Please fill Message Alpha on the Ask Alpha sheet with  private draft", "Fill Message Alpha with: private draft",
         )) {
             val turn = choiceTurn.copy(text = choiceText.replace("Send now=Share", "$command=Skip this"))
