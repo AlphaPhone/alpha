@@ -292,7 +292,7 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
     fun field(label: String, action: suspend (String) -> Boolean?): ScreenControl.Field? =
         ScreenControl.Field(label, fill = action).takeIf { label in frame.mounts }
 
-    val controls = when (val page = frame.page) {
+    val controls: List<ScreenControl> = when (val page = frame.page) {
         is ClockScreenPage.Snooze -> buildList {
             if (CLOSE_SNOOZE_LABEL !in frame.mounts) return null
             fun choose(label: String, minutes: Int?) = ScreenControl.Button(label) {
