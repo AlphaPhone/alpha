@@ -20,8 +20,12 @@ export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail"
   Partial<Pick<InboxDraftClashProps, "onRestoreMine" | "onUseSaved">> & {
     /** How the draft began, which is the screen's one title. */
     kind: keyof typeof titles;
-    thin?: { readonly backLayer?: string; readonly response?: never }
-      | { readonly backLayer?: never; readonly response: { readonly subject: RefCallback<HTMLInputElement>; readonly text: RefCallback<HTMLTextAreaElement> } };
+    thin?: {
+      readonly backLayer?: string;
+      readonly copies: RefCallback<HTMLButtonElement>;
+      readonly subject: RefCallback<HTMLInputElement>;
+      readonly text: RefCallback<HTMLTextAreaElement>;
+    };
     /** The accounts the message may be sent from. */
     accounts: InboxAccount[];
     /** The account it is sent from. */
@@ -99,7 +103,9 @@ export function InboxComposer({
   onRestoreMine, onUseSaved, notice, onNoticeAction, onTurnOnSending, outcome, storage, onReloadStorage, keeping, gmail, sent, describeCopy, onKeepAgain, onSend, onSaveToGmail, onCheckCopy, onDeleteGmailCopy, onSetAside, onDiscard,
 }: InboxComposerProps) {
   const [more, setMore] = useState(false);
-  const showMore = more || cc.recipients.length > 0 || bcc.recipients.length > 0 || cc.value !== "" || bcc.value !== "";
+  const hasCopies = cc.recipients.length > 0 || bcc.recipients.length > 0 || cc.value !== "" || bcc.value !== "";
+  const showMore = more || hasCopies;
+  const response = thin && kind !== "new";
   const menu = onSaveToGmail || onCheckCopy || onDeleteGmailCopy || onDiscard;
   const unsure = describeCopy && notice === "gmailCopyUnknown";
   return (
@@ -149,7 +155,9 @@ export function InboxComposer({
               {...to}
               trailing={<>
                 {onContacts ? <button type="button" aria-label="Choose contacts" aria-expanded={contactsOpen} onClick={onContacts} className={inboxLineButton}><UserRound aria-hidden /></button> : null}
-                <button type="button" aria-label="Cc and Bcc" aria-expanded={showMore} disabled={cc.recipients.length > 0 || bcc.recipients.length > 0 || cc.value !== "" || bcc.value !== ""} onClick={() => setMore(!more)} className={inboxLineButton}><ChevronDown aria-hidden /></button>
+                <button type="button" aria-label="Cc and Bcc" aria-expanded={showMore} disabled={hasCopies}
+                  ref={hasCopies ? undefined : thin?.copies} data-alpha-suite-control={thin && !hasCopies ? "" : undefined}
+                  onClick={() => setMore(!more)} className={inboxLineButton}><ChevronDown aria-hidden /></button>
               </>}
             />
             {contactsStatus ? <p role="status" className="py-2 text-sm text-muted-foreground">{contactsStatus}</p> : null}
@@ -176,8 +184,9 @@ export function InboxComposer({
             <InboxDraftStatus keeping={keeping} gmail={gmail} sent={sent} onRetry={onKeepAgain} describeCopy={!!describeCopy && !unsure} />
             <input
               aria-label="Subject"
-              ref={thin?.response?.subject}
-              data-screen-value-withheld={thin?.response ? "" : undefined}
+              ref={thin?.subject}
+              data-screen-value-withheld={response ? "" : undefined}
+              data-consequence={response ? "destructive" : undefined}
               data-alpha-suite-control={thin ? "" : undefined}
               placeholder="Subject"
               value={subject}
@@ -198,8 +207,9 @@ export function InboxComposer({
             <div className="flex min-h-41 flex-1 flex-col">
               <textarea
                 aria-label="Message"
-                ref={thin?.response?.text}
-                data-screen-value-withheld={thin?.response ? "" : undefined}
+                ref={thin?.text}
+                data-screen-value-withheld={response ? "" : undefined}
+                data-consequence={response ? "destructive" : undefined}
                 data-alpha-suite-control={thin ? "" : undefined}
                 placeholder="Message"
                 value={text}

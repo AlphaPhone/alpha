@@ -369,14 +369,18 @@ function prepareField(view: string, layer: string, live: SuiteControl, value: st
   if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return null;
   const owned = prepareOwnedScreenFill(live.element, value);
   if (owned === null) return null;
-  if (view === "inbox" && inboxResponses.has(layer)) {
-    if (!reviewed || !owned || (hasLineFeedOrTab && live.control.label !== "Message")) return null;
+  if (view === "inbox" && (layer === "inbox-compose" || inboxResponses.has(layer))) {
+    const message = live.control.label === "Message";
+    if (!owned?.retainedField || (hasLineFeedOrTab && !message)
+      || (!reviewed && (layer !== "inbox-compose" || (!message && live.control.label !== "Subject")))) return null;
   } else if (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n"))) return null;
   if (view === "messages" && reviewed && !owned?.retainedField) return null;
   return owned;
 }
 
 function ownerReviewConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "inbox" && (layer === "inbox-compose" || inboxResponses.has(layer)) && role === "field"
+    && (label === "To" || label === "Cc" || label === "Bcc")) return "outward";
   if (view === "inbox" && inboxResponses.has(layer) && role === "field" && (label === "Subject" || label === "Message")) return "destructive";
   if (view === "inbox" && (layer === "inbox-search" || layer === "inbox-list") && role === "button"
     && /^Open email in position [1-9][0-9]{0,8}$/u.test(label)) return "destructive";

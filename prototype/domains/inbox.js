@@ -29,7 +29,7 @@ const OP_LABELS = {
 };
 
 function validEmail(addr) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(addr || "").trim());
+  return /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/u.test(addr);
 }
 
 function senderName(from) {
@@ -89,7 +89,7 @@ function createInboxState() {
       fileOffer: null, // null | { name, size, source: "Files"|"Photos" }
       suggestionOffer: null, // null | { text, from: "alpha"|"owner", source, tooLong }
       draft: {
-        id: "d-active",
+        id: "d-active", revision: 0,
         account: 1,
         to: ["maya@alphacompute.ai"],
         toInput: "",
@@ -215,8 +215,13 @@ function activeAccount(S) {
   return S.inbox.accounts.find((a) => a.id === S.inbox.selectedAccount) || null;
 }
 
-const responseTitles = { Reply: "Reply", ReplyAll: "Reply all", Forward: "Forward" };
-const responseFields = new Map([["inbox-draft-subject", "Subject"], ["inbox-draft-body", "Message"]]);
+const draftTitles = { Fresh: "New message", Reply: "Reply", ReplyAll: "Reply all", Forward: "Forward" };
+const draftFields = new Map([["inbox-draft-subject", "Subject"], ["inbox-draft-body", "Message"]]);
+const addressLines = new Map([["to", "To"], ["cc", "Cc"], ["bcc", "Bcc"]]);
+
+function copiesInUse(draft) {
+  return Boolean(draft.cc.length || draft.bcc.length || draft.ccInput || draft.bccInput);
+}
 
 function editDraftText(draft, field, value) {
   draft[field] = value;
@@ -224,26 +229,41 @@ function editDraftText(draft, field, value) {
   if (draft.revision !== undefined) draft.revision++;
 }
 
-P.captureInboxResponse = (S) => {
+P.captureInboxDraft = (S) => {
   const I = S.inbox;
   const { draft, composeKind } = I;
-  if (!I.composeOpen || !Object.hasOwn(responseTitles, composeKind)) return;
+  if (!I.composeOpen || !Object.hasOwn(draftTitles, composeKind)) return;
   const owner = P.reviewOwner(S);
   const account = activeAccount(S);
   const revision = draft.revision;
-  const title = responseTitles[composeKind];
+  const title = draftTitles[composeKind];
   return {
     title,
-    label: el => responseFields.get(el.dataset.input),
-    accepts: (label, value) => typeof value === "string" && value.length <= 4000
-      && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(label === "Message" ? value.replace(/[\n\t]/g, "") : value),
+    label: el => {
+      if (el.dataset.act === "inbox-toggle-copies" && !copiesInUse(draft)) return "Cc and Bcc";
+      if (el.dataset.input === "inbox-draft-rcpt") return addressLines.get(el.dataset.field);
+      return draftFields.get(el.dataset.input);
+    },
+    accepts: ({ el, label }, value) => {
+      if (typeof value !== "string" || value.length > 4000 ||
+          /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(label === "Message" ? value.replace(/[\n\t]/g, "") : value)) return false;
+      if (el.dataset.input !== "inbox-draft-rcpt" || value === "") return true;
+      if (!validEmail(value)) return false;
+      for (const line of addressLines.keys()) {
+        if (draft[line].includes(value) || line !== el.dataset.field && draft[line + "Input"] === value) return false;
+      }
+      return true;
+    },
     current: (edits = 0) => owner?.() && S.account.signedIn && !S.account.sheetOpen && S.sys.privacy.seeScreen
       && S.view === "Inbox" && S.inbox === I && I.composeOpen && I.composeKind === composeKind
       && account?.grant.read && activeAccount(S) === account && draft.account === account.id
       && I.draft === draft && draft.revision === revision + edits && draft.keeping === "kept" && draft.gmailSync === "none"
       && !draft.attachments.length && !draft.refusal && !draft.sendPending && !I.sendOutcome
       && !I.contactsPickerOpen && !I.discardConfirm && !I.draftReview && !I.fileOffer && !I.suggestionOffer,
-    review: (label, value) => {
+    review: ({ el, label }, value) => {
+      if (el.dataset.input === "inbox-draft-rcpt") {
+        return `Inbox · ${title}\n\n${value || "Leave the address blank."}\n\nThis edits the pending address. It won’t add a recipient or send the email.`;
+      }
       const change = composeKind === "Forward" && label === "Message"
         ? "This replaces the entire message, including the forwarded text."
         : "This replaces the field in the open draft.";
@@ -256,16 +276,20 @@ function renderComposer(S) {
   const I = S.inbox;
   const d = I.draft;
   const acc = I.accounts.find((a) => a.id === d.account) || I.accounts[0];
-  const titles = { Fresh: "New message", ...responseTitles, Saved: "Draft" };
   const canSendGrant = Boolean(acc && acc.grant.send);
   const hasInvalid = [...d.to, ...d.cc, ...d.bcc].some((a) => !validEmail(a));
-  const canSubmit = d.to.length > 0 && !hasInvalid && canSendGrant;
+  const unfinished = !P.nativeSuite && Boolean(d.toInput || d.ccInput || d.bccInput);
+  const canSubmit = d.to.length > 0 && !hasInvalid && !unfinished && canSendGrant;
 
   const untouched = I.composeKind === "Fresh" && !d.subject && !d.body && !d.attachments.length
     && !["to", "cc", "bcc"].some(field => d[field].length || d[field + "Input"]);
-  const response = !P.nativeSuite && Object.hasOwn(responseTitles, I.composeKind);
+  const webDraft = !P.nativeSuite && Object.hasOwn(draftTitles, I.composeKind);
+  const response = webDraft && I.composeKind !== "Fresh";
+  const copies = copiesInUse(d);
+  const showCopies = !webDraft || copies || Boolean(d.showCopies);
+  const replacement = response ? ' data-consequence="destructive"' : "";
   const nativeDraft = P.nativeSuite && !I.draftReview && !I.discardConfirm && !I.sendOutcome && !I.contactsPickerOpen;
-  const chipField = (field, label) => P.nativeSuite && field !== "bcc"
+  const chipField = (field, label = addressLines.get(field)) => P.nativeSuite && field !== "bcc"
     ? `<input class="field" aria-label="${label}" placeholder="${label}" value="${esc(d[field + "Input"] || d[field].join(", "))}" data-native-control="${label}" data-input="inbox-recipient" data-field="${field}" data-proto-id="compose-${field}-input" />`
     : `<div style="display:flex;flex-direction:column;gap:0.25rem">
     <div class="recipient-chips" data-proto-id="compose-field-${field}">
@@ -274,8 +298,11 @@ function renderComposer(S) {
         <span>${esc(addr)}</span>
         <button type="button" data-act="inbox-draft-rm-rcpt" data-field="${field}" data-idx="${i}" aria-label="Remove ${esc(addr)}" data-proto-id="compose-${field}-rm-${i}">${icon("x", "ico-xs")}</button>
       </span>`).join("")}
-      <input class="recipient-inline-input" type="email" aria-label="${label}" placeholder="${d[field].length ? "Add" : `${label} address`}" value="${esc(d[`${field}Input`] || "")}" data-input="inbox-draft-rcpt" data-field="${field}" data-enter="inbox-draft-commit-rcpt" data-proto-id="compose-${field}-input" />
+      <input class="recipient-inline-input" type="email" aria-label="${label}" placeholder="${d[field].length ? "Add" : `${label} address`}" value="${esc(d[`${field}Input`] || "")}" data-input="inbox-draft-rcpt" data-field="${field}" data-enter="inbox-draft-commit-rcpt" data-proto-id="compose-${field}-input"
+        data-screen-value-withheld="" data-consequence="outward" data-story='spec/app/inbox/drafts.md, "Story: Write a message"' data-quint="write" />
       ${field === "to" ? ui.iconBtn({ icon: "users", ariaLabel: "Pick from Contacts", act: "inbox-toggle-contacts", id: "compose-contacts-btn" }) : ""}
+      ${field === "to" && webDraft ? ui.iconBtn({ icon: "chevronDown", ariaLabel: "Cc and Bcc", act: "inbox-toggle-copies", id: "compose-copies",
+        attrs: { "aria-expanded": String(showCopies) }, disabled: copies }) : ""}
     </div>
   </div>`;
 
@@ -324,6 +351,7 @@ function renderComposer(S) {
         rows: [
           ui.listRow({ title: esc(d.to.join(", ") || "(No recipients)"), detail: "To", id: "draft-review-to" }),
           d.cc.length ? ui.listRow({ title: esc(d.cc.join(", ")), detail: "Cc", id: "draft-review-cc" }) : "",
+          d.bcc.length ? ui.listRow({ title: esc(d.bcc.join(", ")), detail: "Bcc", id: "draft-review-bcc" }) : "",
           ui.listRow({ title: esc(d.subject || "(No subject)"), detail: "Subject", id: "draft-review-subject" }),
         ],
       })}
@@ -352,9 +380,9 @@ function renderComposer(S) {
     ].join(""),
   }) : "";
 
-  return `<div class="full-overlay-pane" data-proto-id="inbox-composer"${nativeDraft ? ' data-native-title="Compose email"' : ""}${response && S.confirmDialog?.id === "screen-review" ? " inert" : ""}>
+  return `<div class="full-overlay-pane" data-proto-id="inbox-composer"${nativeDraft ? ' data-native-title="Compose email"' : ""}${webDraft && S.confirmDialog?.id === "screen-review" ? " inert" : ""}>
     ${ui.header({
-      title: titles[I.composeKind] || "New message",
+      title: draftTitles[I.composeKind] || "Draft",
       detail: true,
       leading: ui.iconBtn({ icon: "chevronLeft", ariaLabel: P.nativeSuite && untouched ? "Close compose" : "Set aside draft", act: "inbox-set-aside", attrs: ui.native(untouched && "Close compose", true), id: "compose-set-aside" }),
       actions: [
@@ -392,17 +420,16 @@ function renderComposer(S) {
           </select>
           <span style="font-size:var(--text-xs);color:var(--muted-foreground)" data-proto-id="compose-keeping-status">${d.keeping === "kept" ? "Saved on phone" : d.keeping === "writing" ? "Saving…" : "Not saved"}</span>
         </div>
-        ${chipField("to", "To")}
+        ${chipField("to")}
         ${contactsPicker}
-        ${chipField("cc", "Cc")}
-        ${chipField("bcc", "Bcc")}
-        <input class="field" aria-label="Subject" placeholder="Subject" value="${esc(d.subject)}" data-input="inbox-draft-subject"${P.nativeSuite ? ' data-native-control="Subject"' : ""} data-proto-id="compose-subject" />
-        <textarea class="field" rows="7" aria-label="${response ? responseFields.get("inbox-draft-body") : "Message body"}" placeholder="Write message" data-input="inbox-draft-body"${P.nativeSuite ? ' data-native-control="Write your message"' : ""} data-proto-id="compose-body">${esc(d.body)}</textarea>
+        ${showCopies ? chipField("cc") + chipField("bcc") : ""}
+        <input class="field" aria-label="Subject" placeholder="Subject" value="${esc(d.subject)}" data-input="inbox-draft-subject"${P.nativeSuite ? ' data-native-control="Subject"' : replacement} data-proto-id="compose-subject" />
+        <textarea class="field" rows="7" aria-label="${response ? draftFields.get("inbox-draft-body") : "Message body"}" placeholder="Write message" data-input="inbox-draft-body"${P.nativeSuite ? ' data-native-control="Write your message"' : replacement} data-proto-id="compose-body">${esc(d.body)}</textarea>
         ${d.attachments.length ? `<div style="display:flex;flex-wrap:wrap;gap:0.375rem" data-proto-id="compose-attachments">
           ${d.attachments.map((f, i) => ui.chip({ label: `${f.name} (${f.size})`, icon: "paperclip", clearAct: "inbox-draft-detach", clearAttrs: { "data-idx": i }, id: `compose-att-${i}` })).join("")}
         </div>` : ""}
         <div style="display:flex;flex-wrap:wrap;gap:0.5rem;padding-top:0.25rem">
-          ${ui.button({ label: d.gmailSync === "saved" ? "Replace Gmail copy" : "Save to Gmail", size: "sm", variant: "secondary", act: "inbox-prepare-save-gmail", id: "compose-save-gmail" })}
+          ${ui.button({ label: d.gmailSync === "saved" ? "Replace Gmail copy" : "Save to Gmail", size: "sm", variant: "secondary", act: "inbox-prepare-save-gmail", disabled: unfinished, id: "compose-save-gmail" })}
           ${d.gmailSync === "saved" ? ui.button({ label: "Delete Gmail copy", size: "sm", variant: "ghost", act: "inbox-prepare-del-gmail", id: "compose-del-gmail" }) : ""}
           ${ui.button({ label: "Set aside", size: "sm", variant: "ghost", act: "inbox-set-aside", id: "compose-aside-btn" })}
         </div>
@@ -1093,7 +1120,7 @@ P.registerDomain("inbox", {
       S.inbox.optionsOpen = false;
       S.inbox.sendOutcome = null;
       S.inbox.draft = {
-        id: `d-${Date.now()}`, account: S.inbox.selectedAccount || 1,
+        id: `d-${Date.now()}`, account: S.inbox.selectedAccount || 1, revision: 0,
         to: [], toInput: "", cc: [], ccInput: "", bcc: [], bccInput: "",
         subject: "", body: "", attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
       };
@@ -1109,7 +1136,7 @@ P.registerDomain("inbox", {
       S.inbox.draft = {
         id: `d-${Date.now()}`, account: m.account, revision: 0,
         to: kind === "Forward" ? [] : [toAddr], toInput: "",
-        cc: kind === "ReplyAll" ? (m.cc || []) : [], ccInput: "", bcc: [], bccInput: "",
+        cc: kind === "ReplyAll" ? [...(m.cc || [])] : [], ccInput: "", bcc: [], bccInput: "",
         subject: kind === "Forward" ? `Fwd: ${m.subject}` : (m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`),
         body: kind === "Forward" ? `\n\n--- Forwarded message ---\n${m.body}` : "",
         attachments: kind === "Forward" ? (m.attachments ?? []).map(({ name, size }) => ({ name, size })) : [],
@@ -1161,6 +1188,10 @@ P.registerDomain("inbox", {
       ctx.showToast("Draft discarded");
     },
     "inbox-toggle-contacts": (S) => { S.inbox.contactsPickerOpen = !S.inbox.contactsPickerOpen; },
+    "inbox-toggle-copies": (S) => {
+      const draft = S.inbox.draft;
+      if (!copiesInUse(draft)) draft.showCopies = !draft.showCopies;
+    },
     "inbox-draft-pick-contact": (S, el) => {
       const em = el.dataset.email;
       if (em && !S.inbox.draft.to.includes(em)) S.inbox.draft.to.push(em);
@@ -1170,7 +1201,7 @@ P.registerDomain("inbox", {
       const field = el.dataset.field || "to";
       const val = (S.inbox.draft[`${field}Input`] || "").trim();
       if (val && !S.inbox.draft[field].includes(val)) S.inbox.draft[field].push(val);
-      S.inbox.draft[`${field}Input`] = "";
+      editDraftText(S.inbox.draft, `${field}Input`, "");
     },
     "inbox-draft-rm-rcpt": (S, el) => {
       const field = el.dataset.field;
@@ -1229,7 +1260,7 @@ P.registerDomain("inbox", {
     "inbox-check-sent": (S) => { S.inbox.sendOutcome = "notSent"; },
     "inbox-dismiss-outcome": (S) => {
       const I = S.inbox;
-      if (Object.hasOwn(responseTitles, I.composeKind)) I.draft.sendPending = ["unknown", "sending", "sent", "foundSent"].includes(I.sendOutcome);
+      if (Object.hasOwn(draftTitles, I.composeKind)) I.draft.sendPending = ["unknown", "sending", "sent", "foundSent"].includes(I.sendOutcome);
       I.sendOutcome = null;
     },
     "inbox-demo-suggestion": (S) => {
@@ -1270,13 +1301,13 @@ P.registerDomain("inbox", {
       S.inbox.draft[field + "Input"] = el.value;
       S.inbox.draft[field] = el.value.split(/[,;]/).map(value => value.trim()).filter(Boolean);
     },
-    "inbox-draft-rcpt": (S, el) => { S.inbox.draft[`${el.dataset.field}Input`] = el.value; },
+    "inbox-draft-rcpt": (S, el) => editDraftText(S.inbox.draft, `${el.dataset.field}Input`, el.value),
     "inbox-draft-subject": (S, el) => editDraftText(S.inbox.draft, "subject", el.value),
     "inbox-draft-body": (S, el) => editDraftText(S.inbox.draft, "body", el.value),
   },
 
   changes: {
-    "inbox-draft-from": (S, el) => { S.inbox.draft.account = Number(el.value); },
+    "inbox-draft-from": (S, el) => editDraftText(S.inbox.draft, "account", Number(el.value)),
   },
 
   scenarios: {
