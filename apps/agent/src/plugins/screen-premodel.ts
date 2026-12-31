@@ -101,6 +101,13 @@ function screenWords(text: string): string {
 
 const unsafeTypedValue = /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|[\p{Cc}\p{Zl}\p{Zp}"“”]| in(?:to)? |[.!?]$/iu;
 
+const typedFieldRequest = /^(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field$/iu;
+
+function fieldRequest(text: string): boolean {
+  const words = screenWords(text);
+  return /^fill /iu.test(words) || typedFieldRequest.test(words);
+}
+
 function qualifiedFieldAllowed({ controls, view, layer, truncated }: ScreenDescription, target: ScreenControl): boolean {
   if (truncated || view === "home") return false;
   const owner = layer?.split("-", 1)[0];
@@ -198,7 +205,7 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const fill = literalScreenFill(controls, request);
   const named = press && !controls.some((control) => control.label.toLowerCase() === press.toLowerCase())
     ? /^(?:the )?(.+?) (button|tab)$/iu.exec(press) : undefined;
-  const typed = /^(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field$/iu.exec(request);
+  const typed = typedFieldRequest.exec(request);
   const set = fill ? undefined : /^set (?:the )?(.+?) to (.+)$/iu.exec(request)
     ?? /^fill in (?:the )?(.+?) with (.+)$/iu.exec(request);
   const supplied = typed?.[1] ?? set?.[2];
@@ -535,7 +542,7 @@ async function screenTarget(
   const turn = deviceTurnFor(runtime, message);
   if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const { observation, screen, voiceUi, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
-  if (observation?.sensitive === true && /^fill /iu.test(screenWords(request)) && /^fill /iu.test(screenWords(turn.ownerText))) {
+  if (observation?.sensitive === true && fieldRequest(request) && fieldRequest(turn.ownerText)) {
     return { ...withheldFill, turn };
   }
   const metadata = asRecord(turn.message.content.metadata);
