@@ -1166,7 +1166,7 @@ private fun KeypadTab(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onAddToContacts(source) }
                             .mountedPhoneRow(source, onContactDraftSourceDrawn, ::MountedContactDraftSource) {
-                                list.showsItem("keypad-add-contact")
+                                !panelScroll.isScrollInProgress && list.showsItem("keypad-add-contact")
                             }
                             .padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
