@@ -4434,6 +4434,18 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const fillTo = `Fill To with ${address}`;
         const reviewedAddress = { type: "screen_fill", label: "To", value: addressRef };
         expect(addressRef).toMatch(/^__ELIZA_CONTACT_/u);
+        const launcherReply = { ...addressDraft, reading: undefined, displayed: [...recipientFields, copies, subjectField, reviewedField] };
+        const ccAddress = "maya@lumen.example";
+        const ccRef = secretSwapSession.substituteText(ccAddress);
+        expect(ccRef).toMatch(/^__ELIZA_CONTACT_/u);
+        for (const prompt of [`Type ${ccAddress} into Cc`, `Fill Cc with "${ccAddress}"`]) {
+          expect(await ask(prompt, launcherReply)).toMatchObject(proposal({ type: "screen_fill", label: "Cc", value: ccRef }));
+          const offered = await ask(prompt, { ...launcherReply, hosted: true });
+          expect(offered).toMatchObject(hostedFill("Cc", ccRef));
+          expect(JSON.stringify(offered)).not.toContain(ccAddress);
+        }
+        await expectUnavailable(`Type ${ccAddress} and send into Cc`, launcherReply);
+        await expectUnavailable(`Type ${ccAddress} into Cc`, addressDraft);
         const launcherDraft = { ...inbox, displayed: addressDraft.displayed };
         for (const draft of [addressDraft, launcherDraft, { ...nativeDraft, secretSwapSession }]) {
           expect(await ask(fillTo, draft)).toMatchObject(proposal(reviewedAddress));

@@ -2762,6 +2762,11 @@ it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See m
   expect(await review.innerText()).not.toContain("lee@example.org");
   await approve("Cleared “Bcc”.");
   expect(await field("Bcc").inputValue()).toBe("");
+  await submit("Type maya@lumen.example into Cc");
+  await approve("Filled “Cc”.");
+  expect(await field("Cc").inputValue()).toBe("maya@lumen.example");
+  await submit('Fill Cc with ""');
+  await approve("Cleared “Cc”.");
   await submit("Press Cc and Bcc");
   expect(await field("Bcc").count()).toBe(0);
   await to.press("Enter");

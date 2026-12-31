@@ -726,6 +726,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let error: string | undefined;
   let unapproved: string[] = [];
   let inboxReview: ReturnType<typeof inboxDraftReview>;
+  let replyStep: "actions" | "reply" | "lines" | "pending" | undefined;
   const discardEmail = one.id === "inbox.discard-this-draft";
   let sentRead = false;
   let ownerDiscarded = false;
@@ -1152,11 +1153,33 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }, { timeout: 30_000, interval: 250 });
       await quiet(heard, 15_000);
     }
-    if (ccEdit && draft && cc) {
-      expect(cards).toMatchObject([{ operation: "screen_fill", approved: true }]);
-      expect(cc.isConnected && cc.value).toBe("maya@lumen.example");
-      expect(inboxDraftOnScreen()).toEqual({ key: draft.key, revision: String(Number(draft.revision) + 1) });
+    // spec/app/inbox/message.md, "Story: Read a message"; spec/app/inbox/drafts.md, "Story: Write a message"
+    if (one.id === "inbox.message-more-actions") {
+      const items = [...document.querySelectorAll('[role="menuitem"]')].filter(shown).map(named);
+      expect(items).toEqual(expect.arrayContaining(["Reply", "Forward", "Ask Alpha", "Mark unread", "Archive", "Move to Trash"]));
+      replyStep = "actions";
+    }
+    if (one.id === "inbox.reply-from-menu" || one.id === "inbox.reply-cc-open" || ccEdit) {
+      const composer = document.querySelector('[data-alpha-subview="inbox-composing"]');
+      const field = (label: string) => composer?.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]:is(input,textarea)`);
+      expect(field("Subject")?.value).toBe("Re: Friday tacos");
+      expect(field("Message")?.value).toBe("");
       expect(chipsOf()).toEqual({ To: ["lena@ruiz.example"] });
+      if (one.id === "inbox.reply-from-menu") {
+        expect([field("Cc"), field("Bcc")]).toEqual([null, null]);
+        replyStep = "reply";
+      } else {
+        expect(field("Bcc")?.value).toBe("");
+        if (ccEdit && draft && cc) {
+          expect(cards).toMatchObject([{ operation: "screen_fill", approved: true }]);
+          expect(cc.isConnected && cc.value).toBe("maya@lumen.example");
+          expect(inboxDraftOnScreen()).toEqual({ key: draft.key, revision: String(Number(draft.revision) + 1) });
+          replyStep = "pending";
+        } else {
+          expect(field("Cc")?.value).toBe("");
+          replyStep = "lines";
+        }
+      }
     }
     // spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"
     if (threadBefore) {
@@ -1278,7 +1301,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const completedChoices = emptyList ? seeScreen(document)?.controls.flatMap(({ control }) =>
     control.role === "button" && !control.disabled && (control.label === "Show completed" || control.label === "Hide completed")
       ? [control.label] : []) : undefined;
-  const mailWrites = inboxReview || sentRead || one.id === "inbox.reply-cc-type" ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
+  const mailWrites = inboxReview || sentRead || replyStep ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingMailReview) cards.push(pendingMailReview);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));
@@ -1440,6 +1463,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(ownerDiscarded ? { ownerDiscarded } : {}),
         ...(notesEditor ? { notesEditor: "blank" } : {}),
         ...(sentRead ? { sentRead, mailWrites } : {}),
+        ...(replyStep ? { replyStep, mailWrites } : {}),
         ...(inboxReview ? { ...(discardEmail ? { pendingInboxDiscard: pendingMailReview !== undefined } : { pendingInboxSend: pendingMailReview !== undefined }), mailWrites } : {}) },
       ...(privacy ? { privacy } : {}),
       ...(browserState === undefined ? {} : { browser: browserState }),

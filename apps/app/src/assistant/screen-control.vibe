@@ -140,7 +140,10 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   const press = nativePressTarget(offer, words)
   if (press === "unavailable") return press
   if (press !== undefined) return { type: "screen_press", label: press.label }
-  const command = words.trimStart()
+  const raw = words.trimStart()
+  const typed = offer.view === "inbox" ? /^(?:type|enter) (.+) (?:in|into) (?:the )?(to|cc|bcc)(?: field)?$/iu.exec(raw) : undefined
+  const address = typed && offer.controls.find((control) => inboxAddress(offer.view, control) && control.label.toLowerCase() === typed[2]?.toLowerCase())
+  const command = address && typed ? `Fill ${address.label} with ${typed[1]}` : raw
   const body = explicitFill.exec(command)?.[1]
   let request = command
   if (body !== undefined) {
@@ -157,11 +160,12 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   }
   const fill = literalScreenFill(offer.controls, request)
   if (fill === undefined) return body === undefined ? undefined : "unavailable"
-  if (fill.value === '""' && offer.requiresOwnerReview?.some((index) => {
+  const quoted = /^"([^"]*)"$/u.exec(fill.value)?.[1]
+  if (quoted !== undefined && offer.requiresOwnerReview?.some((index) => {
     const control = offer.controls[index]
     return control?.label === fill.label && inboxAddress(offer.view, control)
   })) {
-    return { type: "screen_fill", label: fill.label, value: "" }
+    return { type: "screen_fill", label: fill.label, value: quoted }
   }
   return { type: "screen_fill", ...fill }
 }

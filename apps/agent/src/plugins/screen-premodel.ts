@@ -133,6 +133,12 @@ function screenWords(text: string): string {
 /** Resolve field aliases and reviewed qualifiers against the current screen only. */
 function namedScreenRequest(request: string, { controls, view, layer, truncated }: ScreenDescription): string | undefined {
   if (view === "inbox") {
+    const typed = /^(?:type|enter) (.+) (?:in|into) (?:the )?(to|cc|bcc)(?: field)?$/iu.exec(request);
+    if (typed && controls.some((control) => control.role === "field" && inboxAddressControl(control))) {
+      const field = controls.find((control) => control.label.toLowerCase() === typed[2]?.toLowerCase());
+      if (!field || !inboxAddressControl(field) || truncated) return undefined;
+      return "Fill " + field.label + " with " + typed[1];
+    }
     const edit = /^(?:(edit (?:the )?email (?:title|subject) to(?: be)?)|draft email (?:text|body))(?: (.*))?$/iu.exec(request);
     if (edit) {
       if (truncated || (layer !== undefined && layer !== "inbox-compose" && !inboxResponseTitles.has(layer))) return undefined;
@@ -240,8 +246,8 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   }
   const value = fill?.value ?? supplied;
   if (screen.view === "inbox" && inboxRecipients.has(target) && choice.control.consequence === "outward") {
-    if (value === '""') return { type: "screen_fill", label: target, value: "" };
     if (!value?.trim()) return withheldFill;
+    return { type: "screen_fill", label: target, value: /^"([^"]*)"$/u.exec(value)?.[1] ?? value };
   }
   return !value?.trim() ? undefined : { type: "screen_fill", label: target, value };
 }

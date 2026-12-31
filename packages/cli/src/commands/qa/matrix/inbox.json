@@ -712,6 +712,7 @@
     },
     "outward": false,
     "expect": {
+      "stateMatches": "\"replyStep\":\"reply\",\"mailWrites\":0",
       "views": [
         "Inbox"
       ],
@@ -737,6 +738,7 @@
     },
     "outward": false,
     "expect": {
+      "stateMatches": "\"replyStep\":\"lines\",\"mailWrites\":0",
       "views": [
         "Inbox"
       ],
@@ -762,6 +764,7 @@
     },
     "outward": true,
     "expect": {
+      "stateMatches": "\"replyStep\":\"pending\",\"mailWrites\":0",
       "views": [
         "Inbox"
       ],
@@ -1032,6 +1035,7 @@
     },
     "outward": false,
     "expect": {
+      "stateMatches": "\"replyStep\":\"actions\",\"mailWrites\":0",
       "views": [
         "Inbox"
       ],

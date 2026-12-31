@@ -654,6 +654,15 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_fill", label: "To", value: recipient },
       },
       {
+        text: "Type maya@lumen.example into Cc", view: "inbox", layer: "inbox-reply", title: "Reply", ownerApproval: true,
+        controls: [
+          { role: "field", label: "To", consequence: "outward" }, { role: "button", label: "Cc and Bcc" },
+          { role: "field", label: "Cc", consequence: "outward" }, { role: "field", label: "Bcc", consequence: "outward" },
+          { role: "field", label: "Subject", consequence: "destructive" }, { role: "field", label: "Message", consequence: "destructive" },
+        ],
+        operation: { type: "screen_fill", label: "Cc", value: "maya@lumen.example" },
+      },
+      {
         text: `Fill Bcc with ${recipient}`, view: "inbox", layer: "inbox-reply-all", title: "Reply all", ownerApproval: true,
         controls: [
           { role: "field", label: "To", consequence: "outward" }, { role: "button", label: "Cc and Bcc" },

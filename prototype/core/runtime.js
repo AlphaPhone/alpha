@@ -930,7 +930,10 @@ function bootPrototype(config = {}) {
     const tabQuestion = /^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(text);
     const read = presets || tabQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
-    const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
+    const words = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
+    const typed = S.view === "Inbox" && !P.nativeSuite && S.inbox.composeOpen
+      ? /^(?:type|enter) (.+) (?:in|into) (?:the )?(to|cc|bcc)(?: field)?$/iu.exec(words) : undefined;
+    const command = typed ? "Fill " + typed[2] + " with " + typed[1] : words;
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
     const clearAlarm = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
     const fill = clearAlarm || /^fill .+? with [\s\S]+$/iu.test(command);
@@ -1015,8 +1018,10 @@ function bootPrototype(config = {}) {
     const videoPosition = seen.native && S.view === "Photos" && seen.title === "Video viewer" &&
       target.field && target.el.dataset.input === "ph-video-seek" && target.label === "Video position";
     if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(supplied)) return "Use seconds to the nearest tenth.";
-    const clear = clearAlarm || (seen.inboxDraft && target.el.dataset.input === "inbox-draft-rcpt" && supplied === '""');
-    const value = videoPosition ? String(Number(supplied)) : clear ? "" : supplied;
+    const quotedAddress = seen.inboxDraft && target.el.dataset.input === "inbox-draft-rcpt"
+      ? /^"([^"]*)"$/u.exec(supplied)?.[1] : undefined;
+    const clear = clearAlarm || quotedAddress === "";
+    const value = videoPosition ? String(Number(supplied)) : quotedAddress ?? supplied;
     if (seen.inboxDraft && fill && !seen.inboxDraft.accepts(target, value)) return "That value doesn’t fit this field.";
     const alarm = S.view === "Clock" && target.el.id === "clk-ed-label" && S.clk.alarmEditor;
     const listSearch = target.el.hasAttribute("data-list-search");
