@@ -1657,7 +1657,18 @@ class SignalAppTest {
         assertEquals(false, actions.perform(assistant, frame(), clipped.id, ScreenInput.Press))
         assertEquals(SignalChatFilter.ALL, store.uiState.value.filter)
         val unread = offer().targets.single { it.label == "Unread" }
-        assertEquals(true, actions.perform(assistant, frame(), unread.id, ScreenInput.Press))
+        val refreshing = CompletableDeferred<Unit>()
+        probe.beforeResponse = { if (it == "/api/signal/account/chats") refreshing.await() }
+        val switched = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), unread.id, ScreenInput.Press)
+        }
+        assertTrue(store.uiState.value.loadingChats)
+        val loading = offer().targets
+        assertEquals("Unread", loading.single { it.role == "selected" }.label)
+        assertFalse(loading.any { it.label == "All" })
+        probe.beforeResponse = {}
+        refreshing.complete(Unit)
+        assertEquals(true, switched.await())
         assertEquals(SignalChatFilter.UNREAD, store.uiState.value.filter)
         val selected = offer().targets.single { it.label == "Unread" }
         assertEquals("selected", selected.role)

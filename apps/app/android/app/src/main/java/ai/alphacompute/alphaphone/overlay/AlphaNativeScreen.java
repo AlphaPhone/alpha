@@ -441,7 +441,8 @@ final class AlphaNativeScreen {
         }
 
         static boolean targetsDraft(String request) {
-            String normalized = POLITE.matcher(SPACING.matcher(request).replaceAll(" ").stripLeading()).replaceFirst("");
+            String unquoted = request.replaceAll("[\"'“”‘’]", "");
+            String normalized = POLITE.matcher(SPACING.matcher(unquoted).replaceAll(" ").stripLeading()).replaceFirst("");
             if (TYPING.matcher(normalized).lookingAt()) return DESTINATION.matcher(normalized).find();
             for (var controls : BROWSER.layers().values()) {
                 for (Control control : controls) {

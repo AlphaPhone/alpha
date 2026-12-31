@@ -143,11 +143,11 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
                     }
                 })
             }
-        } else if (!state.loadingStatus && !state.loadingChats) {
+        } else {
             for (filter in SignalChatFilter.railFilters(state.requestCount)) {
                 if (filter.label !in frame.visible) continue
                 if (filter == state.filter) add(ScreenControl.SelectedOption(filter.label))
-                else add(ScreenControl.Button(filter.label) {
+                else if (!state.loadingStatus && !state.loadingChats) add(ScreenControl.Button(filter.label) {
                     if (uiState.value !== state) return@Button false
                     if (!setFilter(filter)) null else drawn({ filter.label in it.visible }) {
                         it.activeChatId == null && it.filter == filter && it.searchEdit === state.searchEdit &&

@@ -4749,6 +4749,8 @@ public final class AlphaFloatingOverlayControllerTest {
                     "Fill the Address\twith private", "Fill  Find in page with private",
                     "Could you fill the Address field with private", "Would you please fill Find in page with: private",
                     "Can you type private into Address", "Type private into Address and press Go",
+                    "Type private into the “Address” field", "Enter private in \"Find in page\"",
+                    "Can you fill the ‘Search Google or type a URL’ field with private",
                     "Enter private in the Find in page field", "Enter private in Address into Find in page",
                     "Please type private\ntext into Address", "Type private into the\tSearch Google or type a URL field",
                     "Type " + "a".repeat(4_001) + " into Address")) {
