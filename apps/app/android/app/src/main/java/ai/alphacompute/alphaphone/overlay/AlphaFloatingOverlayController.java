@@ -97,6 +97,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 import java.io.PrintWriter;
+import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -104,8 +105,11 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -5120,6 +5124,7 @@ public final class AlphaFloatingOverlayController implements
         sheetSearchMatches.clear();
         sheetSearchMatchIndex = -1;
         pillMotionInitialized = false;
+        clearAttachmentChips();
         pendingAttachmentsScroll = null;
         pendingAttachmentsRow = null;
         quoteEditBar = null;
@@ -9178,11 +9183,62 @@ public final class AlphaFloatingOverlayController implements
         return true;
     }
 
-    private void removePendingAttachment(String id) {
-        if (id == null) return;
-        pendingAttachments.removeIf(item -> id.equals(item.id()));
+    private void removePendingAttachment(AttachmentChip chip) {
+        if (pendingAttachmentsRow == null || chip.getParent() != pendingAttachmentsRow) return;
+        pendingAttachments.removeIf(item -> chip.id.equals(item.id()));
         renderPendingAttachmentsStrip();
         updateComposerActionButton();
+    }
+
+    private static final class AttachmentChip extends LinearLayout {
+        private static final ThreadPoolExecutor THUMBNAILS = new ThreadPoolExecutor(
+            0, 1, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(AlphaOverlayAttachments.MAX_ATTACHMENTS),
+            new ThreadPoolExecutor.DiscardPolicy());
+        final String id;
+        final ImageView thumb;
+        FutureTask<Void> preview;
+
+        AttachmentChip(Context context, String id) {
+            super(context);
+            this.id = id;
+            thumb = new ImageView(context);
+        }
+
+        void loadPreview(String data, int edge, Handler main) {
+            var target = new WeakReference<>(this);
+            preview = new FutureTask<>(() -> {
+                Bitmap image = decodeThumbnail(data, edge);
+                if (image == null) return;
+                main.post(() -> {
+                    AttachmentChip chip = target.get();
+                    if (chip == null || chip.preview == null || chip.getParent() == null) {
+                        image.recycle();
+                        return;
+                    }
+                    chip.thumb.setImageTintList(null);
+                    chip.thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    chip.thumb.setImageBitmap(image);
+                });
+            }, null);
+            THUMBNAILS.execute(preview);
+        }
+
+        void cancelPreview() {
+            if (preview == null) return;
+            preview.cancel(false);
+            THUMBNAILS.remove(preview);
+            preview = null;
+        }
+    }
+
+    private void removeAttachmentChipAt(int index) {
+        ((AttachmentChip) pendingAttachmentsRow.getChildAt(index)).cancelPreview();
+        pendingAttachmentsRow.removeViewAt(index);
+    }
+
+    private void clearAttachmentChips() {
+        if (pendingAttachmentsRow == null) return;
+        while (pendingAttachmentsRow.getChildCount() > 0) removeAttachmentChipAt(0);
     }
 
     private void renderPendingAttachmentsStrip() {
@@ -9190,29 +9246,29 @@ public final class AlphaFloatingOverlayController implements
         if (!pendingAttachments.isEmpty()) stopFollowingScreen();
         updateAttachScreenshotTileState();
         if (pendingAttachmentsScroll == null || pendingAttachmentsRow == null) return;
-        pendingAttachmentsRow.removeAllViews();
         if (pendingAttachments.isEmpty()) {
+            clearAttachmentChips();
             pendingAttachmentsScroll.setVisibility(View.GONE);
             return;
         }
         Context ctx = pendingAttachmentsRow.getContext();
-        for (AlphaOverlayAttachments.AttachmentItem item : pendingAttachments) {
-            LinearLayout chip = new LinearLayout(ctx);
+        for (int i = 0; i < pendingAttachments.size(); i++) {
+            var item = pendingAttachments.get(i);
+            while (i < pendingAttachmentsRow.getChildCount()
+                && !item.id().equals(((AttachmentChip) pendingAttachmentsRow.getChildAt(i)).id)) {
+                removeAttachmentChipAt(i);
+            }
+            if (i < pendingAttachmentsRow.getChildCount()) continue;
+            var chip = new AttachmentChip(ctx, item.id());
             chip.setOrientation(LinearLayout.HORIZONTAL);
             chip.setGravity(Gravity.CENTER_VERTICAL);
             chip.setPadding(dp(8), dp(5), dp(4), dp(5));
             chip.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
 
-            ImageView thumb = new ImageView(ctx);
-            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            Bitmap decoded = item.isImage() ? decodeThumbnail(item.base64Data()) : null;
-            if (decoded != null) {
-                thumb.setImageBitmap(decoded);
-            } else {
-                thumb.setImageResource(item.isImage() ? R.drawable.ic_alpha_lucide_image : R.drawable.ic_alpha_lucide_file_text);
-                thumb.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
-                thumb.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            }
+            ImageView thumb = chip.thumb;
+            thumb.setImageResource(item.isImage() ? R.drawable.ic_alpha_lucide_image : R.drawable.ic_alpha_lucide_file_text);
+            thumb.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
+            thumb.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             LinearLayout.LayoutParams thumbLp = new LinearLayout.LayoutParams(dp(24), dp(24));
             thumbLp.setMarginEnd(dp(6));
             chip.addView(thumb, thumbLp);
@@ -9236,7 +9292,7 @@ public final class AlphaFloatingOverlayController implements
             remove.setPadding(dp(5), dp(5), dp(5), dp(5));
             remove.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
             if (BuildConfig.DEBUG) remove.setTag(AlphaOverlayAttachments.class);
-            remove.setOnClickListener(view -> removePendingAttachment(item.id()));
+            remove.setOnClickListener(view -> removePendingAttachment(chip));
             LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(dp(24), dp(24));
             removeLp.setMarginStart(dp(4));
             chip.addView(remove, removeLp);
@@ -9247,18 +9303,27 @@ public final class AlphaFloatingOverlayController implements
             );
             chipLp.setMarginEnd(dp(8));
             pendingAttachmentsRow.addView(chip, chipLp);
+            if (item.isImage()) chip.loadPreview(item.base64Data(), thumbLp.width, mainHandler);
+        }
+        while (pendingAttachmentsRow.getChildCount() > pendingAttachments.size()) {
+            removeAttachmentChipAt(pendingAttachments.size());
         }
         pendingAttachmentsScroll.setVisibility(View.VISIBLE);
     }
 
-    private static Bitmap decodeThumbnail(String base64Data) {
+    private static Bitmap decodeThumbnail(String base64Data, int edge) {
         if (base64Data == null || base64Data.isEmpty()) return null;
         try {
             byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = 4;
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0
+                || Math.max(opts.outWidth, opts.outHeight) > AlphaOverlayAttachments.MAX_IMAGE_DIM_PX) return null;
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = AlphaOverlayAttachments.computeInSampleSize(opts.outWidth, opts.outHeight, Math.max(1, edge));
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | OutOfMemoryError ignored) {
             return null;
         }
     }
@@ -10670,6 +10735,7 @@ public final class AlphaFloatingOverlayController implements
             updateComposerActionButton();
         }
         dismissEditActions();
+        clearAttachmentChips();
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
         if (next == Mode.SHEET || leavingSheet) screenshotDraftStarted = SystemClock.elapsedRealtime();
         if (next == Mode.SHEET && replyChoices != null) {

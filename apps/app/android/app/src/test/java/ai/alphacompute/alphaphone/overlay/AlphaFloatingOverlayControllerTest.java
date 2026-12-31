@@ -1052,7 +1052,12 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(change, "keep this", field.getText().toString());
                 assertTrue(change, overlay.isRootVisible());
             }
-            var image = new AlphaOverlayAttachments.AttachmentItem("saved-1", "First.png", "image/png", "AQ==", true);
+            var pixels = Bitmap.createBitmap(540, 960, Bitmap.Config.ARGB_8888);
+            var bytes = new java.io.ByteArrayOutputStream();
+            assertTrue(pixels.compress(Bitmap.CompressFormat.PNG, 100, bytes));
+            pixels.recycle();
+            var image = new AlphaOverlayAttachments.AttachmentItem("saved-1", "First.png", "image/png",
+                android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP), true);
             var other = new AlphaOverlayAttachments.AttachmentItem("saved-2", "Second.png", "image/png", "Ag==", true);
             var receipts = new ArrayList<Integer>();
             Runnable attached = () -> receipts.add(overlay.pendingAttachmentCount());
@@ -1075,9 +1080,16 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(send.isEnabled());
             assertTrue(receipts.isEmpty());
             field.append(" and this");
+            field.setSelection(5, 9);
+            boolean focused = field.hasFocus();
             first.accept(image);
             assertEquals(List.of(2), receipts);
             assertFalse(send.isEnabled());
+            LinearLayout row = getField(overlay, "pendingAttachmentsRow");
+            var buttons = new ArrayList<View>();
+            row.findViewsWithText(buttons, "Remove First.png", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertEquals(1, buttons.size());
+            View remove = buttons.get(0);
             next.accept(other);
             assertEquals(List.of(2, 3), receipts);
             assertTrue(send.isEnabled());
@@ -1093,6 +1105,21 @@ public final class AlphaFloatingOverlayControllerTest {
             List<AlphaOverlayAttachments.AttachmentItem> files = getField(overlay, "pendingAttachments");
             assertEquals(List.of(image, other), files.subList(1, files.size()));
             assertEquals(3, overlay.pendingAttachmentCount());
+            var original = files.get(0);
+            assertTrue(remove.performClick());
+            assertEquals(List.of(original, other), files);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            var again = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName, attached);
+            assertNotNull(again);
+            again.accept(image);
+            remove.performClick();
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertEquals(List.of(original, other, image), files);
+            assertEquals("keep this and this", field.getText().toString());
+            assertEquals(5, field.getSelectionStart());
+            assertEquals(9, field.getSelectionEnd());
+            assertEquals(focused, field.hasFocus());
+            assertTrue(send.isEnabled());
         } finally {
             overlay.detachFallbackService(app);
             handler.idleFor(java.time.Duration.ofMillis(32));
