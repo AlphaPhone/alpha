@@ -54,6 +54,9 @@ class SignalScreenFrame internal constructor(
 internal class SignalScreenFrameCache(private val mounts: SignalScreenMounts) {
     private val presented = MutableStateFlow<SignalScreenFrame?>(null)
 
+    fun showsSameSearch(origin: DrawnSearchPill<SignalUiState>): Boolean =
+        presented.value?.search?.sameFieldAs(origin) == true
+
     fun rendered(state: SignalUiState?, visible: Set<String> = mounts.buttons.visible(Unit)): SignalScreenFrame? {
         val offered = state?.takeIf { it.canOfferScreen() }
         val search = mounts.search(offered)
@@ -96,6 +99,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
 
     val active = state.activeChat
     suspend fun search(value: String): Boolean? {
+        val origin = frame.search ?: return false
         if (uiState.value !== state) return false
         if (active == null) {
             updateSearchQuery(value)
@@ -104,10 +108,10 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
             updateInChatSearchQuery(value)
             if (!runInChatSearch()) return null
         }
-        return drawn({ it.search != null }) {
-            if (active == null) it.activeChatId == null && it.searchQuery == value
+        return drawn({ it.search != null && (value.isNotEmpty() || !it.search.clearVisible) }) {
+            if (active == null) it.activeChatId == null && it.filterVisit === state.filterVisit && it.searchQuery == value
             else it.activeChatId == active.id && it.chatVisit === state.chatVisit && it.inChatSearchOpen && it.inChatSearchQuery == value
-        }
+        }?.takeIf { frames.showsSameSearch(origin) }
     }
 
     val controls = buildList<ScreenControl> {
