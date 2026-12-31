@@ -415,6 +415,7 @@ final class AlphaNativeScreen {
 
     record BrowserCommand(Control control, String value) {
         private static final List<String> FIELD_PREFIXES = List.of("", "the ", "my ", "this ");
+        private static final List<String> FIELD_SUFFIXES = List.of("", " field");
         private static final Pattern BUTTON = Pattern.compile("(?i)(?:the )?(.+?) button");
         private static final Pattern SPACING = Pattern.compile("[\\p{Z}\\p{Cc}]+");
 
@@ -424,7 +425,9 @@ final class AlphaNativeScreen {
                 for (Control control : controls) {
                     if (!"field".equals(control.role())) continue;
                     for (String prefix : FIELD_PREFIXES) {
-                        if (AlphaIpcContract.localDraft(normalized, prefix + control.label()) != null) return true;
+                        for (String suffix : FIELD_SUFFIXES) {
+                            if (AlphaIpcContract.localDraft(normalized, prefix + control.label() + suffix) != null) return true;
+                        }
                     }
                 }
             }
@@ -447,10 +450,14 @@ final class AlphaNativeScreen {
             String label = named.label();
             if (label == null) return null;
             if (fill) {
-                for (String prefix : FIELD_PREFIXES) {
-                    if (!label.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
-                    Control field = find(label.substring(prefix.length()), true);
-                    if (field != null) return new BrowserCommand(field, named.text());
+                for (String suffix : FIELD_SUFFIXES) {
+                    int end = label.length() - suffix.length();
+                    if (!label.regionMatches(true, end, suffix, 0, suffix.length())) continue;
+                    for (String prefix : FIELD_PREFIXES) {
+                        if (end <= prefix.length() || !label.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
+                        Control field = find(label.substring(prefix.length(), end), true);
+                        if (field != null) return new BrowserCommand(field, named.text());
+                    }
                 }
                 return null;
             }
@@ -553,6 +560,7 @@ final class AlphaNativeScreen {
             "clock-timer", withButtons(CLOCK_TABS, "New timer"),
             "clock-stopwatch", withButtons(CLOCK_TABS, "Start", "Pause", "Resume", "Lap"),
             "clock-world", withButtons(CLOCK_TABS, "Add city"),
+            "clock-city-options", Set.of(new Control("heading", "City options")),
             CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
             CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
             CLOCK_SNOOZE, Set.of(CLOSE_SNOOZE),
@@ -1184,6 +1192,7 @@ final class AlphaNativeScreen {
                 boolean clockRow = clockRows != null && "button".equals(control.role()) && switch (place) {
                     case "clock-alarms" -> clockRows.addAlarm(label);
                     case "clock-timer" -> clockRows.addTimer(label);
+                    case "clock-world" -> SuiteScreenObservation.opensClockCityOptions(place, control.role(), label);
                     default -> false;
                 };
                 if ((position || clockRow || quickDay ? fields != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;

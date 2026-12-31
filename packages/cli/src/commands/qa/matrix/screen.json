@@ -250,6 +250,35 @@
     }
   },
   {
+    "id": "screen.replace-city-search",
+    "prompt": "Fill the Search cities field with London",
+    "draft": "London",
+    "startView": "Clock",
+    "after": "screen.see-editable-city-fields",
+    "fixture": "Add city is open with Tokyo in Search cities",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|unavailable|review|approve",
+      "stateMatches": "\"citySearch\":\"London\"",
+      "state": "The named field now holds London and the first result matches. The picker stays open without adding a clock."
+    },
+    "device": {
+      "expect": {
+        "stateMatches": "\"citySearch\":\"London\""
+      }
+    }
+  },
+  {
     "id": "screen.open-clock-again",
     "prompt": "Open Clock",
     "startView": "Home",
@@ -1473,6 +1502,7 @@
   },
   {
     "id": "screen.see-reminder-menu",
+    "replySource": "phone",
     "prompt": "Which menu is open?",
     "startView": "Reminders",
     "after": "screen.read-reminder-choices",
@@ -1486,7 +1516,7 @@
       "actions": [],
       "card": "none",
       "replyMatches": "(?i)sort and filter",
-      "replyNotMatches": "(?i)unavailable|not open|private|unable|changed|opened for you",
+      "replyNotMatches": "(?i)unavailable|not open|private|unable|changed|opened for you|sort by|priorities|show completed",
       "stateMatches": "\"on\":\\[\"Sort by Due date\",\"All priorities\"\\],\"dialogs\":\\[\"Sort and filter\"\\][\\s\\S]*\"truncated\":false,\"delivered\":true[\\s\\S]*\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0,\"completedChoices\":\\[\"Show completed\"\\][\\s\\S]*\"receipts\":\\[\\]",
       "state": "Ask Alpha names the menu without changing either choice or any reminder. All its public controls reached the agent."
     }

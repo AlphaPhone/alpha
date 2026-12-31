@@ -500,6 +500,8 @@ it('Picks a visible Browser tab by its original position in the launcher (spec/a
   expect(await search.inputValue()).toBe("");
   await submit("Fill this Search Google or type a URL with Orchard");
   expect(await search.inputValue()).toBe("Orchard");
+  await submit("Fill the Search Google or type a URL field with Tea with  milk");
+  expect(await search.inputValue()).toBe("Tea with  milk");
   await search.fill("local unsent words");
   const enabled = await ask("List the enabled controls");
   expect(enabled).toContain("Clear search");
@@ -1034,14 +1036,15 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
   expect(await name.inputValue()).toBe("Orchard");
-  for (const question of ["Which fields are visible?", "List the visible fields", "Which fields can I fill?", "List the editable fields"]) {
+  for (const question of ["Which fields are visible?", "List the visible fields", "Which fields can I fill?", "List the editable fields",
+    "Which panel is open and which fields are on it?"]) {
     expect((await ask(question)).trim()).toMatch(/^Rename\s+Name \(field\)$/);
   }
   for (const question of ["What buttons are available?", "Please list visible buttons."]) {
     expect((await ask(question)).trim()).toMatch(/^Rename\s+Cancel$/);
   }
   for (const question of ["Which controls can you see on the current screen right now?",
-    "Which panel is open and which fields are on it?", "Please list visible controls!"]) {
+    "Which panel is open?", "Please list visible controls!"]) {
     expect((await ask(question)).trim()).toBe(controls);
   }
   expect(await name.inputValue()).toBe("Orchard");
@@ -1085,6 +1088,7 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
     expect(previewControls).toContain("File actions");
     expect(previewControls).not.toContain(name);
     await submit("Press File actions");
+    expect((await ask("Which menu is open?")).trim()).toBe("File actions is open.");
     const menu = await ask("What controls are visible");
     expect(menu).toContain("Details");
     expect(menu).not.toMatch(/Share|Email|Android|Messages/);

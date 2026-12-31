@@ -924,12 +924,13 @@ function bootPrototype(config = {}) {
     const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
       ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
     const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu.test(text);
-    const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
+    const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and (?:which fields are on it|what is the (?:exact )?label of its (?:text )?field|what are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
     const topic = panelFields || editableFields ? "fields" : list?.[1].toLowerCase();
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
     const tabQuestion = /^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(text);
-    const read = presets || tabQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
-      || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
+    const menuQuestion = /^(?:which|what) menu is (?:open|visible|in front)(?: right now)?[?.!]?$/iu.test(text);
+    const read = presets || tabQuestion || menuQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
+      || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?[?.!]?$/i.test(text);
     const words = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
     const typed = S.view === "Inbox" && !P.nativeSuite && S.inbox.composeOpen
       ? /^(?:type|enter) (.+) (?:in|into) (?:the )?(to|cc|bcc)(?: field)?$/iu.exec(words) : undefined;
@@ -944,6 +945,11 @@ function bootPrototype(config = {}) {
     }
     if (!seen) return "I can’t use this screen.";
     if (read) {
+      if (menuQuestion) {
+        const menu = seen.page.matches('[role="menu"]:not([data-proto-id^="drawer-menu-"])')
+          && (seen.page.getAttribute("aria-label") || seen.page.dataset.nativeTitle);
+        return menu ? menu + " is open." : "I can’t tell which menu is open here.";
+      }
       if (tabQuestion) {
         if (seen.driveTab) return S.view + " has the “" + seen.driveTab + "” tab selected.";
         const [active, other] = seen.controls.filter(({ el, detail }) => el.matches('[role="tab"]') && detail === "selected");
@@ -987,23 +993,25 @@ function bootPrototype(config = {}) {
       supplied = "";
     } else {
       const fields = (lead, alias = false) => seen.controls.flatMap(c => {
-        if (!c.field) return [];
         const label = alias ? c.el.dataset.screenLabel && c.el.getAttribute("aria-label") : c.label;
         if (!label) return [];
-        const prefix = lead + label + " with ";
-        return command.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
-          ? [{ label: c.label.toLowerCase(), value: command.slice(prefix.length) }] : [];
+        const end = lead.length + label.length;
+        if (command.slice(lead.length, end).toLowerCase() !== label.toLowerCase()) return [];
+        const connector = /^( field)? with /iu.exec(command.slice(end));
+        return connector ? [{ control: c, start: end + connector[0].length, suffix: !!connector[1], lead }] : [];
       });
       const matchingFields = lead => {
         const exact = fields(lead);
         return !exact.length && !seen.native && S.view === "Notes" ? fields(lead, true) : exact;
       };
-      let matches = matchingFields("fill ");
       const qualified = /^fill (?:the|my|this) /iu.exec(command)?.[0];
-      if (!matches.length && S.view !== "Home" && qualified) matches = matchingFields(qualified);
-      if (matches.length !== 1 || !matches[0].value.trim()) return unavailable;
-      requested = matches[0].label;
-      supplied = matches[0].value;
+      const matches = [...matchingFields("fill "), ...(S.view !== "Home" && qualified ? matchingFields(qualified) : [])];
+      const match = matches.find(({ suffix }) => !suffix) ?? matches[0];
+      if (!match?.control.field || matches.some(other => other.start !== match.start
+        || (other !== match && other.lead === match.lead && other.suffix === match.suffix))) return unavailable;
+      requested = match.control.label.toLowerCase();
+      supplied = command.slice(match.start);
+      if (!supplied.trim()) return unavailable;
     }
     const find = view => {
       const control = view?.controls.find(c => c.label.toLowerCase() === requested);

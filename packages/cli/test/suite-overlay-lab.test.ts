@@ -1677,7 +1677,7 @@ test('the Assistant journey keeps the exact Runtime draft and Send above the sam
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const step = liveStep("clock-city", 3);
   const result = liveStep("clock-city");
-  const city = liveStep("clock-pin");
+  const city = liveStep("clock-pin", 7);
   const choice = (name: string, checked: boolean) =>
     `<node bounds="[1,2][20,34]" clickable="true" checkable="true" checked="${checked}" enabled="true">`
     + liveNode("", `content-desc="${name}" selected="false" enabled="true" clickable="false"`) + "</node>";
@@ -1964,6 +1964,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(city.after(picker)).toBe(false);
   expect(city.after(current(liveNode("Paris options")))).toBe(false);
   expect(city.after(current(liveNode("London options")))).toBe(true);
+  const pinned = liveStep("clock-pin", 8);
+  expect(pinned.reply.test("World Clock\nVisible controls include Add city, City options in position 1.")).toBe(true);
+  expect(pinned.reply.test("Visible controls include City options in position 10.")).toBe(false);
+  expect(pinned.reply.test("Visible controls include City options in position 1, London options.")).toBe(false);
+  const opened = liveUi("ai.alphacompute.native.clock", liveNode("Remove"));
+  const openOptions = liveStep("clock-pin", 9);
+  expect(openOptions.after(current(liveNode("London options")))).toBe(false);
+  expect(openOptions.after(opened)).toBe(true);
+  const heading = liveStep("clock-pin", 10);
+  expect(heading.after(opened)).toBe(true);
+  expect(heading.reply.test("City options")).toBe(true);
+  expect(heading.reply.test("City options\nVisible controls include Remove.")).toBe(false);
   const clockReply = stableReply(step);
   const options = liveStep("notes-trash", 0);
   const change = stableReply(options);

@@ -2661,6 +2661,7 @@ public final class AlphaFloatingOverlayControllerTest {
         record Read(CancellationSignal signal, Consumer<List<DirectAction>> reply) {}
         final List<Read> reads = new ArrayList<>();
         final List<DirectAction> presses = new ArrayList<>();
+        String lastValue;
 
         @Implementation protected void requestDirectActions(VoiceInteractionSession.ActivityId activity,
             CancellationSignal signal, Executor executor, Consumer<List<DirectAction>> reply) {
@@ -2670,6 +2671,7 @@ public final class AlphaFloatingOverlayControllerTest {
         @Implementation protected void performDirectAction(DirectAction action, Bundle args,
             CancellationSignal signal, Executor executor, Consumer<Bundle> reply) {
             presses.add(action);
+            lastValue = args.getString(SuiteScreenObservation.VALUE);
             Bundle result = new Bundle();
             result.putString(SuiteScreenObservation.STATUS, "applied");
             reply.accept(result);
@@ -2863,6 +2865,13 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(recovery.get(1).current().getAsBoolean());
             assertEquals("browser-address", recovery.get(1).metadata().getJSONObject("screen").getString("layer"));
             assertEquals(List.of(newTab), android.presses);
+            var address = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Fill the Address field with orchard.invalid"));
+            assertNotNull(address);
+            task.visit.browserControl(address, () -> true, replies::add);
+            android.reads.get(previousReads + 2).reply().accept(List.of(field));
+            assertEquals(List.of(newTab, field), android.presses);
+            assertEquals("orchard.invalid", android.lastValue);
+            assertEquals(List.of("Done.", "Done."), replies);
             task.overlay.chatClientForTest().close();
         }
         try (var host = Robolectric.buildActivity(Activity.class).setup()) {
@@ -4776,6 +4785,8 @@ public final class AlphaFloatingOverlayControllerTest {
                     "Please fill the Address with: private draft", "Fill the Find in page with key\nwords",
                     "Please fill my Address with: private draft", "Fill this Find in page with key\nwords",
                     "Fill the Search Google or type a URL with\tprivate", "Please fill the Address\nwith private",
+                    "Please fill the Address field with: private draft", "Fill this Find in page field with key\nwords",
+                    "Fill my Search Google or type a URL field with\tprivate", "Fill the Address\tfield with private",
                     "Fill the Address\twith private", "Fill  Find in page with private")) {
                 int before = messages.getChildCount();
                 composer.setText(command);

@@ -709,6 +709,9 @@ async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
     } else if (one.id === "screen.see-city-sheet" || one.id === "screen.see-editable-city-fields") {
       expect(read.focus).toEqual({ role: "field", enabledOnly: one.id === "screen.see-editable-city-fields" });
       expect(description.controls.filter(({ role }) => role === "field")).toEqual([{ role: "field", label: "Search cities" }]);
+    } else if (one.id === "screen.see-reminder-menu") {
+      expect(read.focus).toBe("menu");
+      expect(description.layer).toBe("Sort and filter");
     } else expect(read.focus).toBe("screen");
     return { source: "phone", root: place.root, description, read, reply: screenReadReply(read, true) } as const;
   }

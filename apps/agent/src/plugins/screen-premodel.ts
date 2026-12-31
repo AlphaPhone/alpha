@@ -164,25 +164,30 @@ function namedScreenRequest(request: string, { controls, view, layer, truncated 
     return "Type " + search + " into the search field";
   }
   if (/^fill /iu.test(request)) {
-    const fields = (lead: string) => controls.filter(({ role, label }) => {
-      const prefix = lead + label + " with ";
-      return role === "field" && request.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase();
-    });
-    const [literal, overlap] = fields("fill ");
-    if (overlap) return undefined;
-    if (literal) return "Fill " + literal.label + request.slice("fill ".length + literal.label.length);
     const qualified = /^fill (?:the|my|this) /iu.exec(request)?.[0];
-    if (!qualified) return request;
+    const fields = (lead: string) => controls.flatMap((control) => {
+      const end = lead.length + control.label.length;
+      if (request.slice(lead.length, end).toLowerCase() !== control.label.toLowerCase()) return [];
+      if (control.role === "button" && controls.some((other) => other.role === "field" && other.label === control.label)) return [];
+      const connector = /^( field)? with /iu.exec(request.slice(end));
+      return connector ? [{ control, start: end + connector[0].length, suffix: !!connector[1], lead }] : [];
+    });
+    const matches = [...fields("fill "), ...(qualified ? fields(qualified) : [])];
+    const match = matches.find(({ suffix }) => !suffix) ?? matches[0];
+    if (!match) return qualified || / field with /iu.test(request) ? undefined : request;
+    const { control: target, start, lead, suffix } = match;
+    if (target.role !== "field" || matches.some((other) => other.start !== start
+      || (other !== match && other.lead === lead && other.suffix === suffix))) return undefined;
+    const command = "Fill " + target.label + " with " + request.slice(start);
+    if (!suffix && lead === "fill ") return command;
     if (truncated || view === "home") return undefined;
-    const [target, other] = fields(qualified);
-    if (!target || other) return undefined;
     const owner = layer?.split("-", 1)[0];
     if (layer && owner && owner !== view && (screenPanelTitles.get(owner)?.has(layer) || nativePanelTitles.get(owner)?.has(layer))) return undefined;
     const run = screenControlRun(target, false);
     if (run === "ControlNotRun") return undefined;
     if (run !== "ControlNeedsReview" && /^message$/iu.test(target.label)
       && (view !== "inbox" || !controls.some((field) => field.role === "field" && field.label === "Subject" && !field.disabled))) return undefined;
-    return "Fill " + target.label + request.slice(qualified.length + target.label.length);
+    return command;
   }
   const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
   if (!press || truncated || press[3]?.toLowerCase() !== view
@@ -1365,7 +1370,7 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     : panel === `${view} unreachable` || panel === "Notes unavailable" ? `The screen says “${panel}”.${details}`
     : panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
     : `${panel} is open${panel === view ? "" : " in " + view}.${details}`;
-  return screen.truncated ? `${visible} The screen description is partial.` : visible;
+  return visible;
 }
 
 const screenNoun = /^(?:app|screen|view|panel|dialog|sheet|menu|tab|window|button|control|field|input|option|label|form|page|heading|title)s?$/u;
@@ -1589,7 +1594,8 @@ export async function localScreenRead(
     if (startedAt !== undefined && (!Number.isSafeInteger(startedAt) || localTimeLeft(Date.now() - startedAt) === 0)) return answer();
     if (turn && (turn.ownerText !== request || turn.signal.aborted
       || JSON.stringify(readTurnContext(turn.message).screen) !== JSON.stringify(screen))) return answer();
-    return answer(sharedScreenText(screen, read === "menu"));
+    const visible = sharedScreenText(screen, read === "menu");
+    return answer(screen.truncated ? `${visible} The screen description is partial.` : visible);
   }
   if (browserPage !== undefined || reviewedEmail !== undefined || useSelectedVoiceNoteTranscript === true
     || message.content.inReplyTo !== undefined) return select ? undefined : answer();
