@@ -485,6 +485,17 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return open() && initialScreenBlocked;
         }
 
+        boolean ownsSavedScreenshot(String sourcePackage) {
+            ComponentName component = initialComponent;
+            if (!open() || localAssistant || initialScreenBlocked || cameraRetarget != null || screenRefresh != null
+                || component == null || !component.getPackageName().equals(sourcePackage)) return false;
+            try {
+                return nativeScreen.isInitialActivitySoleVisible(initialActivity);
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+
         boolean canCaptureVerifiedScreen() {
             ActivityId target = initialActivity;
             return open()

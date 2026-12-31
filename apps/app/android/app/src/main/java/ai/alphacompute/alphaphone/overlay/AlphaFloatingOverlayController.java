@@ -8969,7 +8969,9 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier current = () -> binding != null && interactionGeneration.get() == generation && uiTurnEpoch.get() == turn
             && brokerForegroundVisit.get() == window && !protectedForeground && !controlActive && !isSensitiveHidden()
             && !pickerHidden && !screenConsentHidden && !isVoiceSessionActive() && editingMessageId.isEmpty()
-            && (foregroundPackage.isEmpty() || foregroundPackage.equals(sourcePackage))
+            && (foregroundConfirmed
+                ? !foregroundPackage.isEmpty() && foregroundPackage.equals(sourcePackage)
+                : visit.assist() != null && visit.assist().ownsSavedScreenshot(sourcePackage))
             && (capturedScreen == null || !capturedScreen.protectedScreen)
             && (visit.assist() == null || !visit.assist().isInitialScreenBlocked())
             && isRootVisible() && currentComposerControl(visit, visit.field()) && binding.equals(currentDraftBinding())

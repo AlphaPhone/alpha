@@ -5450,6 +5450,28 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(1, overlay.pendingAttachmentCount());
             assertEquals("QA draft clock test", field.getText().toString());
             assertTrue(overlay.isRootVisible());
+
+            var receipts = new ArrayList<Integer>();
+            Runnable attached = () -> receipts.add(overlay.pendingAttachmentCount());
+            long taken = SystemClock.elapsedRealtime();
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "foregroundConfirmed")));
+            assertNull(overlay.reserveSavedScreenshot(taken, "ai.alphacompute.native.phone", attached));
+            assertEquals(1, overlay.pendingAttachmentCount());
+            assertTrue(send.isEnabled());
+            var fromClock = overlay.reserveSavedScreenshot(taken, clockComponent.getPackageName(), attached);
+            assertNotNull(fromClock);
+            assertFalse(send.isEnabled());
+            fromClock.accept(new AlphaOverlayAttachments.AttachmentItem("clock", "Clock.png", "image/png", "AQ==", true));
+            assertEquals(List.of(2), receipts);
+            assertTrue(send.isEnabled());
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            var leaving = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), clockComponent.getPackageName(), attached);
+            assertNotNull(leaving);
+            visibility.onInvisible(clockId);
+            leaving.accept(new AlphaOverlayAttachments.AttachmentItem("late", "Late.png", "image/png", "Ag==", true));
+            assertEquals(List.of(2), receipts);
+            assertEquals(2, overlay.pendingAttachmentCount());
+            assertEquals("QA draft clock test", field.getText().toString());
         } finally {
             allowCaptureFinish.countDown();
             setField(overlay, "coreAssistVisit", null);

@@ -2204,6 +2204,9 @@ function NotesSearchToolbar({ query, onQueryChange, layout, onToggleLayout, sear
         variant="secondary"
         aria-label={layout === "grid" ? "Switch to list view" : "Switch to grid view"}
         aria-pressed={layout === "grid"}
+        data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+        data-alpha-suite-control={search ? "" : undefined}
+        data-screen-fully-visible={search ? "" : undefined}
         onClick={onToggleLayout}
       >
         {layout === "grid" ? <List aria-hidden className="size-5" /> : <LayoutGrid aria-hidden className="size-5" />}
