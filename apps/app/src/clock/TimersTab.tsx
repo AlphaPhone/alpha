@@ -194,6 +194,7 @@ export function TimersTab({ runtime, selecting = false, selectedIds, onToggleSel
       <div className="grid grid-cols-6 gap-2">
         {TIMER_PRESETS.map((preset) => {
           const canCreatePreset = timers.can({ type: "create", durationMs: preset.durationMs, autoStart: true, at: untimed });
+          const offerPreset = standalone && !selecting;
           return (
             <Button
               key={preset.label}
@@ -201,6 +202,10 @@ export function TimersTab({ runtime, selecting = false, selectedIds, onToggleSel
               size="sm"
               className="min-h-11 min-w-0 rounded-full px-0 tabular-nums"
               aria-label={`Start ${preset.label} timer`}
+              data-alpha-suite-control={offerPreset ? "" : undefined}
+              data-screen-observe-only={offerPreset ? "" : undefined}
+              data-screen-fully-visible={offerPreset ? "" : undefined}
+              data-screen-label={offerPreset ? preset.label : undefined}
               disabled={!canCreatePreset || selecting}
               onClick={() => startPreset(preset.durationMs, `${preset.label} timer`)}
             >

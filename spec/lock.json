@@ -534,11 +534,11 @@
         "d9d2b7bfb4e2"
       ],
       "Story: Run Alpha's agent on the phone / In local mode the phone fetches the chosen on-device model over an unmetered network": [
-        "5e22ede97c6b",
+        "1694bd56b5a8",
         "da7c249ca792"
       ],
       "Story: Run Alpha's agent on the phone / In local mode a text turn is answered on the phone or not at all": [
-        "dc1a114d36f5",
+        "156d2e0c0c72",
         "a54006ee29fb"
       ],
       "## Story: Build the pack only from the pinned eliza": [
@@ -1947,10 +1947,10 @@
     },
     "spec/app/account/provider.md": {
       "@document": [
-        "c30f09c9a652"
+        "1b9ade5d4c73"
       ],
       "## Story: See where my requests go": [
-        "a086b863cd9a"
+        "268eb4abe282"
       ],
       "Story: See where my requests go / The provider is undecided, Cloud or the owner's own key, with the keys saved and the phone's revision of that choice": [
         "398ad70dd726",
@@ -3510,8 +3510,8 @@
         "5111c1f75ec1"
       ],
       "Story: Choose files to attach / Each file is checked against its limits: an image is made to fit, audio and video never go, and the message's files fit together": [
-        "186101068671",
-        "5a75f98c2ab5"
+        "3fda09f75ea0",
+        "9f52e6d1a08d"
       ],
       "Story: Choose files to attach / A file refused for its type, name or size is never attached, and nothing beyond the room is": [
         "e3b0c44298fc",
@@ -4135,7 +4135,7 @@
         "480edddca773"
       ],
       "Story: Attach, quote and edit again / A shared result adds its file and leaves the owner's draft as written": [
-        "91abc86e0ea6",
+        "9c238f19ac46",
         "ae0001973f0d",
         "f9ca61ec1ed2"
       ],
@@ -4485,12 +4485,12 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "9fc9f1e15683",
+        "d8a4389a5821",
         "042cb5a27bc3",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear": [
-        "37bb3a38ddf5",
+        "3799c4479973",
         "057a5858e988"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": [
@@ -4931,173 +4931,178 @@
       ],
       "Story: Ask Alpha something / A conversation has at most one turn: a message sent once, and the reply to it": [
         "bfe46f18820f",
-        "df9fad6810ac",
+        "cd3d2b2ad3dc",
         "0c161ee52312"
       ],
       "Story: Ask Alpha something / The conversation knows whether the agent can be reached and takes the screen, what the screen is, how a stopped reply was checked, and the view opened for a reply": [
         "97bd0d54ddfd",
         "97e7f8f637f6",
-        "b3098093bdf0"
+        "c52589a75fed"
       ],
       "Story: Ask Alpha something / What a turn needs done outside comes back as an answer naming its ticket": [
         "7ef6d24a7d5d",
         "e697fbffed33",
-        "c350529c5c2e"
+        "6e3e8ac615d2"
       ],
       "Story: Ask Alpha something / What the simulator tries": [
-        "aa6cb2f22d52",
-        "701339d109b9",
-        "d7a2d415f1a6"
+        "101b8a9669c3",
+        "235bb959150f",
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / The resident agent says whether it can be reached, and losing it ends the turn in flight honestly": [
         "429b457a3a53",
         "72399215bf34",
-        "14727cb12aa1"
+        "8c11205c6399"
       ],
       "Story: Ask Alpha something / A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again": [
         "4666c6840b1e",
         "5a51dfcf4c73",
-        "a905d3a2b05b"
+        "9c5b3de7a2a8"
       ],
       "Story: Ask Alpha something / The screen is told only to an agent that said, on this connection, that it takes it": [
-        "50eccb7645ac",
+        "ca294d1edfd6",
         "c66b444141d7",
-        "922cac3bc45b"
+        "b440850d733a"
       ],
       "Story: Ask Alpha something / A message is asked when the agent can be reached, the screen may be sent and no turn is in flight": [
-        "b3f95f46fccd",
+        "e2a4544e7dcd",
         "d66bb542489d",
-        "b4b378248591"
+        "1783c8900820"
       ],
       "Story: Ask Alpha something / A selected Contact can send the files its owner reviewed for that Contact": [
         "5d32c30c9e87",
         "a7d9ed8784ac",
-        "05fc879fe201"
+        "a30dbd1b6d09"
+      ],
+      "Story: Ask Alpha something / A communications request can send only the screenshots reviewed for its current subject": [
+        "c7efe71bfda4",
+        "3221a86fdf3c",
+        "6d66ec2b2a7d"
       ],
       "Story: Ask Alpha something / A message that cannot be asked is given back at once: a typed one to the composer, a card's prompt to its card": [
         "6c3343b7f278",
         "ec255d1c4789",
-        "05fc879fe201"
+        "a30dbd1b6d09"
       ],
       "Story: Ask Alpha something / Every message asked is posted exactly once, under a new ticket, whoever gave the text, with the screen showing and never a sensitive one": [
         "363f0dbb1cdf",
-        "705205dd1f7c",
-        "a9af141e931e"
+        "1132830e8816",
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / Every message and card prompt offered is taken or given back, once": [
         "e3b0c44298fc",
-        "c8ec10e5369c",
-        "a9af141e931e"
+        "3b3614b8f9c9",
+        "6d10474cac64"
       ],
       "Story: Ask Alpha something / Stored attachments are posted with their message, and a message whose attachments could not be stored never left": [
         "e3b0c44298fc",
         "5e512a4a6720",
-        "4c187050cb5d"
+        "69855d733702"
       ],
       "Story: Ask Alpha something / The first word of a reply shows that the agent has the message, and a withdrawal that came too late stops it there": [
         "a8c4a4232bea",
         "a8789a666d2a",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / A reply completes, streamed or all at once, even after the owner asked to stop it": [
         "e3b0c44298fc",
         "c8c2fc5c244c",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / An explicit voice mode command can answer on this phone": [
         "b1f51894058e",
         "a166c90f2329",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / A screen command from Messages, Phone or Contacts can finish on this phone": [
         "96849135985c",
-        "a0bef745c6b1",
-        "a8f8fef10560"
+        "82f0cdf1df7a",
+        "ceab99664f65"
       ],
       "Story: Ask Alpha something / The agent keeps a message, and the attachments sent with it, only once the agent is heard": [
         "8c78279a3e5e",
         "8128350548c5",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / A message the bridge says never left the phone was not sent": [
         "ea715ae84692",
         "4e32cc096ac7",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / A turn that fails or runs out of time ends as unknown before any reply, and as broken off after": [
         "96c3c6d7b27d",
         "c4c0c11086e4",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / A reply belongs to a message the agent has": [
         "7115b459e48a",
         "e8727f9f6925",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / A reply is awaited only from an agent within reach": [
         "e3b0c44298fc",
         "a5a9fb3554f1",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
-      "Story: Ask Alpha something / Only the held composer or a selected Contact starts a message with attachments": [
+      "Story: Ask Alpha something / Only the held composer, a selected Contact or screenshots reviewed for the current communications subject can start a message with attachments": [
         "e3b0c44298fc",
-        "a4b50a58d2ad",
-        "e7b5e31a62f7"
+        "26d555f16747",
+        "c4ac534d3c3a"
       ],
       "Story: Ask Alpha something / A turn that has ended keeps its outcome": [
         "3db1c8c23991",
         "5d5057159dab",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / Tickets never go back": [
         "e3b0c44298fc",
         "ddd641d3fa1c",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / The composer is told once how its message left: sent or possibly sent, or not sent": [
         "4494b10471fe",
         "050133c63899",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Ask Alpha something / Every turn in flight ends": [
         "dc417f68fd9e",
         "25e52914eab9",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / A reply can complete": [
         "e3b0c44298fc",
         "0278c25191b5",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / A prompt from a card or another app can be in flight": [
         "e3b0c44298fc",
         "ae24aca0b3cb",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / Attachments can be being stored before their message is posted": [
         "e3b0c44298fc",
         "3ab49e6fe3e9",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / A typed message can turn out never to have left the phone": [
         "e3b0c44298fc",
         "458dda600d6f",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / Whether a message arrived can stay unknown": [
         "e3b0c44298fc",
         "b609155df843",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / A reply can break off": [
         "e3b0c44298fc",
         "2eac503d7b28",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / The agent can be away with a check left to do": [
         "e3b0c44298fc",
         "a63d71b2fbd8",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Ask Alpha something / Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it": [
         "4e96a99d1a73",
@@ -5110,92 +5115,92 @@
       "Story: Stop a reply / Stop reply ends a streaming reply, and takes back a message nothing was heard of": [
         "696569c898a9",
         "c874b22478bc",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Stop a reply / Only a message nothing was heard of is taken back, and only once": [
         "e3b0c44298fc",
         "d5784fa8ee3b",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Stop a reply / A stopped message that may have arrived is always checked, or the owner is told to look later": [
         "e3b0c44298fc",
         "d209b917bb8b",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / The agent's answer to the abort starts the one read of the conversation": [
         "e3b0c44298fc",
         "d55e5e4353c1",
-        "ae497193fd47"
+        "783b625fd516"
       ],
       "Story: Stop a reply / The owner can check for a reply to a message whose turn has ended": [
         "b280e9f93248",
         "448b03c03c90",
-        "ae497193fd47"
+        "783b625fd516"
       ],
       "Story: Stop a reply / The read says the reply finished anyway, was stopped for sure, was never recorded, or to look later": [
         "1b1440f0b066",
         "5157647230c7",
-        "47fed05b59ed"
+        "450b653faea8"
       ],
       "Story: Stop a reply / A reply that finished anyway is read again only by a check that began after the last message was asked": [
         "5d08d23bc3f0",
         "a5bfeb16e8e9",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Stop a reply / A stopped reply is read once": [
         "ce87215cee06",
         "7f2ae5b57e80",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Stop a reply / The agent is asked to abort only as a check begins, and never while its read is loading": [
         "e3b0c44298fc",
         "014ee7305f7c",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Stop a reply / A stopped reply is checked only after its turn has ended, and a new message retires the check": [
         "e3b0c44298fc",
         "818d7bdfe20e",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / A reply counts as stopped for sure only on the agent's word": [
         "e3b0c44298fc",
         "c2df728bd14b",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / When another conversation is shown, the last turn stays behind with its own": [
         "733a89244ca9",
         "9079ebe7ae94",
-        "c824a0995458"
+        "8701223cf389"
       ],
       "Story: Stop a reply / A stop can be waiting on the bridge": [
         "e3b0c44298fc",
         "168742eef34e",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / A reply can be stopped": [
         "e3b0c44298fc",
         "4cda7d09887a",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / A stopped reply can turn out to have finished anyway": [
         "e3b0c44298fc",
         "b2bfb597a479",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / A reply can be stopped for sure": [
         "e3b0c44298fc",
         "90e6f32a6956",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / A message can turn out never to have been recorded": [
         "e3b0c44298fc",
         "d53485e3a029",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Stop a reply / A check can say to look later": [
         "e3b0c44298fc",
         "d2bad90cc2f9",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "## Story: Tell the agent what I am looking at": [
         "2e61b7bbfc60"
@@ -5203,42 +5208,42 @@
       "Story: Tell the agent what I am looking at / The agent is told the view, the time zone, the day only from Calendar, and whether something is selected": [
         "4a52afd3da34",
         "64aab96420e2",
-        "62aa56302a5f"
+        "4c3b9089fbe8"
       ],
       "Story: Tell the agent what I am looking at / A sensitive screen says only that it is sensitive: no selection and no day": [
         "a332e6a845f1",
         "34e9398fdd32",
-        "c350529c5c2e"
+        "6e3e8ac615d2"
       ],
       "Story: Tell the agent what I am looking at / A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored": [
         "1c535df70b36",
         "89b4781c8975",
-        "bd46d2d1e957"
+        "d80ff70f124a"
       ],
       "Story: Tell the agent what I am looking at / A turn's own request may bring one view forward while the turn is awaited": [
         "7d9ae46752ef",
         "f4f1cbbdb1fc",
-        "d0a5538941a1"
+        "949b983e6e47"
       ],
       "Story: Tell the agent what I am looking at / A reply is awaited only for the screen it was asked from": [
         "ed91de7f7198",
         "8db7ad7e04e4",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Tell the agent what I am looking at / A sensitive screen is never sent, and no reply is awaited over one": [
         "e3b0c44298fc",
         "1216a17f5c41",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Tell the agent what I am looking at / A screen can be sensitive": [
         "e3b0c44298fc",
         "bd0eafbe44e3",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "Story: Tell the agent what I am looking at / The day on the calendar can be told to an agent that takes it": [
         "e3b0c44298fc",
         "b5686268f13d",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "## Story: Let Alpha open what it is talking about": [
         "56f9f6f37b0c"
@@ -5246,12 +5251,12 @@
       "Story: Let Alpha open what it is talking about / A complete reply may open one view, once, while the screen it was asked from still shows": [
         "f0adfb56f8d8",
         "406c28bac6bd",
-        "afab4ffbf711"
+        "3b553a0d026e"
       ],
       "Story: Let Alpha open what it is talking about / A complete reply may take the owner Home, once, as it may open a view": [
         "81cd2cadc09b",
         "e832cbd1a2ab",
-        "afab4ffbf711"
+        "3b553a0d026e"
       ],
       "Story: Let Alpha open what it is talking about / A turn tells the agent the views this screen can show, so a reply never promises one it cannot open": [
         "06c0cfcdb861",
@@ -5261,22 +5266,22 @@
       "Story: Let Alpha open what it is talking about / An explicit Files continuation opens only from the same app trail and Ask Alpha panel": [
         "b2e7814b5dbd",
         "b8f56be6d466",
-        "067f2ed29aa3"
+        "9206e3d04d2e"
       ],
       "Story: Let Alpha open what it is talking about / The agent is told once whether the view opened": [
         "e3b0c44298fc",
         "0d90d8540d23",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Let Alpha open what it is talking about / A view is opened at most once for each turn, and its result told once": [
         "e3b0c44298fc",
         "dcba4fab6599",
-        "a9af141e931e"
+        "bc4a821d3c63"
       ],
       "Story: Let Alpha open what it is talking about / A view can be opened for a reply": [
         "e3b0c44298fc",
         "9a185247c267",
-        "d7a2d415f1a6"
+        "ebf143c56119"
       ],
       "## Story: Close what Ask Alpha opened before leaving it": [
         "90b5e5361ff4"
@@ -5392,7 +5397,7 @@
         "28d45672fdb7"
       ],
       "Story: Know what my agent changed / An action's result in a turn is its latest receipt from that turn, and a success is never replaced by a later failure": [
-        "17a7769254bb",
+        "6965b6651c27",
         "b0398af97c0d"
       ],
       "Story: Know what my agent changed / A receipt's title says what its result proves: Completed only for a success, Not confirmed while it is unknown, Not completed for a failure": [

@@ -15,6 +15,8 @@ import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.LocalAiMeteredConfirmationVisit
 import ai.alphacompute.os.settings.R
+import android.text.format.Formatter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -395,7 +397,7 @@ internal fun LocalAiScreen(
 
         if (prompt != null) {
             val pendingId = prompt.modelId
-            val pending = state.models.firstOrNull { it.id == pendingId }
+            val pending = state.models.firstOrNull { it.id == pendingId && it.sizeBytes > 0 }
             val pendingName = pending?.displayName ?: pendingId
             item(key = METERED_HEADER) {
                 val heading = remember(confirmation, prompt) { LocalAiMeteredConfirmationVisit.Placement(prompt) }
@@ -429,11 +431,16 @@ internal fun LocalAiScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Text(
-                                text = stringResource(R.string.local_ai_metered_confirm_body),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (pending != null) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.local_ai_metered_confirm_body,
+                                        Formatter.formatFileSize(LocalContext.current, pending.sizeBytes),
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -560,6 +567,10 @@ private val LocalAiModelItem.deviceFitLabelRes: Int
 internal val LocalAiModelItem.recommendedForDevice: Boolean
     get() = recommended && fit.fitsRam && fit.fitsDisk
 
+@Composable
+private fun LocalAiModelItem.downloadSize(bytes: Long = sizeBytes): String =
+    if (role == "vision") Formatter.formatFileSize(LocalContext.current, bytes) else LocalAiJsonParser.formatBytes(bytes)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocalAiModelRow(
@@ -610,7 +621,7 @@ private fun LocalAiModelRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val metaParts = buildList {
-                    add(LocalAiJsonParser.formatBytes(model.sizeBytes))
+                    add(model.downloadSize())
                     if (model.minRamMb > 0L) {
                         add(stringResource(R.string.local_ai_meta_min_ram, LocalAiJsonParser.formatMegabytes(model.minRamMb)))
                     }
@@ -684,8 +695,8 @@ private fun LocalAiModelRow(
                 Text(
                     text = stringResource(
                         R.string.local_ai_download_progress,
-                        LocalAiJsonParser.formatBytes(model.downloadedBytes),
-                        LocalAiJsonParser.formatBytes(model.sizeBytes),
+                        model.downloadSize(model.downloadedBytes),
+                        model.downloadSize(),
                         model.percent,
                     ),
                     style = MaterialTheme.typography.bodySmall,

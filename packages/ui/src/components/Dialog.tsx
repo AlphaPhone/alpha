@@ -2,7 +2,7 @@ import { type ComponentProps, use } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
-import { LayerCompanionContext, useLayerSurface } from "../lib/layers.tsx";
+import { LayerCompanionContext, LayerContents, useLayerSurface } from "../lib/layers.tsx";
 import { dialogKeyboard, dialogPanel, overlay, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 
@@ -64,7 +64,7 @@ export function DialogContent({ closeLabel, closeButtonProps, container, overlay
           if (!event.defaultPrevented) companion?.escape(event);
         }}
       >
-        {children}
+        <LayerContents>{children}</LayerContents>
         {closeLabel ? (
           <DialogPrimitive.Close asChild>
             <Button variant="ghost" size="icon" aria-label={closeLabel} data-consequence="none" className="absolute top-1.5 right-1.5 text-muted-foreground" {...closeButtonProps}>

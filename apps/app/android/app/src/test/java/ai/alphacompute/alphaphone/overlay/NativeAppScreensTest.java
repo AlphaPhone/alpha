@@ -9,6 +9,8 @@ import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.NativeSettingsScreen;
 import android.app.DirectAction;
 import android.content.ComponentName;
 import android.os.Bundle;
@@ -67,6 +69,14 @@ public final class NativeAppScreensTest {
 
     private record Control(String role, String label) {}
 
+    private static final String SELECTION_VISIT = "cf2c0a6c-6394-4fe9-9515-180d9288d68b";
+
+    private static DirectAction selectedAction(String view, String layer, Control control) {
+        var direct = action(view, layer, control);
+        direct.getExtras().putString("selectionVisit", SELECTION_VISIT);
+        return direct;
+    }
+
     private static AlphaNativeScreen.Offer parse(String view, String layer, Control... controls) {
         var actions = new ArrayList<DirectAction>();
         for (var control : controls) actions.add(action(view, layer, control));
@@ -91,7 +101,7 @@ public final class NativeAppScreensTest {
         if ("wallet-sections".equals(layer)) {
             if ("Receive".equals(control.label())) actions.add(action(view, layer, button("Passes & Cards")));
             if ("Add pass".equals(control.label())) actions.add(action(view, layer, button("Crypto")));
-        } else if ("files-selection".equals(layer) && "Select all".equals(control.label())) {
+        } else if ("files-selection".equals(layer) && !"Cancel selection".equals(control.label())) {
             actions.add(action(view, layer, button("Cancel selection")));
         } else if ("telegram".equals(view) && "Clear search".equals(control.label())) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
@@ -139,7 +149,8 @@ public final class NativeAppScreensTest {
         return actions;
     }
 
-    @Test public void fileSelectionOffersOnlyItsOwnNavigationAndNeverRevealsRows() {
+    // spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"
+    @Test public void fileSelectionOffersOnlyItsOwnNavigationAndNeverRevealsRows() throws Exception {
         assertNotNull(parse("files", "files-home", button("All files")));
         assertNull(parse("files", "files-home", button("Internal storage")));
         assertNotNull(parse("files", "files-tools", button("Select")));
@@ -152,6 +163,34 @@ public final class NativeAppScreensTest {
         var choosing = parse("files", "files-selection", cancel, button("Select all"));
         assertNotNull(choosing);
         assertTrue(choosing.summary().contains("File selection"));
+        var details = button("Details");
+        assertNull(parse("files", "files-selection", details));
+        assertNotNull(parse("files", "files-selection", cancel, details));
+        assertNotNull(parse("files", "files-selection", cancel, button("Select all"), details));
+        var item = button("Toggle item in position 2");
+        var rows = parse("files", "files-selection", cancel, details, item);
+        assertNotNull(rows);
+        assertTrue(rows.summary().contains(item.label()));
+        assertFalse(screen(rows).getJSONArray("controls").getJSONObject(2).has("value"));
+        assertNull(parse("files", "files-selection", item));
+        assertNull(parse("files", "files-selection", cancel, item, item));
+        assertNull(parse("files", "files-selection", cancel, field(item.label())));
+        assertNull(parse("files", "files-library", item));
+        assertNull(parse("files", "files-info", button("Close"), item));
+        for (String suffix : List.of("0", "01", "-1", "1000000000", "2 selected", "3 report.pdf")) {
+            assertNull(parse("files", "files-selection", cancel, button("Toggle item in position " + suffix)));
+        }
+        assertNull(parse("files", "files-library", details));
+        var info = parse("files", "files-info", button("Close"), button("Rename"));
+        assertNotNull(info);
+        assertTrue(info.summary().contains("File details"));
+        var controls = screen(info).getJSONArray("controls");
+        assertEquals(2, controls.length());
+        for (int index = 0; index < controls.length(); index++) {
+            var control = controls.getJSONObject(index);
+            assertFalse(control.has("value"));
+            if ("Rename".equals(control.getString("label"))) assertEquals("destructive", control.getString("consequence"));
+        }
         for (String action : List.of("Share", "Delete", "Rename", "Open folder in position 1", "Select report.pdf")) {
             assertNull(parse("files", "files-selection", cancel, button(action)));
         }
@@ -262,11 +301,78 @@ public final class NativeAppScreensTest {
         assertNull(parse("maps", "maps-results", search, press));
     }
 
-    @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() throws Exception {
+        var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
+        var read = AlphaIpcContract.screenRead("Which buttons can I tap?");
+        assertEquals(AlphaIpcContract.ScreenRead.AVAILABLE_BUTTONS, read);
+        var notifications = NativeSettingsScreen.Panel.NOTIFICATIONS.layer;
+        var back = action("settings", notifications, button("Back"));
+        back.getExtras().putStringArray(NativeSettingsScreen.CHOICES,
+            new String[] { "+Notification summaries", "-Smart bundles", "-Eliza Cloud fallback" });
+        var panel = AlphaNativeScreen.Offer.parse(settings, List.of(back, action("settings", notifications, button("Smart bundles"))), 1);
+        var switches = screen(panel).getJSONArray("controls");
+        assertTrue(switches.getJSONObject(1).getBoolean("disabled"));
+        assertEquals("on", switches.getJSONObject(1).getString("value"));
+        assertFalse(switches.getJSONObject(2).optBoolean("disabled"));
+        assertTrue(switches.getJSONObject(3).getBoolean("disabled"));
+        assertTrue(panel.summary(read, "Settings").contains("Button “Smart bundles”"));
+        assertFalse(panel.summary(read, "Settings").contains("Notification summaries"));
+        var themes = NativeSettingsScreen.Panel.THEMES.layer;
+        var close = action("settings", themes, button("Back"));
+        close.getExtras().putStringArray(NativeSettingsScreen.CHOICES,
+            new String[] { "+Ink Dark", "-Tokyo Night", "-Focused Home & Back" });
+        for (boolean local : List.of(true, false)) {
+            var actions = local ? List.of(close, action("settings", themes, button("Tokyo Night"))) : List.of(close);
+            var theme = AlphaNativeScreen.Offer.parse(settings, actions, 1);
+            var options = screen(theme).getJSONArray("controls");
+            assertEquals("selected", options.getJSONObject(1).getString("value"));
+            assertEquals(!local, options.getJSONObject(2).optBoolean("disabled"));
+            assertTrue(options.getJSONObject(3).getBoolean("disabled"));
+            assertEquals(local, theme.summary(read, "Settings").contains("Tokyo Night"));
+        }
+        var available = AlphaIpcContract.screenRead("What buttons are available?");
+        var zoom = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616").put("role", "button");
+        for (String layer : List.of("camera-photo", "camera-video")) {
+            var camera = parse("camera", layer, selected("1x"), button("2x"));
+            var visibleZoom = screen(camera).getJSONArray("controls");
+            assertEquals("selected", visibleZoom.getJSONObject(0).getString("value"));
+            assertEquals("option", visibleZoom.getJSONObject(1).getString("role"));
+            assertTrue(camera.summary(available, "Camera").contains("Button “2x”"));
+            assertEquals(camera.summary(available, "Camera"),
+                camera.summary(AlphaIpcContract.screenRead("What buttons are visible?"), "Camera"));
+            assertFalse(camera.summary(available, "Camera").contains("1x"));
+            assertNull(camera.measured(AlphaNativeScreen.Operation.parse(zoom.put("label", "1x"))));
+            assertNotNull(camera.measured(AlphaNativeScreen.Operation.parse(zoom.put("label", "2x"))));
+            assertNull(parse("camera", layer, selected("1x"), selected("2x")));
+            assertNull(parse("camera", layer, field("1x")));
+        }
         for (String label : List.of("0.5x", "1x", "2x")) {
             assertNotNull(parse("camera", "camera-photo", button(label)));
         }
         assertNotNull(parse("camera", "camera-photo", selected("Flash auto"), button("Flash off"), button("Flash on")));
+        var preview = parse("camera", "camera-photo", selected("1x"), button("2x"),
+            selected("Flash auto"), button("Flash off"), button("Flash on"));
+        assertTrue(preview.summary().contains("1x (selected)"));
+        assertTrue(preview.summary().contains("Flash auto (selected)"));
+        var tints = parse("notes", "notes-editor", selected("Default tint"), button("Sage tint"));
+        var choices = screen(tints).getJSONArray("controls");
+        assertEquals("selected", choices.getJSONObject(0).getString("value"));
+        assertFalse(choices.getJSONObject(0).has("consequence"));
+        assertEquals("outward", choices.getJSONObject(1).getString("consequence"));
+        assertNull(parse("notes", "notes-list", selected("Default tint")));
+        assertNull(parse("notes", "notes-editor", selected("Default tint"), selected("Sage tint")));
+        assertNull(parse("notes", "notes-editor", selected("Private tint")));
+        for (String layer : List.of("contacts-list", "contacts-favorites")) {
+            String active = "contacts-list".equals(layer) ? "All" : "Favorites";
+            String other = "All".equals(active) ? "Favorites" : "All";
+            var directory = parse("contacts", layer, selected(active), button(other));
+            assertEquals("selected", screen(directory).getJSONArray("controls").getJSONObject(0).getString("value"));
+            assertTrue(directory.summary(available, "Contacts").contains("Button “" + other + "”"));
+            assertNull(parse("contacts", layer, selected(other), button(active)));
+            assertNull(parse("contacts", layer, selected(active)));
+            assertNull(parse("contacts", layer, button(active), button(other)));
+        }
         assertNull(parse("camera", "camera-photo", button("Flash auto"), button("Flash off"), button("Flash on")));
         assertNull(parse("camera", "camera-photo", selected("Flash auto"), selected("Flash on"), button("Flash off")));
         assertNull(parse("camera", "camera-photo", selected("Flash auto"), button("Flash on")));
@@ -283,6 +389,8 @@ public final class NativeAppScreensTest {
         assertNull(parse("reminders", "reminders-list", button("Reminders")));
         assertNull(parse("reminders", "reminders-overview", field("Reminders")));
         assertNull(parse("reminders", "reminders-overview", button("Private errands")));
+        assertNotNull(parse("maps", "maps-place-detail", button("Dismiss"), button("Rename")));
+        assertNull(parse("maps", "maps-place-name", button("Dismiss"), field("Place name"), button("Cancel")));
         assertNotNull(parse("maps", "maps-main", field("Search"), button("Search Maps")));
         for (String removed : List.of("Zoom in", "Zoom out", "Light map", "Dark map")) {
             assertNull(parse("maps", "maps-main", field("Search"), button(removed)));
@@ -296,6 +404,77 @@ public final class NativeAppScreensTest {
         assertNull(parse("files", "files-library", button("Browse storage")));
         assertNotNull(parse("clock", "clock-stopwatch", button("Pause")));
         assertNull(parse("clock", "clock-alarms", button("Pause")));
+        var tab = AlphaIpcContract.screenRead("What tab is currently active here?");
+        var world = parse("clock", "clock-world", button("World"), button("Alarms"));
+        assertEquals("World Clock is open in Clock.", world.summary(tab, "Clock"));
+        assertFalse(screen(world).has("tab"));
+        // spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities"
+        var firstCity = button("City options in position 1");
+        var lastCity = button("City options in position 24");
+        var cities = parse("clock", "clock-world", button("World"), firstCity, lastCity);
+        assertNotNull(cities);
+        var openCity = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+            .put("role", "button").put("label", lastCity.label());
+        assertNotNull(cities.measured(AlphaNativeScreen.Operation.parse(openCity)));
+        assertNull(parse("clock", "clock-world", firstCity, firstCity));
+        assertNull(parse("clock", "clock-world", field(firstCity.label())));
+        assertNull(parse("clock", "clock-add-city", field("Search cities"), firstCity));
+        for (var position : List.of("0", "02", "25", "1 Tokyo")) {
+            assertNull(parse("clock", "clock-world", button("City options in position " + position)));
+        }
+        var menu = new Control("heading", "City options");
+        var cityMenu = parse("clock", "clock-city-options", menu);
+        assertEquals("City options", cityMenu.summary());
+        assertNull(cityMenu.measured(AlphaNativeScreen.Operation.parse(openCity)));
+        assertNull(parse("clock", "clock-city-options", new Control("heading", "Tokyo options")));
+        assertNull(parse("clock", "clock-city-options", menu, firstCity));
+        assertNull(parse("clock", "clock-city-options", button("Remove")));
+        assertEquals("Photo library is open in Photos.", parse("photos", "photos-all", button("Albums")).summary(tab, "Photos"));
+        assertEquals("I can’t tell which tab is selected here.",
+            parse("photos", "photos-album", button("Back to albums")).summary(tab, "Photos"));
+        var durations = AlphaIpcContract.screenRead("Which preset durations can I choose here?");
+        for (String label : List.of("1m", "3m", "5m", "10m", "15m", "30m")) {
+            var preset = new Control("option", label);
+            var offer = parse("clock", "clock-timer", preset, button("New timer"));
+            var option = screen(offer).getJSONArray("controls").getJSONObject(0);
+            assertEquals("Available timer presets include " + label + ".", offer.summary(durations, "Clock"));
+            assertFalse(offer.summary(available, "Clock").contains("Button “" + label + "”"));
+            assertEquals("option", option.getString("role"));
+            assertEquals(label, option.getString("label"));
+            assertEquals(2, option.length());
+            var request = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                .put("role", "button").put("label", label);
+            assertNull(offer.measured(AlphaNativeScreen.Operation.parse(request)));
+            assertNotNull(offer.measured(AlphaNativeScreen.Operation.parse(request.put("label", "New timer"))));
+            assertNull(parse("clock", "clock-timer", button(label)));
+            assertNull(parse("clock", "clock-timer", selected(label)));
+            assertNull(parse("clock", "clock-timer", preset, preset));
+            assertNull(parse("clock", "clock-new-timer", preset));
+        }
+        assertNull(parse("clock", "clock-timer", new Control("option", "8m")));
+        var full = new ArrayList<Control>();
+        for (String label : List.of("Alarms", "Timers", "Stopwatch", "World", "New timer")) full.add(button(label));
+        for (int row = 1; row <= 16; row++) full.add(button("Pause timer in row " + row));
+        for (String label : List.of("1m", "3m", "5m", "10m", "15m", "30m")) full.add(new Control("option-disabled", label));
+        var atLimit = parse("clock", "clock-timer", full.toArray(Control[]::new));
+        var fullScreen = screen(atLimit);
+        assertEquals("I don’t see any available preset durations here.", atLimit.summary(durations, "Clock"));
+        var snooze = parse("clock", "clock-snooze", button("Close snooze duration"), selected("10m"), button("15m"));
+        assertEquals(atLimit.summary(durations, "Clock"), snooze.summary(durations, "Clock"));
+        assertFalse(fullScreen.getBoolean("truncated"));
+        var visible = fullScreen.getJSONArray("controls");
+        assertEquals(27, visible.length());
+        for (int index = 21; index < visible.length(); index++) {
+            var choice = visible.getJSONObject(index);
+            assertEquals("option", choice.getString("role"));
+            assertEquals(full.get(index).label(), choice.getString("label"));
+            assertTrue(choice.getBoolean("disabled"));
+            assertEquals(3, choice.length());
+        }
+        full.set(26, new Control("option", "30m"));
+        assertNull(parse("clock", "clock-timer", full.toArray(Control[]::new)));
+        full.set(26, button("Resume"));
+        assertNull(parse("clock", "clock-timer", full.toArray(Control[]::new)));
         for (String pattern : List.of("contacts-list:Open contact", "maps-results:Open result", "photos-albums:Open album",
             "photos-all:Open item", "messages-list:Open conversation")) {
             String layer = pattern.substring(0, pattern.indexOf(':'));
@@ -346,6 +525,12 @@ public final class NativeAppScreensTest {
         for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
             for (String name : List.of("Title", "Notes")) checkReview(layer, field(name));
         }
+        for (String label : List.of("Pin note", "Unpin note")) {
+            assertTrue(checkReview("notes-editor-options", button(label)).contains("saves the change"));
+            assertNull(parse("notes", "notes-editor", button(label)));
+            assertNull(parse("notes", "notes-editor-options", field(label)));
+        }
+        assertNull(parse("notes", "notes-editor-options", button("Pin note"), button("Unpin note")));
         checkReview("reminders-list", field("New reminder..."));
         var today = new Control("toggle-off", "Today");
         var tomorrow = new Control("toggle-on", "Tomorrow");
@@ -390,6 +575,10 @@ public final class NativeAppScreensTest {
         for (String layer : List.of("clock-new-alarm", "clock-edit-alarm", "calendar-new-event", "calendar-edit-event",
             "contacts-new", "contacts-edit")) checkReview(layer, button("Cancel"));
         for (String layer : List.of("reminders-editor", "reminders-edit-editor", "reminders-list")) checkReview(layer, button("Back"));
+        assertTrue(checkReview("files-tools", button("Open a file")).contains("read access"));
+        assertTrue(checkReview("files-tools", button("Scan document")).contains("scanner"));
+        assertNull(parse("files", "files-home", button("Open a file")));
+        assertNull(parse("files", "files-tools", field("Open a file")));
         checkReview("signal-conversation", button("Back to chats"));
         checkReview("telegram-conversation", button("Back to chats"));
         checkReview("inbox-list", button("Undo"));
@@ -477,7 +666,12 @@ public final class NativeAppScreensTest {
         var receive = button("Receive");
         var add = button("Add pass");
         assertNotNull(parse("wallet", layer, passes, receive));
-        var visible = screen(parse("wallet", layer, crypto, add)).getJSONArray("controls");
+        var wallet = parse("wallet", layer, crypto, add);
+        var sections = screen(wallet);
+        assertEquals("Wallet has the “Passes & Cards” tab selected.",
+            wallet.summary(AlphaIpcContract.screenRead("Which tab is selected?"), "Wallet"));
+        assertEquals("Passes & Cards", sections.getString("tab"));
+        var visible = sections.getJSONArray("controls");
         assertEquals(3, visible.length());
         assertEquals("Add pass", visible.getJSONObject(0).getString("label"));
         assertEquals("tab", visible.getJSONObject(2).getString("role"));
@@ -591,7 +785,9 @@ public final class NativeAppScreensTest {
     }
 
     @Test public void metadataAttachesValidatedSelectedObjectAndRedactsSensitiveOrProtectedContext() throws Exception {
-        var notesOffer = parse("notes", "notes-editor", button("Back"));
+        var back = selectedAction("notes", "notes-editor", button("Back"));
+        var title = selectedAction("notes", "notes-editor", field("Title"));
+        var notesOffer = AlphaNativeScreen.Offer.parse(component("notes"), List.of(back, title), 1);
         assertNotNull(notesOffer);
         String validCtx = new JSONObject()
             .put("packageName", "ai.alphacompute.native.notes")
@@ -601,6 +797,7 @@ public final class NativeAppScreensTest {
             .put("updatedAt", 1_000L)
             .put("expiresAt", 10_000L)
             .put("snapshot", new JSONObject().put("source", "native").put("screen", "editor")
+                .put("meta", new JSONObject().put("selectionVisit", SELECTION_VISIT))
                 .put("focusedEntityId", "note-42").put("selectedObject", new JSONObject()
                 .put("kind", "saved-note")
                 .put("id", "note-42")
@@ -615,6 +812,22 @@ public final class NativeAppScreensTest {
         assertEquals("note-42", selected.getString("id"));
         assertEquals("1700000000", selected.getString("revision"));
         assertFalse(selected.has("unexpectedField"));
+        assertFalse(enriched.toString().contains(SELECTION_VISIT));
+        var unbound = parse("notes", "notes-editor", button("Back"));
+        assertFalse(AlphaNativeScreen.metadata(unbound, "ai.alphacompute.native.notes", validCtx, 5_000L)
+            .getJSONObject("observation").has("selectedObject"));
+        var stale = new JSONObject(validCtx);
+        stale.getJSONObject("snapshot").getJSONObject("meta").put("selectionVisit", "09ccbb13-dad5-4902-bd5b-99fc90782bf4");
+        assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.notes", stale.toString(), 5_000L)
+            .getJSONObject("observation").has("selectedObject"));
+        title.getExtras().remove("selectionVisit");
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"), List.of(back, title), 1));
+        title.getExtras().putString("selectionVisit", "09ccbb13-dad5-4902-bd5b-99fc90782bf4");
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"), List.of(title, back), 1));
+        title.getExtras().putString("selectionVisit", "note-42");
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"), List.of(title), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(component("notes"),
+            List.of(selectedAction("notes", "notes-trash", button("Close recently deleted"))), 1));
 
         var trash = parse("notes", "notes-trash", button("Close recently deleted"));
         assertNotNull(trash);
@@ -672,7 +885,8 @@ public final class NativeAppScreensTest {
     // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
-    @Test public void mapsSearchAndCreditsOnlyAcceptTheirDrawnControlCombinations() {
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    @Test public void mapsSearchAndCreditsOnlyAcceptTheirDrawnControlCombinations() throws Exception {
         var field = field("Search");
         var raise = button("Raise the search");
         var clear = button("Clear search");
@@ -681,8 +895,12 @@ public final class NativeAppScreensTest {
         assertNull(parse("maps", "maps-main", open));
         assertNull(parse("maps", "maps-main", field, open, clear));
         assertNotNull(parse("maps", "maps-main", field, open, info));
-        assertNotNull(parse("maps", "maps-credits", info));
+        var closeCredits = button("Close map credits");
+        assertNotNull(parse("maps", "maps-credits", closeCredits));
+        assertNull(parse("maps", "maps-credits", closeCredits, field));
+        assertNull(parse("maps", "maps-credits", info));
         assertNull(parse("maps", "maps-credits", info, field));
+        assertNull(parse("maps", "maps-main", field, closeCredits));
         assertNull(parse("maps", "maps-search", field, raise, button("Lower the search")));
         for (String label : List.of("Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym")) {
             var chip = button(label);
@@ -695,16 +913,40 @@ public final class NativeAppScreensTest {
         for (String label : List.of("Recenter", "My location", "Use once", "Recent query", "gas station")) {
             assertNull(parse("maps", "maps-search", field, raise, button(label)));
         }
+        var closeSaved = button("Close saved places");
+        String prefix = "Open saved place in position ";
+        for (String layer : List.of("maps-main", "maps-search", "maps-saved")) {
+            var companion = "maps-saved".equals(layer) ? closeSaved : field;
+            String target = prefix + 61;
+            var offer = parse("maps", layer, companion, button(target), button(prefix + 200));
+            assertNotNull(offer);
+            var operation = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                .put("role", "button").put("label", target));
+            assertNotNull(operation);
+            assertNotNull(offer.measured(operation));
+            assertNull(parse("maps", layer, button(target)));
+            assertNull(parse("maps", layer, companion, field(target)));
+            assertNull(parse("maps", layer, companion, button(target), button(target)));
+            assertNull(parse("maps", layer, companion, button("Remove from saved places")));
+            for (String invalid : List.of("0", "01", "201", "1 Private gate", "36.5,-122.5")) {
+                assertNull(parse("maps", layer, companion, button(prefix + invalid)));
+            }
+        }
+        for (String layer : List.of("maps-results", "maps-place-detail", "maps-directions")) {
+            assertNull(parse("maps", layer, field, button(prefix + 1)));
+        }
     }
 
     @Test public void nativeSelectionsAreBoundToTheCurrentCalendarOrMapsLayer() throws Exception {
         JSONObject selection = new JSONObject().put("kind", "calendar-event").put("id", "event-17")
             .put("revision", "W/\"etag\"").put("accountId", "grant-1");
-        JSONObject snapshot = new JSONObject().put("source", "native").put("screen", "event_detail").put("selectedObject", selection);
+        JSONObject snapshot = new JSONObject().put("source", "native").put("screen", "event_detail").put("selectedObject", selection)
+            .put("meta", new JSONObject().put("selectionVisit", SELECTION_VISIT));
         JSONObject active = new JSONObject().put("view", "calendar").put("packageName", "ai.alphacompute.native.calendar")
             .put("route", "alpha://calendar/event").put("sensitive", false).put("updatedAt", 1000L)
             .put("expiresAt", 10_000L).put("snapshot", snapshot);
-        var event = parse("calendar", "calendar-event-detail", button("Close event"));
+        var event = AlphaNativeScreen.Offer.parse(component("calendar"),
+            List.of(selectedAction("calendar", "calendar-event-detail", button("Close event"))), 1);
         assertNotNull(event);
         assertEquals("grant-1", AlphaNativeScreen.metadata(event, "ai.alphacompute.native.calendar", active.toString(), 5000L)
             .getJSONObject("observation").getJSONObject("selectedObject").getString("accountId"));
@@ -717,8 +959,10 @@ public final class NativeAppScreensTest {
         snapshot.put("screen", "directions");
         selection.remove("accountId");
         selection.put("kind", "map-route").put("id", "maps_9bb48a58-01de-4920-8a28-c6a5d71eb536").put("revision", "12");
-        var directions = parse("maps", "maps-directions", button("Close directions"));
-        var place = parse("maps", "maps-place-detail", button("Close place detail"));
+        var directions = AlphaNativeScreen.Offer.parse(component("maps"),
+            List.of(selectedAction("maps", "maps-directions", button("Close directions"))), 1);
+        var place = AlphaNativeScreen.Offer.parse(component("maps"),
+            List.of(selectedAction("maps", "maps-place-detail", button("Close place detail"))), 1);
         assertNotNull(directions);
         assertNotNull(place);
         assertTrue(AlphaNativeScreen.metadata(directions, maps, active.toString(), 5000L).getJSONObject("observation").has("selectedObject"));

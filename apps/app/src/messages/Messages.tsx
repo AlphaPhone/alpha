@@ -494,7 +494,7 @@ function ThreadsFilterBar({ chip, showQuery, query, onAll, onUnread, onClearSear
     <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2 empty:hidden" role="group" aria-label="Filter conversations">
       <Chip pressed={chip === "AllThreads"} data-consequence="none" onPressedChange={onAll}>All</Chip>
       <Chip pressed={chip === "UnreadThreads"} data-consequence="none" onPressedChange={onUnread}>Unread</Chip>
-      {showQuery && <Chip onClear={onClearSearch} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
+      {showQuery && <Chip data-screen-label="Current search" onClear={onClearSearch} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
     </div>
   );
 }
@@ -1080,7 +1080,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
             {alpha && <span className="inline-flex size-4.5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-alpha text-alpha-foreground"><Mark aria-hidden className="size-[118%]" /></span>}
             {alpha ? `To ${addressed}` : "Your draft"}
           </span>
-          <p className="text-body leading-detail whitespace-pre-wrap">{text}</p>
+          <p data-screen-withheld="" className="text-body leading-detail whitespace-pre-wrap">{text}</p>
           <div className="sticky bottom-0 flex shrink-0 flex-wrap justify-end gap-2 bg-inherit">
             {can({ type: "undo" }) && <button type="button" className={`${draftAction} px-3`} onClick={() => void runtime.runPromise(discardMessageDraft(thread))}>Don’t send</button>}
             {editable && <button type="button" className={`${draftAction} px-4 inset-ring-[1.5px] inset-ring-muted-foreground`} data-alpha-draft-edit onClick={edit}>Edit</button>}

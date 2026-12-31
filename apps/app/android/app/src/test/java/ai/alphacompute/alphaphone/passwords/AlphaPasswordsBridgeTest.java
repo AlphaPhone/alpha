@@ -32,7 +32,7 @@ public final class AlphaPasswordsBridgeTest {
     private Application app;
     private AlphaPasswordsBridge bridge;
 
-    private record HttpResponse(int status, JSONObject json) {}
+    private record HttpResponse(int status, JSONObject json, String headers) {}
 
     private static final class FakeRedactorBackend implements AlphaPasswordsBridge.RedactorBackend {
         volatile String lastText;
@@ -186,6 +186,7 @@ public final class AlphaPasswordsBridgeTest {
 
             HttpResponse first = exchangeKeepAlive(out, in, session, new JSONObject().put("text", "plain hello").toString());
             assertEquals(200, first.status());
+            assertTrue(first.headers().contains("\r\nKeep-Alive: timeout=3\r\n"));
             assertEquals("plain hello", first.json().getString("redacted"));
 
             JSONArray texts = new JSONArray().put("vault-secret-99").put("plain");
@@ -208,6 +209,7 @@ public final class AlphaPasswordsBridgeTest {
             HttpResponse retired = exchangeKeepAlive(out, in, session, new JSONObject().put("text", "after retire").toString());
             assertEquals(503, retired.status());
             assertEquals("RETIRED", retired.json().getString("code"));
+            assertFalse(retired.headers().contains("\r\nKeep-Alive:"));
             assertEquals(-1, in.read());
         }
     }
@@ -279,7 +281,7 @@ public final class AlphaPasswordsBridgeTest {
             assertTrue(n > 0);
             offset += n;
         }
-        return new HttpResponse(status, new JSONObject(new String(respBody, StandardCharsets.UTF_8)));
+        return new HttpResponse(status, new JSONObject(new String(respBody, StandardCharsets.UTF_8)), head);
     }
 
     private static HttpResponse sendPost(
@@ -317,7 +319,7 @@ public final class AlphaPasswordsBridgeTest {
             String head = full.substring(0, sep);
             String body = full.substring(sep + 4);
             int status = Integer.parseInt(head.split("\r\n")[0].split(" ")[1]);
-            return new HttpResponse(status, new JSONObject(body));
+            return new HttpResponse(status, new JSONObject(body), head);
         }
     }
 }

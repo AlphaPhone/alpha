@@ -7,6 +7,7 @@ import android.os.PowerManager;
 import android.os.UserManager;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -132,6 +133,9 @@ public final class AlphaIpcContract {
     public static final int MAX_CONTEXT_SNAPSHOT_BYTES = 32_768;
     public static final int MAX_INTENT_PAYLOAD_BYTES = 32_768;
     public static final int MAX_PFD_BODY_BYTES = 16 * 1024 * 1024;
+    /** Leave space for the image data URL and JSON frame inside a single 256 KiB vault request. */
+    public static final int MAX_CHAT_IMAGE_BYTES = 180 * 1024;
+    public static final int MAX_CHAT_IMAGE_BASE64_CHARS = (MAX_CHAT_IMAGE_BYTES + 2) / 3 * 4;
     public static final long DEFAULT_CONTEXT_LEASE_MS = 30_000L;
     public static final long MAX_CONTEXT_LEASE_MS = 300_000L;
 
@@ -160,15 +164,28 @@ public final class AlphaIpcContract {
         "(?i)(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on)" + SCREEN
             + "|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?"
     );
+    private static final Pattern EDITABLE_FIELDS = Pattern.compile(
+        "(?i)(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields "
+            + "(?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on" + SCREEN + ")?(?: right now)?[?.!]?"
+    );
     private static final Pattern CONTROL_QUESTION = Pattern.compile(
-        "(?i)(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available)|"
-            + "(?:are (?:(?:visible|available) )?on|can you see on)" + SCREEN + ")(?: right now)?"
-            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?)[?.!]?"
+        "(?i)(?:(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (?:controls|buttons|fields)(?: here)?"
+            + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use)|"
+            + "(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on)" + SCREEN + ")(?: here)?(?: right now)?"
+            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it"
+            + "|,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields))?))[?.!]?"
     );
 
     private static final Pattern SCREEN_FOLLOW_UP = Pattern.compile(
         "(?i)(?:please )?(scroll (?:down|up)(?: *[-–—,.] *| (?:and|then) ))?"
             + "what else (?:is (?:visible )?on|can you see on) (?:(?:this|the|my) )?screen\\??"
+    );
+    private static final Pattern SELECTED_TAB_QUESTION = Pattern.compile(
+        "(?i)(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?"
+    );
+    private static final Pattern TIMER_PRESET_QUESTION = Pattern.compile(
+        "(?i)(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)"
+            + "|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?"
     );
 
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
@@ -215,7 +232,28 @@ public final class AlphaIpcContract {
     }
 
     public enum ScreenRead {
-        NONE, CURRENT, WITH_SCROLL_REQUEST;
+        NONE, CURRENT, WITH_SCROLL_REQUEST, CONTROLS, AVAILABLE_CONTROLS, FIELDS, AVAILABLE_FIELDS, BUTTONS, AVAILABLE_BUTTONS,
+        SELECTED_TAB, TIMER_PRESETS;
+
+        public boolean forAnyApp() {
+            return this != NONE && this != TIMER_PRESETS;
+        }
+
+        public boolean controlsOnly() {
+            return this == CONTROLS || this == AVAILABLE_CONTROLS || this == SELECTED_TAB || this == TIMER_PRESETS || role() != null;
+        }
+
+        public boolean enabledOnly() {
+            return this == AVAILABLE_CONTROLS || this == AVAILABLE_FIELDS || this == AVAILABLE_BUTTONS || this == TIMER_PRESETS;
+        }
+
+        public String role() {
+            return switch (this) {
+                case FIELDS, AVAILABLE_FIELDS -> "field";
+                case BUTTONS, AVAILABLE_BUTTONS -> "button";
+                default -> null;
+            };
+        }
 
         public String reply(String outcome) {
             return this == WITH_SCROLL_REQUEST ? "I haven’t scrolled. " + outcome : outcome;
@@ -223,21 +261,33 @@ public final class AlphaIpcContract {
     }
 
     public static boolean asksForScreenControls(String request) {
-        return request != null && CONTROL_QUESTION.matcher(request.trim()).matches();
+        if (request == null) return false;
+        String command = request.trim();
+        return EDITABLE_FIELDS.matcher(command).matches() || CONTROL_QUESTION.matcher(command).matches();
     }
 
     public static ScreenRead screenRead(String request) {
         if (request == null) return ScreenRead.NONE;
         String command = request.trim();
-        if (EXPLICIT_SCREEN_READ.matcher(command).matches() || asksForScreenControls(command)) return ScreenRead.CURRENT;
+        if (EXPLICIT_SCREEN_READ.matcher(command).matches()) return ScreenRead.CURRENT;
+        if (EDITABLE_FIELDS.matcher(command).matches()) return ScreenRead.AVAILABLE_FIELDS;
+        if (CONTROL_QUESTION.matcher(command).matches()) {
+            String words = command.toLowerCase(Locale.ROOT);
+            boolean enabled = words.contains("available") || words.contains("enabled") || words.contains("can i ");
+            if (words.contains("field")) return enabled ? ScreenRead.AVAILABLE_FIELDS : ScreenRead.FIELDS;
+            if (words.contains("buttons")) return enabled ? ScreenRead.AVAILABLE_BUTTONS : ScreenRead.BUTTONS;
+            return enabled ? ScreenRead.AVAILABLE_CONTROLS : ScreenRead.CONTROLS;
+        }
         if (command.length() > 160) return ScreenRead.NONE;
+        if (SELECTED_TAB_QUESTION.matcher(command).matches()) return ScreenRead.SELECTED_TAB;
+        if (TIMER_PRESET_QUESTION.matcher(command).matches()) return ScreenRead.TIMER_PRESETS;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);
         if (!followUp.matches()) return ScreenRead.NONE;
         return followUp.group(1) == null ? ScreenRead.CURRENT : ScreenRead.WITH_SCROLL_REQUEST;
     }
 
     public static boolean isExplicitScreenRead(String request) {
-        return screenRead(request) != ScreenRead.NONE;
+        return screenRead(request).forAnyApp();
     }
 
     public static Matcher namedScreenRequest(String prompt) {
@@ -248,7 +298,7 @@ public final class AlphaIpcContract {
 
     // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
     public static boolean isScreenCommandChoice(String value) {
-        return value != null && (isExplicitScreenRead(value) || namedScreenRequest(value) != null
+        return value != null && (screenRead(value) != ScreenRead.NONE || namedScreenRequest(value) != null
             || localComposerDraft(value) != null);
     }
 

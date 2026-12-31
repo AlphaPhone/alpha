@@ -6,6 +6,7 @@ import ai.alphacompute.ipc.IAlphaEventCallback
 import android.os.IBinder
 import android.os.RemoteException
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,7 @@ class ResidentSession private constructor(
     val epoch: Long,
     val signalLoopback: Boolean,
     val assistantDraftVisit: String?,
+    val calendarDeviceOnly: Boolean,
 ) {
     private val provider = MutableStateFlow<HostedInference?>(null)
     val inferenceProvider = provider.asStateFlow()
@@ -44,12 +46,14 @@ class ResidentSession private constructor(
             if (epoch <= 0L || !ownerPattern.matches(owner)) return null
             val loopback = json.opt("signalBackend") == "android-loopback"
             val draftVisit = (json.opt("assistantDraftVisit") as? String)?.takeIf(ownerPattern::matches)
+            val calendarDeviceOnly = json.opt("calendarDeviceOnly") == true
             val session = if (previous?.ownerScope == owner && previous.epoch == epoch &&
-                previous.signalLoopback == loopback && previous.assistantDraftVisit == draftVisit
+                previous.signalLoopback == loopback && previous.assistantDraftVisit == draftVisit &&
+                previous.calendarDeviceOnly == calendarDeviceOnly
             ) {
                 previous
             } else {
-                ResidentSession(owner, epoch, loopback, draftVisit)
+                ResidentSession(owner, epoch, loopback, draftVisit, calendarDeviceOnly)
             }
             session.provider.value = HostedInference.fromId(json.opt("inferenceProvider") as? String)
             val revision = json.opt("calendarCompletionRevision")
@@ -63,6 +67,34 @@ class ResidentSession private constructor(
 
 /** Observes the signed broker's status on an existing client binding. */
 class ResidentSessions {
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    class FirstOwner internal constructor() {
+        private var scope: String? = null
+        @Volatile private var first: ResidentSession? = null
+        private val ended = CompletableDeferred<Unit>()
+        internal val retired get() = ended.isCompleted
+        internal suspend fun awaitRetirement() = ended.await()
+
+        internal fun observe(running: ResidentSession?, startingScope: String?) {
+            if (retired) return
+            val next = running?.ownerScope ?: startingScope
+            if (next == null || scope != null && scope != next || first != null && running !== first) {
+                retire()
+                return
+            }
+            scope = next
+            first = running
+        }
+
+        internal fun retire() {
+            ended.complete(Unit)
+            first = null
+        }
+
+        internal fun admits(owner: ResidentSession) = !retired && first === owner
+    }
+
+    val firstOwner = FirstOwner()
     private val current = MutableStateFlow<ResidentSession?>(null)
     val session = current.asStateFlow()
     private val alerts = MutableStateFlow<AlertSession?>(null)
@@ -78,6 +110,7 @@ class ResidentSessions {
 
     @Synchronized
     fun bind(service: IBinder?) {
+        if (sequence > 0L) firstOwner.retire()
         active = null
         observer?.cancel()
         requiresSignIn.value = false
@@ -123,8 +156,10 @@ class ResidentSessions {
             raw.opt("available") == true && !raw.has("ownerScope") &&
             ((raw.opt("state") == "stopped" && !raw.has("failure")) ||
                 (raw.opt("state") == "failed" && raw.opt("failure") == "credential"))
+        val custody = AlertSession.read(status, next)
+        firstOwner.observe(next, custody?.ownerScope?.takeIf { raw?.opt("state") == "starting" })
         current.value = next
         startReview.value = (raw?.opt("agentStartReview") as? String)?.takeIf { it.isNotBlank() }
-        alerts.value = AlertSession.read(status, current.value)
+        alerts.value = custody
     }
 }

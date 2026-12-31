@@ -392,7 +392,17 @@ it.each(["Launcher", "standalone Files"] as const)('Opens and closes a local pla
     await expect.element(preview).not.toBeInTheDocument();
     await expect.element(row).toBeVisible();
     expect(listing.element()).toBe(retained);
-    if (launcher) expect(world.ask.spokenFiles?.map(({ images }) => images)).toEqual([undefined, undefined]);
+    if (launcher) {
+      expect(world.ask.spokenFiles?.map(({ images }) => images)).toEqual([undefined, undefined]);
+      await expect.poll(() => world.files.watching).toBe("primary:Documents");
+      await until(launcher.alpha, launcher.alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+      await press("Back", "back-from-documents");
+      await expect.element(listing.getByRole("button", { name: "Documents", exact: true })).toBeVisible();
+      await expect.poll(() => world.files.watching).toBe("primary:");
+      await press("Back", "back-from-storage");
+      await expect.element(page.getByRole("button", { name: "Internal storage", exact: true })).toBeVisible();
+      await until(launcher.alpha, launcher.alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    }
     if (bridge) {
       const item = world.files.stored.find((file) => file.path === path);
       if (!item) throw new Error("Missing plain text fixture");

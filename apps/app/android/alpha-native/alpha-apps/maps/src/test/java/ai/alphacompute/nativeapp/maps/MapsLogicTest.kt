@@ -56,6 +56,7 @@ class MapsLogicTest {
 
         val frames = MapsScreenFrames()
         val controls = mutableMapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.CLOSE_PLACE to Any())
+        val dismiss = MapsPlacement.Button.DISMISS_STATUS
         val dialog = MapsPlacement.Name.entries.associateWith { Any() }
         fun draw(edit: MapsNameEdit?, owner: MapsVisits.Visit = visit) = frames.capture(
             store.uiState.value, MapTileStyle.LIGHT, null, if (edit == null) controls else controls + dialog, owner, edit,
@@ -64,6 +65,7 @@ class MapsLogicTest {
         var redraw = true
         val actions = ScreenActions<Any, MapsScreenFrame> { before ->
             store.mapsScreenSurface(before, frames) { expected, matches ->
+                if (redraw && expected.statusMessage == null) controls.remove(dismiss)
                 val after = draw(if (redraw) frames.editor else before.editor)
                 true.takeIf { after != null && after.state === expected && matches(after) }
             }
@@ -113,6 +115,43 @@ class MapsLogicTest {
         val after = store.uiState.value
         assertFalse(after.offersSavedPlace(chips, entry))
         assertTrue(after.offersSavedPlace(after, after.savedPlaces.single()))
+
+        store.dropPin(GeoPoint(36.5, -122.5))
+        assertTrue(store.nameSelectedPlace(requireNotNull(store.uiState.value.selectedPlace), "Private gate"))
+        val renamed = store.uiState.value
+        assertNotNull(renamed.statusMessage)
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        controls[dismiss] = Any()
+        val firstNotice = offer().targets.single { it.label == "Dismiss" }.id
+        controls[dismiss] = Any()
+        assertEquals(false, actions.perform(assistant, draw(null), firstNotice, ScreenInput.Press))
+        assertEquals(true, use("Rename"))
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        assertEquals(true, use("Cancel"))
+        val fresh = offer()
+        assertEquals(setOf("Close place detail", "Rename", "Dismiss"), fresh.targets.map { it.label }.toSet())
+        val id = fresh.targets.single { it.label == "Dismiss" }.id
+        assertEquals(true, actions.perform(assistant, draw(null), id, ScreenInput.Press))
+        assertEquals(renamed.copy(statusMessage = null), store.uiState.value)
+        assertTrue(store.uiState.value.selectedPlace === renamed.selectedPlace)
+        assertEquals(false, actions.perform(assistant, draw(null), id, ScreenInput.Press))
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+
+        store.showStatusMessage("Private notice")
+        controls[dismiss] = Any()
+        val replaced = offer().targets.single { it.label == "Dismiss" }.id
+        store.showStatusMessage("New notice")
+        assertEquals(false, actions.perform(assistant, draw(null), replaced, ScreenInput.Press))
+        redraw = false
+        assertNull(use("Dismiss"))
+        assertNull(store.uiState.value.statusMessage)
+        store.awaitingLocation(TravelMode.WALK)
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        assertTrue(store.previewOnFix)
+        store.dismissStatusMessage()
+        assertFalse(store.recenterOnUserLocation())
+        assertTrue(offer().targets.none { it.label == "Dismiss" })
+        assertTrue(store.uiState.value.isLocatingUser)
     }
 
     @Test
@@ -521,6 +560,7 @@ class MapsLogicTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
     @Test
     fun screenActionsAndAgentOpenControlMapsCleanly() = runTest {
         val remote = object : MapsRemoteService {
@@ -536,8 +576,11 @@ class MapsLogicTest {
 
             override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? = null
         }
-        val store = MapsStore(remoteService = remote)
+        val saved = InMemorySavedPlacesPersistence()
+        for (n in 1..61) saved.upsert(SavedPlaceEntry("saved-$n", "Private gate $n", SavedPlaceSlot.FAVORITE, GeoPoint(36.5, -122.5)))
+        val store = MapsStore(remoteService = remote, persistence = saved)
         val assistant = Any()
+        var visit = MapsVisits.Visit(null, "owner")
         val frames = MapsScreenFrames()
         val searchPills = SearchPillFrames<MapsUiState> { it.searchQuery }
         var drawnQuery = ""
@@ -550,19 +593,30 @@ class MapsLogicTest {
         val results = Rect(0f, 400f, 350f, 900f)
         val row = Rect(0f, 650f, 350f, 700f)
         var rowBottom = 700f
+        val top = Rect(0f, 0f, 350f, 200f)
+        val chips = Rect(0f, 100f, 350f, 150f)
+        var chip = Rect(200f, 100f, 350f, 150f)
+        var savedPosition = 61
         fun draw(): MapsScreenFrame? {
             val state = store.uiState.value
+            fun MutableSet<MapsPlacement.Target>.savedRow(list: MapsPlacement.SavedList, bounds: Rect, viewport: Rect) {
+                val entry = state.savedPlaces.getOrNull(savedPosition - 1) ?: return
+                if (list.shows(bounds, viewport, top, results, rowBottom)) add(MapsPlacement.Saved(list, savedPosition, entry.id))
+            }
             val targets: Set<MapsPlacement.Target> = when (state.activeSheet) {
-                MapsSheet.NONE -> emptySet()
+                MapsSheet.NONE -> buildSet { savedRow(MapsPlacement.SavedList.CHIPS, chip, chips) }
                 MapsSheet.SEARCH_RESULTS -> buildSet {
                     add(MapsPlacement.Button.CLOSE_RESULTS)
                     if (results.containsScreenRow(row, rowBottom)) add(MapsPlacement.Result(resultPosition, "p-$resultPosition"))
                 }
                 MapsSheet.PLACE_DETAIL -> if (closeDetailMounted) setOf(MapsPlacement.Button.CLOSE_PLACE) else emptySet()
                 MapsSheet.DIRECTIONS -> setOf(MapsPlacement.Button.CLOSE_DIRECTIONS)
-                MapsSheet.SAVED_PLACES -> setOf(MapsPlacement.Button.CLOSE_SAVED)
+                MapsSheet.SAVED_PLACES -> buildSet {
+                    add(MapsPlacement.Button.CLOSE_SAVED)
+                    savedRow(MapsPlacement.SavedList.SHEET, row, results)
+                }
             }
-            return frames.capture(state, MapTileStyle.LIGHT, searchPills.capture(state), targets.associateWith { it })
+            return frames.capture(state, MapTileStyle.LIGHT, searchPills.capture(state), targets.associateWith { it }, visit)
         }
         var frame = draw()
         val actions = ScreenActions<Any, MapsScreenFrame> { before ->
@@ -641,6 +695,55 @@ class MapsLogicTest {
         assertEquals(true, clear.await())
         assertEquals(MapsSheet.NONE, store.uiState.value.activeSheet)
         assertTrue(store.uiState.value.searchResults.isEmpty())
+
+        val openSaved = "Open saved place in position 61"
+        val visible = offer().targets.single { it.label == openSaved }
+        assertTrue(offer().targets.none { "Private" in it.label || "saved-" in it.label || "36.5" in it.label })
+        chip = Rect(201f, 100f, 351f, 150f)
+        frame = draw()
+        assertFalse(offer().targets.any { it.label == openSaved })
+        assertEquals(false, actions.perform(assistant, frame, visible.id, ScreenInput.Press))
+        chip = Rect(200f, 100f, 350f, 150f)
+        frame = draw()
+        val oldVisit = offer().targets.single { it.label == openSaved }
+        visit = MapsVisits.Visit(null, "owner")
+        frame = draw()
+        assertEquals(false, actions.perform(assistant, frame, oldVisit.id, ScreenInput.Press))
+        val oldProvider = offer().targets.single { it.label == openSaved }
+        store.setCloudSurface(MapsCloudSurface("changed", false, "", null))
+        assertEquals(false, actions.perform(assistant, frame, oldProvider.id, ScreenInput.Press))
+        assertNull(store.uiState.value.selectedPlace)
+        frame = draw()
+        assertEquals(true, press(openSaved))
+        assertEquals("saved-61", store.uiState.value.selectedPlace?.savedId)
+        assertEquals(true, press("Close place detail"))
+        assertNotNull(store.openSearchPane(store.uiState.value))
+        frame = draw()
+        assertEquals("maps-search", offer().layer)
+        closeDetailMounted = false
+        assertNull(press(openSaved))
+        assertEquals("saved-61", store.uiState.value.selectedPlace?.savedId)
+        closeDetailMounted = true
+        frame = draw()
+        assertEquals(true, press("Close place detail"))
+        store.setActiveSheet(MapsSheet.SAVED_PLACES)
+        frame = draw()
+        val aboveDock = offer().targets.single { it.label == openSaved }
+        rowBottom = 699f
+        frame = draw()
+        assertEquals(false, actions.perform(assistant, frame, aboveDock.id, ScreenInput.Press))
+        assertFalse(offer().targets.any { it.label == openSaved })
+        rowBottom = 700f
+        savedPosition = 60
+        frame = draw()
+        val oldList = offer().targets.single { it.label == "Open saved place in position 60" }
+        store.deleteSavedPlace("saved-1")
+        frame = draw()
+        assertEquals(false, actions.perform(assistant, frame, oldList.id, ScreenInput.Press))
+        assertNull(store.uiState.value.selectedPlace)
+        assertEquals(true, press(oldList.label))
+        assertEquals("saved-61", store.uiState.value.selectedPlace?.savedId)
+        assertEquals(true, press("Close place detail"))
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val deepLink = VerifiedAgentOpen(

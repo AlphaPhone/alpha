@@ -1,12 +1,17 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Process
 import android.provider.MediaStore
 import androidx.core.content.IntentCompat
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,6 +21,109 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AlphaIntentUriGrantsTest {
+    private class Recipient(private val target: String) : ContextWrapper(RuntimeEnvironment.getApplication()) {
+        val reads = mutableSetOf<Uri>()
+
+        override fun getPackageName() = target
+
+        override fun checkUriPermission(uri: Uri, pid: Int, uid: Int, modeFlags: Int): Int =
+            if (uri in reads && pid == Process.myPid() && uid == Process.myUid() && modeFlags == Intent.FLAG_GRANT_READ_URI_PERMISSION) {
+                PackageManager.PERMISSION_GRANTED
+            } else PackageManager.PERMISSION_DENIED
+    }
+
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    @Test
+    fun systemScreenshotsJoinOneDraftInOrderOnlyForItsCurrentOwner() {
+        val owner = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}"""))
+        val other = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"b".repeat(64)}","epoch":2}"""))
+        for (target in listOf("ai.alphacompute.os.overlay", "ai.alphacompute.native.assistant")) {
+            val recipient = Recipient(target)
+            val batch = AlphaIntentUriGrants.SavedScreenshots(4)
+            val startup = ResidentSessions.FirstOwner()
+            val first = Uri.parse("content://media/external/images/media/1")
+            val second = Uri.parse("content://media/external/images/media/2")
+            val third = Uri.parse("content://media/external/images/media/3")
+            fun shot(uri: Uri): Intent = AlphaIntentUriGrants.buildShareSingleIntent(uri, "image/png")
+                .setClassName(target, "$target.AlphaSavedScreenshot")
+                .setAction(AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT)
+                .setDataAndType(uri, "image/png")
+                .putExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE, "com.android.settings")
+            fun offer(intent: Intent, session: ResidentSession? = owner, cold: Boolean = false) =
+                batch.offer(recipient, intent, session, startup.takeIf { cold }, listOf(null, "content://media/external/images/media/0"), 10L)
+            assertFalse(offer(shot(first)))
+            recipient.reads.addAll(listOf(first, second, third))
+            assertFalse(offer(shot(first).setClassName(target, "$target.AddScreenshotToChatAlias")))
+            assertFalse(offer(shot(first).putExtra(Intent.EXTRA_TEXT, "replace draft")))
+            assertFalse(offer(shot(first).putExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE, target)))
+            assertFalse(offer(shot(Uri.parse("content://unrelated.provider/garbage"))))
+            assertFalse(offer(shot(first).setFlags(0)))
+            assertFalse(offer(shot(first).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)))
+            assertFalse(offer(shot(first).addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)))
+            assertFalse(offer(shot(first).addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)))
+            assertFalse(offer(shot(first).putExtra(Intent.EXTRA_STREAM, second)))
+            assertFalse(offer(shot(first), null))
+            assertFalse(batch.pending)
+            assertTrue(offer(shot(first), null, cold = true))
+            assertFalse(batch.expire(3_010L))
+            startup.observe(null, owner.ownerScope)
+            assertFalse(batch.expire(18_510L))
+            startup.observe(owner, null)
+            val ticket = requireNotNull(batch.next(recipient, owner, 18_511L))
+            assertEquals(first, ticket)
+            assertTrue(offer(shot(first)))
+            assertTrue(offer(shot(second)))
+            assertFalse(offer(shot(third)))
+            assertFalse(batch.finish(second, owner))
+            assertFalse(batch.finish(ticket, other))
+            assertTrue(batch.finish(ticket, owner))
+            assertFalse(batch.finish(ticket, owner))
+            assertEquals(second, batch.next(recipient, owner, 18_512L))
+            assertNull(batch.next(recipient, other, 18_513L))
+            assertFalse(batch.pending)
+            assertTrue(offer(shot(first), null, cold = true))
+            assertNull(batch.next(recipient, owner, 10L + AlphaIntentUriGrants.SavedScreenshots.OWNER_WAIT_MS))
+            assertFalse(batch.pending)
+            assertTrue(offer(shot(first), null, cold = true))
+            startup.observe(other, null)
+            assertNull(batch.next(recipient, other, 15L))
+            assertFalse(offer(shot(first), null, cold = true))
+            assertTrue(offer(shot(first), other))
+            assertEquals(first, batch.next(recipient, other, 16L))
+            recipient.reads.remove(first)
+            assertNull(batch.next(recipient, other, 17L))
+            assertFalse(batch.pending)
+        }
+    }
+
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    @Test
+    @Config(sdk = [35])
+    fun publicSharesRequireEachMediaItemToBeIncludedAndGranted() {
+        val recipient = Recipient("ai.alphacompute.os.overlay")
+        val first = Uri.parse("content://media/external/images/media/1")
+        val second = Uri.parse("content://media/external/images/media/2")
+        fun accepted(intent: Intent, vararg items: Uri) =
+            AlphaIntentUriGrants.canReadSharedMedia(recipient, intent, items.map { it.toString() })
+        assertTrue(accepted(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "Question")))
+        val share = AlphaIntentUriGrants.buildShareSingleIntent(first, "image/png")
+            .putExtra(Intent.EXTRA_TEXT, "Question")
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        assertFalse(accepted(share, first))
+        recipient.reads.add(first)
+        assertTrue(accepted(share, first))
+        assertFalse(accepted(Intent(share).setFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION), first))
+        assertFalse(accepted(Intent(share).addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), first))
+        val multiple = AlphaIntentUriGrants.buildShareMultipleIntent(listOf(first, second), "image/*", "Photos")
+        assertFalse(accepted(multiple, first, second))
+        recipient.reads.add(second)
+        assertTrue(accepted(multiple, first, second))
+        assertFalse(accepted(Intent(share).putExtra(Intent.EXTRA_STREAM, second), second, first))
+        val otherUser = Uri.parse("content://10@media/external/images/media/1")
+        recipient.reads.add(otherUser)
+        assertFalse(accepted(AlphaIntentUriGrants.buildShareSingleIntent(otherUser, "image/png"), otherUser))
+    }
+
     @Test
     fun cameraCaptureCanBeCreatedBeforeAndroidAttachesTheActivityContext() {
         val activity = android.content.ContextWrapper(null)

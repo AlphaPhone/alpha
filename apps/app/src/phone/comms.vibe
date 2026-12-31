@@ -3,9 +3,9 @@ import { Machine as Shell, type Shell as Where } from "../../gen/app__shell.effe
 import { Machine as Strip, shownCall } from "../../gen/app__phone__call.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import type { Event } from "../../gen/app__phone__comms.effect.vibe"
-import { Machine as Contacts } from "../../gen/app__contacts.effect.vibe"
-import { Machine as Messages } from "../../gen/app__messages.effect.vibe"
-import { Machine as Phone, clear, liveCall } from "../../gen/app__phone.effect.vibe"
+import { Machine as Contacts, type Contacts as ContactsState } from "../../gen/app__contacts.effect.vibe"
+import { Machine as Messages, type Messages as MessagesState } from "../../gen/app__messages.effect.vibe"
+import { Machine as Phone, type Phone as PhoneState, clear, liveCall } from "../../gen/app__phone.effect.vibe"
 import { Machine as Voicemail } from "../../gen/app__phone__voicemail.effect.vibe"
 import { Calls } from "../platform/index.vibe"
 import { type Job, type SentBy, contained, filledStore, following, reacting, run, started, together, withoutFields } from "../runtime/index.vibe"
@@ -93,6 +93,25 @@ function returnedToPhone(before: Where, after: Where): boolean {
 
 // spec/app/phone/comms.md, "A view change while the conversation is open keeps the sheet's height and remembers the view it left"; spec/app/phone/comms.md, "Returning through an embedded Contacts tab follows the Phone stage without adding history"
 /** The subject of the communications app currently on screen. */
+export function shownSubject(where: Where, dialer: PhoneState, texts: MessagesState, book: ContactsState): Extract<Event, { type: "subjectShown" }> | undefined {
+  const top = where.trail.at(-1)
+  if (top === "Phone") return {
+    type: "subjectShown",
+    app: "PhoneApp",
+    subject: dialer.tab === "Keypad" ? "KeypadSubject" : "RecentsSubject",
+    key: dialer.tab === "Keypad" ? "phone:keypad:" : "phone:recents:",
+  }
+  if (top === "Messages") {
+    if (texts.pane === "Conversation") return { type: "subjectShown", app: "MessagesApp", subject: "ThreadSubject", key: `messages:thread:${texts.thread}` }
+    const key = texts.pane === "New" ? `messages:new:${texts.newDraft.visit}` : texts.pane === "Picker" ? "messages:new:" : "messages:list:"
+    return { type: "subjectShown", app: "MessagesApp", subject: "ListSubject", key }
+  }
+  if (top === "Contacts" && book.front) return book.opened
+    ? { type: "subjectShown", app: "ContactsApp", subject: "ContactSubject", key: `contacts:contact:${book.contact}` }
+    : { type: "subjectShown", app: "ContactsApp", subject: "ListSubject", key: "contacts:list:" }
+  return undefined
+}
+
 const subjects = started(effect {
   const shell = try Shell
   const phone = try Phone
@@ -107,26 +126,8 @@ const subjects = started(effect {
       returnRoute = returnedToPhone(observed, where) ? where.route : -1
       observed = where
     }
-    const top = where.trail.at(-1)
-    const event: Event | undefined = top === "Phone"
-      ? {
-        type: "subjectShown",
-        app: "PhoneApp",
-        subject: dialer.tab === "Keypad" ? "KeypadSubject" : "RecentsSubject",
-        key: dialer.tab === "Keypad" ? "phone:keypad:" : "phone:recents:",
-      }
-      : top === "Messages"
-        ? texts.pane === "Conversation"
-          ? { type: "subjectShown", app: "MessagesApp", subject: "ThreadSubject", key: `messages:thread:${texts.thread}` }
-          : { type: "subjectShown", app: "MessagesApp", subject: "ListSubject", key: texts.pane === "New"
-            ? `messages:new:${texts.newDraft.visit}`
-            : texts.pane === "Picker" ? "messages:new:" : "messages:list:" }
-        : top === "Contacts" && book.front
-          ? book.opened
-            ? { type: "subjectShown", app: "ContactsApp", subject: "ContactSubject", key: `contacts:contact:${book.contact}` }
-            : { type: "subjectShown", app: "ContactsApp", subject: "ListSubject", key: "contacts:list:" }
-          : undefined
-    if (event === undefined || event.type !== "subjectShown") return
+    const event = shownSubject(where, dialer, texts, book)
+    if (event === undefined) return
     const current = try comms.get()
     if ((try shell.get()).route !== where.route) return
     const returning = returnRoute === where.route && event.app === "PhoneApp"

@@ -65,10 +65,11 @@ class BrowserScreenFrame internal constructor(
     internal val layer: BrowserScreenLayer,
     internal val search: DrawnSearchPill<BrowserUiState>?,
     internal val cards: List<TabCard>,
+    internal val menuRows: Set<String>,
 )
 
 internal class BrowserScreenFrames(
-    private val visibleTabs: () -> Set<String> = { emptySet() },
+    private val visibleRows: (BrowserSheet) -> Set<String> = { emptySet() },
     private val retainedPage: (BrowserTab) -> RetainedPage? = { null },
 ) {
     private val mounted = MutableStateFlow<BrowserScreenFrame?>(null)
@@ -145,13 +146,17 @@ internal class BrowserScreenFrames(
         updateFrame()
     }
 
-    fun current(frame: BrowserScreenFrame): Boolean = mounted.value === frame && frame.cards == cards(frame.state)
+    fun current(frame: BrowserScreenFrame): Boolean = mounted.value === frame &&
+        frame.cards == cards(frame.state) && frame.menuRows == menuRows(frame.state)
+
+    private fun menuRows(state: BrowserUiState): Set<String> =
+        if (state.activeSheet == BrowserSheet.MENU) visibleRows(BrowserSheet.MENU).toSet() else emptySet()
 
     private fun cards(state: BrowserUiState): List<TabCard> {
         if (state.activeSheet != BrowserSheet.TABS) return emptyList()
         val active = state.activeTab?.takeIf { it.canAskAlpha } ?: return emptyList()
         val source = retainedPage(active) ?: return emptyList()
-        val placed = visibleTabs()
+        val placed = visibleRows(BrowserSheet.TABS)
         return state.tabs.take(8).mapIndexedNotNull { index, tab ->
             if (tab.id == active.id || tab.id !in placed || !tab.canAskAlpha) null
             else retainedPage(tab)?.let { TabCard(index + 1, tab, it, source) }
@@ -223,10 +228,12 @@ internal class BrowserScreenFrames(
         }
         val search = home.capture(state.takeIf { layer == BrowserScreenLayer.HOME && tab.id == homeTabId })
         val cards = cards(state)
-        return mounted.value?.takeIf { it.state === state && it.search === search && it.cards == cards }
-            ?: BrowserScreenFrame(state, BrowserVisit(
-                tab.id, tab.navigationGeneration.takeIf { tab.committed }, tab.failedLoadGeneration,
-            ), layer, search, cards)
+        val menuRows = menuRows(state)
+        return mounted.value?.takeIf {
+            it.state === state && it.search === search && it.cards == cards && it.menuRows == menuRows
+        } ?: BrowserScreenFrame(state, BrowserVisit(
+            tab.id, tab.navigationGeneration.takeIf { tab.committed }, tab.failedLoadGeneration,
+        ), layer, search, cards, menuRows)
     }
 }
 
@@ -311,11 +318,13 @@ internal fun BrowserStore.browserScreenSurface(
         }
         BrowserScreenLayer.MENU -> buildList {
             add(sheetButton(BROWSER_CLOSE_MENU, uncovered, BrowserSheet.NONE))
-            val section = frame.state.librarySection
-            val layer = if (section == BrowserSheet.HISTORY) BrowserScreenLayer.HISTORY else BrowserScreenLayer.BOOKMARKS
-            add(sheetButton(BROWSER_LIBRARY, layer, section))
-            add(newTabButton())
-            if (frame.visit.committed != null) {
+            if (BROWSER_LIBRARY in frame.menuRows) {
+                val section = frame.state.librarySection
+                val layer = if (section == BrowserSheet.HISTORY) BrowserScreenLayer.HISTORY else BrowserScreenLayer.BOOKMARKS
+                add(sheetButton(BROWSER_LIBRARY, layer, section))
+            }
+            if (BROWSER_NEW_TAB in frame.menuRows) add(newTabButton())
+            if (BROWSER_FIND in frame.menuRows && frame.visit.committed != null) {
                 add(layerButton(BROWSER_FIND, BrowserScreenLayer.FIND) { openFindInPage() })
             }
         }

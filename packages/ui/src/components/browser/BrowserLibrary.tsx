@@ -1,8 +1,9 @@
 import { ChevronLeft, Download, Star, Trash2, X } from "lucide-react";
-import { type Ref, useState } from "react";
+import { type Ref, useMemo, useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 import { Button } from "../Button.tsx";
+import { ChoiceSelect, type ChoiceSelectProps } from "../ChoiceSelect.tsx";
 import { Label } from "../Label.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "../Select.tsx";
 import { Spinner } from "../Spinner.tsx";
@@ -46,6 +47,8 @@ export interface BrowserLibraryProps {
   onRemoveHistory?: (entry: BrowserLibraryEntry) => void;
   /** The time ranges history can be cleared over, the first chosen at first. */
   historyRanges?: readonly BrowserHistoryRange[];
+  /** Allows Ask Alpha to pick the draft range on a non-sensitive launcher page. */
+  askHistoryRange?: boolean;
   /** Clears history over the chosen range; absent while history cannot be cleared. */
   onClearHistory?: (range: string) => void;
   /** Asks to clear every kind of browsing data; absent while that cannot be asked. */
@@ -54,6 +57,11 @@ export interface BrowserLibraryProps {
 }
 
 const sections = ["Bookmarks", "History"] as const;
+const rangeLabel = "Time range";
+const rangeTrigger = {
+  id: "alpha-history-range",
+  className: "h-auto min-h-11 w-auto min-w-32.5 flex-1 rounded-md bg-background px-3 text-base",
+};
 
 /** One of the library's two lists. */
 export type BrowserLibrarySection = typeof sections[number];
@@ -61,12 +69,13 @@ export type BrowserLibrarySection = typeof sections[number];
 /**
  * Bookmarks and history from the phone's Browser session: the back control and the Bookmarks and History segments in a
  * 56px header, and on History a trash button that opens the time range for clearing history, with Reset browser data.
- * The time range is the repo's `Select` and the actions its `Button`: a 44px white field with a 14px corner beside a
- * dark Clear history, and Reset browser data as quiet text under them.
+ * The time range is a 44px white field beside Clear history, with Reset browser data as quiet text under them.
  */
-export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, thin, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
+export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, thin, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], askHistoryRange, onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
   const [clearOpen, setClearOpen] = useState(false);
   const [range, setRange] = useState(historyRanges[0]?.id ?? "");
+  const choices = useMemo<ChoiceSelectProps["choices"]>(() => historyRanges.map(({ id, label }) => ({ value: id, label })), [historyRanges]);
+  const selection = { value: range, onValueChange: setRange };
   const historyShown = section === "History";
   const thinNavigation = clearOpen ? undefined : thin;
   const retry = failed ? thinNavigation?.retry : undefined;
@@ -92,15 +101,20 @@ export function BrowserLibrary({ section, onSection, bookmarks, history, loading
           <div data-screen-withheld={thin !== undefined && retry === undefined ? "" : undefined} data-browser-library-read={thinNavigation?.read}
             className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto pt-2")}>
             {one === "History" && clearOpen && (
-              <div id="alpha-history-clear" role="group" aria-label="Clear history options" className="mx-5 mt-1 mb-2.5 flex flex-col gap-2 rounded-xl bg-secondary p-3.5">
-                <Label htmlFor="alpha-history-range" className="font-semibold">Time range</Label>
+              <div id="alpha-history-clear" role="group" aria-label="Clear history options" data-screen-withheld={askHistoryRange ? undefined : ""}
+                className="mx-5 mt-1 mb-2.5 flex flex-col gap-2 rounded-xl bg-secondary p-3.5">
+                <Label htmlFor={rangeTrigger.id} className="font-semibold">{rangeLabel}</Label>
                 <div className="flex flex-wrap gap-2">
-                  <Select value={range} onValueChange={setRange}>
-                    <SelectTrigger id="alpha-history-range" className="h-auto min-h-11 w-auto min-w-32.5 flex-1 rounded-md bg-background px-3 text-base" />
-                    <SelectContent>
-                      {historyRanges.map((choice) => <SelectItem key={choice.id} value={choice.id}>{choice.label}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
+                  {askHistoryRange ? (
+                    <ChoiceSelect {...rangeTrigger} {...selection} label={rangeLabel} choices={choices} />
+                  ) : (
+                    <Select {...selection}>
+                      <SelectTrigger {...rangeTrigger} />
+                      <SelectContent data-screen-withheld="">
+                        {choices.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  )}
                   <Button onClick={() => onClearHistory?.(range)} disabled={onClearHistory === undefined}
                     className="h-auto min-h-11 rounded-md bg-foreground px-3.5 text-background hover:bg-foreground/90 active:bg-foreground/80">Clear history</Button>
                 </div>

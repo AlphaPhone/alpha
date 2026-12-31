@@ -253,6 +253,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void captureUnderlyingScreenWithSeeScreenOffDropsActiveContext() throws Exception {
         Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
@@ -334,13 +335,40 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
             var menuOfferLatch = new CountDownLatch(1);
             listener.nextSettled.set(menuOfferLatch);
-            var menuMeta = new JSONObject().put("screen", new JSONObject().put("view", "browser")
-                .put("layer", "browser-menu").put("controls", new JSONArray()));
+            var menuMeta = new JSONObject("""
+                {"observation":{"view":"browser","revision":3,"sensitive":false},
+                 "screen":{"view":"browser","layer":"browser-menu","revision":3,
+                           "controls":[{"role":"button","label":"Find in page"}]}}
+                """);
             AlphaOverlayChatClient.NotesReader menuOffer = (current, reply) -> reply.accept(
                 new AlphaNativeScreen.Description(menuMeta, "Browser menu", current));
             client.sendPrompt("Summarize this page", shared, true, false, menuOffer, access, () -> true, null);
             assertTrue(menuOfferLatch.await(5, TimeUnit.SECONDS));
             assertEquals(2, requests.size());
+
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
+            var noWindow = client.captureUnderlyingScreen(true);
+            assertEquals("", noWindow.packageName);
+            String prompt = "How can I search this document?";
+            for (boolean admitted : List.of(false, true)) {
+                var menuAccess = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> admitted, () -> false,
+                    turn -> turn.end(AlphaCoreScreenTurn.End.FINISHED, "Suite Browser"), () -> null);
+                var done = new CountDownLatch(1);
+                listener.nextSettled.set(done);
+                listener.replies.clear();
+                client.sendPrompt(prompt, noWindow, true, false, menuOffer, menuAccess);
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(admitted ? "Suite Browser" : "Article summary"), listener.replies);
+                assertEquals(3, requests.size());
+            }
+            var sent = requests.get(2);
+            assertEquals(prompt, sent.getString("text"));
+            var context = sent.getJSONObject("metadata");
+            assertEquals("browser-menu", context.getJSONObject("screen").getString("layer"));
+            assertEquals(3, context.getJSONObject("observation").getInt("revision"));
+            assertFalse(context.has("browserPage"));
+            assertFalse(sent.has("images"));
+            assertTrue(listener.errors.isEmpty());
         } finally {
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
         }
@@ -805,7 +833,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     new Step("Press Clear address", AlphaScreenContextActivity.Access.BLOCKED)
                 )) {
                     var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
-                        turn -> { throw new AssertionError("A command without agent support cannot run"); }, () -> null, step::permission);
+                        turn -> { throw new AssertionError("A command without agent support cannot run"); }, () -> null, step::permission, null);
                     var settled = new CountDownLatch(1);
                     listener.nextSettled.set(settled);
                     client.sendPrompt(step.prompt(), null, true, false, offer, access);
@@ -864,7 +892,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     turn -> { throw new AssertionError("A heading cannot authorize a screen action"); }, () -> null, () -> {
                         if (step.evidence() == Evidence.EXPIRES) visible.set(false);
                         return step.permission();
-                    });
+                    }, null);
                 var settled = new CountDownLatch(1);
                 listener.nextSettled.set(settled);
                 client.sendPrompt(step.prompt(), null, true, false, read, access);
@@ -879,6 +907,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
     @Test
     public void ownedScreenKeepsTheQuoteAndConsumesTheForkOnThisTurnEvenOnPreflightFallback() throws Exception {
@@ -916,10 +945,88 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 client.sendPrompt("Next", null, false, false, null, null);
                 assertTrue(next.await(5, TimeUnit.SECONDS));
                 assertEquals("Next", requests.get(requests.size() - 1).getString("text"));
+                var image = new AlphaOverlayAttachments.AttachmentItem("chosen", "screenshot.jpg", "image/jpeg", "YWJj", true);
+                var currentScreen = new JSONObject(metadata.toString()).put("observation", new JSONObject()
+                    .put("view", "notes").put("revision", 7).put("sensitive", false));
+                currentScreen.getJSONObject("screen").put("layer", "notes-editor").put("revision", 7);
+                record Send(String prompt, boolean enabled, boolean current) {}
+                for (var send : List.of(new Send("Explain", true, true), new Send("What's on screen?", true, true),
+                    new Send("What's on screen?", false, true), new Send("Explain", true, false))) {
+                    var done = new CountDownLatch(1);
+                    listener.nextSettled.set(done);
+                    int before = requests.size();
+                    client.sendPrompt(send.prompt(), null, send.enabled(), false, (current, reply) ->
+                        reply.accept(new AlphaNativeScreen.Description(currentScreen, "Notes", () -> current.getAsBoolean() && send.current())),
+                        access, List.of(image), "Quoted");
+                    assertTrue(done.await(5, TimeUnit.SECONDS));
+                    assertEquals(before + 1, requests.size());
+                    assertEquals(List.of(expected), handed);
+                    var sent = requests.get(before);
+                    assertEquals("[Replying to]\nQuoted\n[/Replying to]\n\n" + send.prompt(), sent.getString("text"));
+                    assertEquals(1, sent.getJSONArray("images").length());
+                    assertEquals("YWJj", sent.getJSONArray("images").getJSONObject(0).getString("data"));
+                    var context = sent.getJSONObject("metadata");
+                    assertEquals("Quoted", context.getString("quote"));
+                    if (send.enabled() && send.current()) {
+                        assertEquals("notes-editor", context.getJSONObject("screen").getString("layer"));
+                        assertEquals(7, context.getJSONObject("observation").getInt("revision"));
+                    } else {
+                        assertFalse(context.has("screen"));
+                        var observation = context.optJSONObject("observation");
+                        assertTrue(observation == null || observation.optInt("revision") != 7);
+                    }
+                }
                 assertTrue(listener.errors.isEmpty());
             } finally {
                 channel.retire(1);
             }
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
+    @Test
+    public void commandsWithAnImageReachOrdinaryChatOnceWithoutOperatingTheScreen() throws Exception {
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Image received", requests);
+        var listener = new RecordingListener();
+        var image = new AlphaOverlayAttachments.AttachmentItem("chosen", "screenshot.jpg", "image/jpeg", "YWJj", true);
+        var clock = new JSONObject("""
+            {"observation":{"view":"clock","revision":7,"sensitive":false},
+             "screen":{"view":"clock","layer":"clock-timer","revision":7,
+                       "controls":[{"role":"button","label":"New timer"}]}}
+            """);
+        assertTrue(channel.open(1, "image-command", Path.of("/tmp/image-command.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            record Send(String text, boolean home, boolean enabled) {}
+            for (var send : List.of(new Send("Press New timer", false, true), new Send("Press New timer", false, false),
+                new Send("Press Apps list", true, true), new Send("Fill Search apps with Calendar", true, true))) {
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> !send.home(), send::home,
+                    turn -> { throw new AssertionError("An image cannot authorize a direct action"); }, () -> null);
+                var done = new CountDownLatch(1);
+                listener.nextSettled.set(done);
+                int before = requests.size();
+                client.sendPrompt(send.text(), null, send.enabled(), false, (current, reply) -> reply.accept(send.home()
+                    ? null : new AlphaNativeScreen.Description(clock, "Timers", current)), access, List.of(image), "");
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertEquals(before + 1, requests.size());
+                assertEquals(List.of("Image received"), listener.replies);
+                listener.replies.clear();
+                var sent = requests.get(before);
+                assertEquals(send.text(), sent.getString("text"));
+                assertEquals(1, sent.getJSONArray("images").length());
+                assertEquals("YWJj", sent.getJSONArray("images").getJSONObject(0).getString("data"));
+                var metadata = sent.optJSONObject("metadata");
+                if (!send.home() && send.enabled()) {
+                    assertNotNull(metadata);
+                    assertEquals("clock-timer", metadata.getJSONObject("screen").getString("layer"));
+                } else assertTrue(metadata == null || !metadata.has("screen"));
+            }
+            assertTrue(listener.errors.isEmpty());
+            assertTrue(listener.leases.isEmpty());
+        } finally {
+            channel.retire(1);
         }
     }
 

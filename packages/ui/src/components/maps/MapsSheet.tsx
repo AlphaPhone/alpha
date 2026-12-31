@@ -5,12 +5,12 @@ import { cn } from "../../lib/cn.ts";
 export type MapsSheetProps = Omit<ComponentProps<"section">, "ref"> & {
   /** How tall the sheet stands from the foot of the screen: pixels, or a CSS length such as `calc(100% - 104px)`. */
   height: number | string;
-  /** Whether `height` is the least the sheet stands, growing with what it holds up to under the search field and scrolling past it. */
-  grows?: boolean;
+  /** A sheet with a limit grows from its preferred height to this length, then scrolls within it. */
+  growTo?: string;
 };
 
 /** The highest a sheet stands: under the search field. */
-const highest = "calc(100% - max(104px, var(--alpha-safe-top, 0px) + 5.5rem))";
+export const mapsSheetLimit = "calc(100% - max(104px, var(--alpha-safe-top, 0px) + 5.5rem))";
 
 /** The design system's slow standard motion, as a Web Animation's timing. */
 const glideTiming = { duration: Number.parseFloat(tokens.motion.duration.slow), easing: tokens.motion.ease.standard };
@@ -70,13 +70,14 @@ export function useGlide(at: unknown) {
 }
 
 /** The sheet that rises over the foot of the map: the search, a place or its directions. */
-export function MapsSheet({ height, grows = false, className, style, children, ...props }: MapsSheetProps) {
+export function MapsSheet({ height, growTo, className, style, children, ...props }: MapsSheetProps) {
   const size = typeof height === "number" ? `${height}px` : height;
+  const sizing = growTo === undefined ? { height, maxHeight: mapsSheetLimit } : { minHeight: `min(${size}, ${growTo})`, maxHeight: growTo };
   const glideRef = useGlide(size);
   return (
     <section
       ref={glideRef}
-      style={{ ...style, ...(grows ? { minHeight: `min(${size}, ${highest})` } : { height }), maxHeight: highest }}
+      style={{ ...style, ...sizing }}
       className={cn(
         "absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-sheet border-t border-border/60 bg-popover text-popover-foreground shadow-sheet motion-safe:animate-rise after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-popover dark:border-border dark:shadow-sheet-dark",
         className,

@@ -96,6 +96,7 @@ internal fun ContactsUiState.showsPermissionNotice(): Boolean =
         !isPickerMode && draft == null && selectedContactId == null && pendingDeleteContactId == null &&
         pendingDisambiguation == null && statusBanner == null
 
+// spec/app/contacts/index.md, "Story: Add or change a contact"
 internal fun ContactsStore.contactsScreenSurface(
     frame: ContactsScreenFrame,
     confirm: suspend (ContactsUiState, (ContactsScreenFrame) -> Boolean) -> Boolean?,
@@ -110,9 +111,9 @@ internal fun ContactsStore.contactsScreenSurface(
     suspend fun confirmChange(matches: (ContactsScreenFrame) -> Boolean): Boolean? = confirm(uiState.value, matches)
     fun ContactsScreenFrame.isDirectory() = this.state.draft == null && this.state.selectedContactId == null &&
         this.state.canOfferControls()
+    fun ContactsScreenFrame.hasDirectoryAnchor() = search != null || ContactsPlacement.Button.NEW in targets
     fun ContactsScreenFrame.showsSameDirectory() = isDirectory() &&
-        this.state.filter == frame.state.filter && this.state.searchQuery == frame.state.searchQuery &&
-        (search != null || ContactsPlacement.Button.NEW in targets)
+        this.state.filter == frame.state.filter && this.state.searchQuery == frame.state.searchQuery && hasDirectoryAnchor()
 
     state.draft?.let { draft ->
         if (!state.permissions.writeContacts) return null
@@ -193,11 +194,14 @@ internal fun ContactsStore.contactsScreenSurface(
         }
         if (ContactsPlacement.Button.FILTERS in frame.targets) {
             for (filter in ContactsFilter.entries) {
-                add(ScreenControl.Button(filter.label) {
+                if (state.filter == filter) add(ScreenControl.SelectedOption(filter.label))
+                else add(ScreenControl.Button(filter.label) {
+                    if (uiState.value !== state) return@Button false
                     selectFilter(filter)
-                    confirmChange {
-                        it.isDirectory() && it.state.filter == filter && it.state.searchQuery == state.searchQuery &&
-                            ContactsPlacement.Button.FILTERS in it.targets
+                    confirmChange { after ->
+                        val mounted = ContactsPlacement.Button.FILTERS in after.targets
+                        after.isDirectory() && after.state.filter == filter && after.state.searchQuery == state.searchQuery &&
+                            mounted == after.state.showsFilters && (mounted || after.hasDirectoryAnchor())
                     }
                 })
             }

@@ -403,7 +403,7 @@ and resulting field value, since the model's reply alone cannot establish
 that a control worked.
 
 ```sh
-ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search --jobs 1 --no-cache
+ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search,screen.see-editable-city-fields,screen.replace-city-search --jobs 1 --no-cache
 ```
 
 For a split Android debug build, use the same checkout for Core and the
@@ -488,11 +488,12 @@ access off. If any field already contains text, the check stops before
 asking Alpha to fill Recipient. It leaves the draft intact and keeps its
 contents out of the report.
 
-Changing a draft text field in Calendar, Reminders or Contacts requires the owner's decision. Wait until
-the driver reports that it sees the expected review on the emulator.
-Check the field, proposed value and app before deciding. The driver never
-presses Approve or Decline. A pass requires the matching review, a new
-receipt for that draft and the value in the target field alone. An
+Some journeys require a decision on the emulator for each reviewed change.
+The driver reports when it sees the expected review unless you use `--json`,
+which leaves the prompt on the emulator only. Check the app, action and
+proposed value before deciding. The driver never presses Approve or Decline.
+A pass requires the matching review, a fresh response and the expected
+change in the app. For a fill, only the target field may change. An
 unanswered review, a refusal or a changed foreground cannot pass.
 
 | Journey | Starting screen | Expected change |
@@ -507,24 +508,25 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-settings-updates` | Alpha OS Settings hub with System updates visible above the bar and Core connected | Opens System updates, reads Back and Refresh update status, refreshes the displayed status and returns without starting an update |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
+| `live-phone-contacts` | Phone on Recents with Call Log and Contacts read access, no calls or contacts and an empty search field | Opens Contacts, searches for Orchid and clears the search. Enters Robin in Name alone, lists the fields without reading the name back and leaves Save disabled. |
 | `live-clock-timer` | Alarms with no alarms or timers, a blank timer label and the default five minutes | Opens Timers and New timer, reads the field and all six steppers, changes Minutes to 06 and back to 05 and returns to the empty list without starting a timer |
-| `live-clock-countdowns` | Timers showing two paused test timers, Maple above Birch, with plenty of time remaining and both cards fully visible | Resumes row two, checks the changed controls and pauses Birch while Maple stays paused |
+| `live-clock-countdowns` | Timers showing two paused test timers, Maple above Birch, with plenty of time remaining and all six presets and both cards fully visible | Checks the preset labels and the two Resume buttons by position, resumes row two, then pauses Birch while Maple stays paused |
 | `live-clock-stopwatch` | A reset stopwatch | Starts, records one lap, pauses, resumes and pauses again with the lap retained |
-| `live-clock-edit` | Two disabled one-time test alarms, Orchard at 8:30 AM and Meadow at 9:45 AM | Opens the second row. Review the label change to Brook and cancellation. Both original alarms must remain off and unchanged. |
+| `live-clock-edit` | Two disabled one-time test alarms, Orchard at 8:30 AM and Meadow at 9:45 AM | Opens Meadow. Review the label change to Brook, then review Cancel. The driver checks the original names and times. Verify that both alarms remain off. |
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
-| `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
+| `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London, verifies the World card, opens its options by position and checks that Ask Alpha reports only the public menu title. This changes the test account and may sync. Remove London from its options menu to repeat. |
 | `live-browser-library` | One empty normal tab with no bookmarks or history | Opens Library, reads Bookmarks and History without offering Clear history or Downloads, returns to Bookmarks and closes Library |
 | `live-browser-address` | One empty normal tab | Reads the controls, opens the address editor, fills an unsent test address, reads the controls without the address, clears it and returns to the same tab |
 | `live-calendar-events` | Today with two local all-day events, Willow practice today and Willow exhibition tomorrow. Set their notes to Paper lantern 1 and Paper lantern 2 respectively. | Checks the date in the first event, opens Schedule, returns to Day, fills Search events with Willow and opens and closes the second result |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
 | `live-calendar-month` | Today with an empty visible timeline | Opens the month picker, selects a different day, verifies the exact date in the week strip and returns to Today |
-| `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
+| `live-calendar-week` | Today with an empty visible timeline and another date in the week strip | Selects a visible date, moves forward and back a week on the same weekday, and returns to Today. Each step checks the exact selected date. |
 | `live-calendar-date` | Today on an empty timeline | Changes the selected date in a blank event draft, returns to Today and leaves it unsaved |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-choices` | Empty overview with only the default Reminders list and an unfocused search field | Sets the first draft’s priority to High, describes the list by position and returns to the unsaved draft after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
-| `live-reminders-list` | Empty overview with the default Reminders row visible, Due date and All priorities selected, completed reminders hidden | Ask Alpha opens Reminders, identifies the quick entry field and both selections, presses Show completed, reopens Sort and filter and presses Hide completed |
+| `live-reminders-list` | Empty overview with the default Reminders row visible above the bar, search empty and unfocused, Due date and All priorities selected, completed reminders hidden | Opens Reminders, checks the quick entry field and both filters, then shows and hides completed reminders. Three reviews cover choosing Tomorrow, switching to Today and clearing Today. No reminder is saved. |
 | `live-reminders-search` | This device with 17 unscheduled test reminders in the default list, titled Orchid bench 01 through Orchid bench 17 with corresponding notes Scratch note 01 through Scratch note 17. Priority is None and visible above the bar on the second reminder. | Fills Search reminders with Orchid, opens the second match and names its fields without exposing their contents. Opens Priority, reads its choices and returns to the same unchanged draft. |
 | `live-reminders-return` | The unchanged editor from `live-reminders-search` in a fresh chat | After review, Back restores the search. Clear restores the overview. All opens and Ask Alpha selects the same second reminder. |
 | `live-reminders-scroll` | Search for Orchid by hand in the same data. Scroll so only matches 13 through 15 are fully visible above the keyboard. | Names those positions, excludes clipped and covered rows and opens the fourteenth match |
@@ -540,9 +542,10 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
 | `live-notes-trash` | Empty Notes list and empty Recently deleted | Checks that the close button and empty message clear the resting bar, reports only the close button and returns to the list |
 | `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
-| `live-files-preview` | In Internal storage, open AlphaPreviews5594 in list view with only the test fixture `two-page.pdf` named AlphaPages5594.pdf followed by the Alpha icon `AppIcon-Light.png` named BetaIcon5594.png | Ask Alpha opens both files by position, advances the PDF to page two, opens and closes Details without disclosing the file and returns to the folder |
+| `live-files-preview` | In Internal storage, open AlphaPreviews5594 in list view with only the test fixture `two-page.pdf` named AlphaPages5594.pdf followed by the Alpha icon `AppIcon-Light.png` named BetaIcon5594.png | Opens the PDF by position, advances to page two and checks Details without naming the file in chat. Review Rename, the Name fill with Orchard and Cancel separately. Checks the same PDF page, opens the image by position and returns to the folder. |
 | `live-files-breadcrumbs` | At the top of the same folder list | Opens the first folder and returns through the second breadcrumb and Internal storage |
-| `live-files-rename` | Open Rename on Row 01 at the top of the same list | Review the Name fill with Orchard and cancellation. Checks that Row 01 is still present. |
+| `live-files-selection` | Long-press Row 01 at the top of AlphaRows5594 with all 65 folders present | Ask Alpha opens and closes Details, marks the second folder by position, unmarks the first and cancels. The reply keeps both names private. |
+| `live-files-rename` | At the top of AlphaRows5594 with all 65 folders present, long-press Row 01 and open Rename | Review the Name fill with Orchard and cancellation. Row 01 stays selected until Ask Alpha presses Cancel selection and checks the unchanged list. |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Checks every reported position against the list and bar bounds, opens Row 61 and returns to the parent without disclosing folder names |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Opens Files tools and Filter files, identifies Search files, fills it with Orchid, clears the filter and closes it without opening a file |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
@@ -550,9 +553,10 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |
 | `live-slack-unlinked` | Connect Slack before any workspace is linked | Ask Alpha withholds setup controls and leaves Connect workspace untouched |
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
-| `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
+| `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and the single available lens switch, either Switch to front camera or Switch to back camera, without taking a photo |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
 | `live-maps-style` | Empty, unfocused Search on the main map with no place selected | Identifies Search and Search Maps, fills Search with Orchid, confirms Clear search, and clears it without submitting or taking keyboard focus |
+| `live-maps-saved` | On a disposable map, save a Dropped Pin, close its card and leave its chip fully visible in first position | Opens the first saved place by position, checks the saved card without naming the pin in chat and closes it without removing it |
 | `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on

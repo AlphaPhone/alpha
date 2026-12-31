@@ -396,6 +396,7 @@ function createAccountState() {
       activeModelId: null,
       models: [
         { id: "gemma-4-e2b-it-q4", name: "Gemma 4 E2B IT (Q4_0)", size: "2.65 GB", license: "Apache-2.0", badges: ["Recommended", "Fits"], status: "ready", progress: 100 },
+        { id: "gemma-4-e2b-it-q4-vision", parentModelId: "gemma-4-e2b-it-q4", name: "Gemma image understanding", size: "557.4 MB", license: "Apache-2.0", badges: ["Optional"], status: "available", progress: 0 },
         { id: "qwen3.5-4b-q4", name: "Qwen 3.5 4B (Q4_K_M)", size: "2.55 GB", license: "Apache-2.0", badges: ["Fits"], status: "available", progress: 0 },
         { id: "gemma-4-e4b-it-q2xl", name: "Gemma 4 E4B IT (UD-Q2_K_XL)", size: "3.50 GB", license: "Apache-2.0", badges: ["Tight RAM"], status: "ready", progress: 100 },
         { id: "bge-small-en-v1.5", name: "BGE Small EN v1.5 (F16)", size: "64.2 MB", license: "MIT", badges: ["Embeddings", "Fits"], status: "available", progress: 0 },
@@ -480,12 +481,16 @@ function renderSignInView(S) {
   });
 }
 
+function parentInstalled(ai, model) {
+  return !model.parentModelId || ai.models.some(m => m.id === model.parentModelId && (m.status === "ready" || m.status === "active"));
+}
+
 function canActivateModel(model) {
-  return model?.status === "ready" && !model.badges.includes("Embeddings") && !model.badges.includes("Needs more RAM");
+  return model?.status === "ready" && !model.parentModelId && !model.badges.includes("Embeddings") && !model.badges.includes("Needs more RAM");
 }
 
 function activeChatModel(ai) {
-  return ai.models.find(m => m.id === ai.activeModelId && m.status === "active" && !m.badges.includes("Embeddings"));
+  return ai.models.find(m => m.id === ai.activeModelId && m.status === "active" && !m.parentModelId && !m.badges.includes("Embeddings"));
 }
 
 const textKeyDisclosure = "Cerebras receives your key, message, conversation and the context you allow.";
@@ -907,7 +912,7 @@ function renderAccountAi(S) {
     ${ui.listGroup({
       id: "ai-local-models",
       heading: "On-device models",
-      rows: AI.models.map((m) => `<div class="list-row" data-proto-id="ai-model-${esc(m.id)}">
+      rows: AI.models.filter(m => parentInstalled(AI, m)).map((m) => `<div class="list-row" data-proto-id="ai-model-${esc(m.id)}">
         <span class="list-row-body">
           <span class="list-row-title">${esc(m.name)}</span>
           <span class="list-row-sub">${esc(m.size)} · ${esc(m.license)}</span>
@@ -921,10 +926,10 @@ function renderAccountAi(S) {
           ${m.status === "active"
             ? ui.button({ label: "Unload", size: "sm", variant: "secondary", act: "acct-model-unload", attrs: { "data-id": m.id }, id: `ai-model-unload-${m.id}` })
             : m.status === "ready"
-              ? `${ui.button({ label: "Activate", disabled: !canActivateModel(m), size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
+              ? `${m.parentModelId ? "" : ui.button({ label: "Activate", disabled: !canActivateModel(m), size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", disabled: AI.models.some(child => child.parentModelId === m.id && child.status === "downloading"), attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
               : m.status === "downloading"
                 ? ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-model-cancel", attrs: { "data-id": m.id }, id: `ai-model-cancel-${m.id}` })
-                : ui.button({ label: "Download", disabled: m.badges.includes("Needs more RAM"), size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id }, id: `ai-model-dl-${m.id}` })}
+                : ui.button({ label: m.progress ? "Resume download" : "Download", disabled: m.badges.includes("Needs more RAM"), size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id, ...(m.parentModelId ? { "data-screen-observe-only": "" } : {}) }, id: `ai-model-dl-${m.id}` })}
         </span>
       </div>`),
     })}
@@ -2656,7 +2661,7 @@ P.registerDomain("settings-account", {
     "acct-voice-mode": (S, el) => { S.account.ai.voiceMode = el.dataset.mode || "cloud"; },
     "acct-model-download": (S, el, ctx) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
-      if (!m || m.status !== "available" || m.badges.includes("Needs more RAM")) return;
+      if (!m || m.status !== "available" || !parentInstalled(S.account.ai, m) || m.badges.includes("Needs more RAM")) return;
       const attempt = m.attempt = (m.attempt || 0) + 1;
       m.status = "downloading";
       m.progress = 45;
@@ -2668,7 +2673,7 @@ P.registerDomain("settings-account", {
     },
     "acct-model-cancel": (S, el) => {
       const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
-      if (m?.status === "downloading") { m.status = "available"; m.progress = 0; }
+      if (m?.status === "downloading") m.status = "available";
     },
     "acct-model-activate": (S, el, ctx) => {
       const target = S.account.ai.models.find(m => m.id === el.dataset.id);
@@ -2690,15 +2695,18 @@ P.registerDomain("settings-account", {
     "acct-model-ask-delete": (S, el, ctx) => {
       const id = el.dataset.id;
       const m = S.account.ai.models.find((x) => x.id === id);
+      const child = S.account.ai.models.find(x => x.parentModelId === id);
+      if (child?.status === "downloading") return;
       ctx.openConfirm({
         id: "ai-model-delete-dialog",
         title: `Delete ${m ? m.name : "model"}?`,
-        description: "Frees local storage on this phone. You can download it again later.",
+        description: child?.progress ? `Also removes ${child.name}.` : "Frees local storage on this phone. You can download it again later.",
         confirmLabel: "Delete",
         cancelLabel: "Keep",
         danger: true,
         onConfirm: () => {
           if (m?.status !== "ready" || !S.account.ai.models.includes(m)) return;
+          if (child) { child.status = "available"; child.progress = 0; }
           m.status = "available";
           m.progress = 0;
           if (S.account.ai.activeModelId === id) S.account.ai.activeModelId = null;

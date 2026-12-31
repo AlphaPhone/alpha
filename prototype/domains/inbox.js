@@ -215,17 +215,55 @@ function activeAccount(S) {
   return S.inbox.accounts.find((a) => a.id === S.inbox.selectedAccount) || null;
 }
 
+const responseTitles = { Reply: "Reply", ReplyAll: "Reply all", Forward: "Forward" };
+const responseFields = new Map([["inbox-draft-subject", "Subject"], ["inbox-draft-body", "Message"]]);
+
+function editDraftText(draft, field, value) {
+  draft[field] = value;
+  draft.keeping = "kept";
+  if (draft.revision !== undefined) draft.revision++;
+}
+
+P.captureInboxResponse = (S) => {
+  const I = S.inbox;
+  const { draft, composeKind } = I;
+  if (!I.composeOpen || !Object.hasOwn(responseTitles, composeKind)) return;
+  const owner = P.reviewOwner(S);
+  const account = activeAccount(S);
+  const revision = draft.revision;
+  const title = responseTitles[composeKind];
+  return {
+    title,
+    label: el => responseFields.get(el.dataset.input),
+    accepts: (label, value) => typeof value === "string" && value.length <= 4000
+      && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(label === "Message" ? value.replace(/[\n\t]/g, "") : value),
+    current: (edits = 0) => owner?.() && S.account.signedIn && !S.account.sheetOpen && S.sys.privacy.seeScreen
+      && S.view === "Inbox" && S.inbox === I && I.composeOpen && I.composeKind === composeKind
+      && account?.grant.read && activeAccount(S) === account && draft.account === account.id
+      && I.draft === draft && draft.revision === revision + edits && draft.keeping === "kept" && draft.gmailSync === "none"
+      && !draft.attachments.length && !draft.refusal && !draft.sendPending && !I.sendOutcome
+      && !I.contactsPickerOpen && !I.discardConfirm && !I.draftReview && !I.fileOffer && !I.suggestionOffer,
+    review: (label, value) => {
+      const change = composeKind === "Forward" && label === "Message"
+        ? "This replaces the entire message, including the forwarded text."
+        : "This replaces the field in the open draft.";
+      return `Inbox · ${title}\n\n${value}\n\n${change} It won’t send the email.`;
+    },
+  };
+};
+
 function renderComposer(S) {
   const I = S.inbox;
   const d = I.draft;
   const acc = I.accounts.find((a) => a.id === d.account) || I.accounts[0];
-  const titles = { Fresh: "New message", Reply: "Reply", ReplyAll: "Reply all", Forward: "Forward", Saved: "Draft" };
+  const titles = { Fresh: "New message", ...responseTitles, Saved: "Draft" };
   const canSendGrant = Boolean(acc && acc.grant.send);
   const hasInvalid = [...d.to, ...d.cc, ...d.bcc].some((a) => !validEmail(a));
   const canSubmit = d.to.length > 0 && !hasInvalid && canSendGrant;
 
   const untouched = I.composeKind === "Fresh" && !d.subject && !d.body && !d.attachments.length
     && !["to", "cc", "bcc"].some(field => d[field].length || d[field + "Input"]);
+  const response = !P.nativeSuite && Object.hasOwn(responseTitles, I.composeKind);
   const nativeDraft = P.nativeSuite && !I.draftReview && !I.discardConfirm && !I.sendOutcome && !I.contactsPickerOpen;
   const chipField = (field, label) => P.nativeSuite && field !== "bcc"
     ? `<input class="field" aria-label="${label}" placeholder="${label}" value="${esc(d[field + "Input"] || d[field].join(", "))}" data-native-control="${label}" data-input="inbox-recipient" data-field="${field}" data-proto-id="compose-${field}-input" />`
@@ -314,7 +352,7 @@ function renderComposer(S) {
     ].join(""),
   }) : "";
 
-  return `<div class="full-overlay-pane" data-proto-id="inbox-composer"${nativeDraft ? ' data-native-title="Compose email"' : ""}>
+  return `<div class="full-overlay-pane" data-proto-id="inbox-composer"${nativeDraft ? ' data-native-title="Compose email"' : ""}${response && S.confirmDialog?.id === "screen-review" ? " inert" : ""}>
     ${ui.header({
       title: titles[I.composeKind] || "New message",
       detail: true,
@@ -359,7 +397,7 @@ function renderComposer(S) {
         ${chipField("cc", "Cc")}
         ${chipField("bcc", "Bcc")}
         <input class="field" aria-label="Subject" placeholder="Subject" value="${esc(d.subject)}" data-input="inbox-draft-subject"${P.nativeSuite ? ' data-native-control="Subject"' : ""} data-proto-id="compose-subject" />
-        <textarea class="field" rows="7" aria-label="Message body" placeholder="Write message" data-input="inbox-draft-body"${P.nativeSuite ? ' data-native-control="Write your message"' : ""} data-proto-id="compose-body">${esc(d.body)}</textarea>
+        <textarea class="field" rows="7" aria-label="${response ? responseFields.get("inbox-draft-body") : "Message body"}" placeholder="Write message" data-input="inbox-draft-body"${P.nativeSuite ? ' data-native-control="Write your message"' : ""} data-proto-id="compose-body">${esc(d.body)}</textarea>
         ${d.attachments.length ? `<div style="display:flex;flex-wrap:wrap;gap:0.375rem" data-proto-id="compose-attachments">
           ${d.attachments.map((f, i) => ui.chip({ label: `${f.name} (${f.size})`, icon: "paperclip", clearAct: "inbox-draft-detach", clearAttrs: { "data-idx": i }, id: `compose-att-${i}` })).join("")}
         </div>` : ""}
@@ -1069,12 +1107,13 @@ P.registerDomain("inbox", {
       S.inbox.sendOutcome = null;
       const toAddr = m.replyTo || senderAddress(m.from);
       S.inbox.draft = {
-        id: `d-${Date.now()}`, account: m.account,
+        id: `d-${Date.now()}`, account: m.account, revision: 0,
         to: kind === "Forward" ? [] : [toAddr], toInput: "",
         cc: kind === "ReplyAll" ? (m.cc || []) : [], ccInput: "", bcc: [], bccInput: "",
         subject: kind === "Forward" ? `Fwd: ${m.subject}` : (m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`),
         body: kind === "Forward" ? `\n\n--- Forwarded message ---\n${m.body}` : "",
-        attachments: [], keeping: "kept", gmailSync: "none", refusal: null,
+        attachments: kind === "Forward" ? (m.attachments ?? []).map(({ name, size }) => ({ name, size })) : [],
+        keeping: "kept", gmailSync: "none", refusal: null,
       };
     },
     "inbox-resume-shelf": (S, el) => {
@@ -1188,7 +1227,11 @@ P.registerDomain("inbox", {
       ctx.showToast("Message sent");
     },
     "inbox-check-sent": (S) => { S.inbox.sendOutcome = "notSent"; },
-    "inbox-dismiss-outcome": (S) => { S.inbox.sendOutcome = null; },
+    "inbox-dismiss-outcome": (S) => {
+      const I = S.inbox;
+      if (Object.hasOwn(responseTitles, I.composeKind)) I.draft.sendPending = ["unknown", "sending", "sent", "foundSent"].includes(I.sendOutcome);
+      I.sendOutcome = null;
+    },
     "inbox-demo-suggestion": (S) => {
       S.inbox.optionsOpen = false;
       S.inbox.suggestionOffer = {
@@ -1228,8 +1271,8 @@ P.registerDomain("inbox", {
       S.inbox.draft[field] = el.value.split(/[,;]/).map(value => value.trim()).filter(Boolean);
     },
     "inbox-draft-rcpt": (S, el) => { S.inbox.draft[`${el.dataset.field}Input`] = el.value; },
-    "inbox-draft-subject": (S, el) => { S.inbox.draft.subject = el.value; S.inbox.draft.keeping = "kept"; },
-    "inbox-draft-body": (S, el) => { S.inbox.draft.body = el.value; S.inbox.draft.keeping = "kept"; },
+    "inbox-draft-subject": (S, el) => editDraftText(S.inbox.draft, "subject", el.value),
+    "inbox-draft-body": (S, el) => editDraftText(S.inbox.draft, "body", el.value),
   },
 
   changes: {

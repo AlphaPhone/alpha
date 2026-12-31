@@ -46,6 +46,7 @@ import read as R from "../../kit/read"
 import attempt as A from "../../kit/attempt"
 import shell as S from "../shell"
 import settings as P from "../settings"
+import composer as C from "./composer"
 
 type Reply = Silent | Streaming | Complete | Stopped | Broken
 type Bringing = BringsNothing | Brings({ view: S::View })
@@ -139,17 +140,20 @@ pure def lost(t: Turn): Turn =
 
 ### What the simulator tries
 
-Tickets as far as twenty events can count them, the first holds and card
-prompts, two days, and Home, Calendar, Notes and Contacts. Files continuations try
-empty and occupied trails, low and open panels, and recent route numbers.
+Tickets as far as twenty events can count them, the first holds, prompts
+and screen revisions, two days, and Home, Calendar, Notes, Contacts,
+Messages and Phone. File counts reach one past the limit. Files continuations
+try empty and occupied trails, low and open panels, and recent route numbers.
 
 ```quint
 pure val ticketValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 pure val holdValues = Set(0, 1, 2, 3)
 pure val promptValues = Set(0, 1, 2)
-pure val attachmentsValues = Set(0, 2)
+pure val attachmentsValues = Set(0, 1, 2, 4, 5)
+pure val revisionValues = Set(0, 1, 2, 3)
 pure val dayValues = Set(0, 3)
-pure val showingValues = Set(Home).union(Set(App({ view: S::Calendar }))).union(Set(App({ view: S::Notes }))).union(Set(App({ view: S::Contacts })))
+pure val showingValues = Set(Home).union(Set(App({ view: S::Calendar }), App({ view: S::Notes }),
+  App({ view: S::Contacts }), App({ view: S::Messages }), App({ view: S::Phone })))
 pure val viewValues = Set(S::Calendar, S::Notes)
 pure val sourceValues = Set(List(), List(S::Calendar), List(S::Notes), List(S::Notes, S::Calendar), List(S::Files))
 pure val panelValues = Set(S::Bar, S::Sheet, S::Full)
@@ -207,9 +211,11 @@ pure def stepARestartNeverPostsAgain(before: Conversation, via: str, after: Conv
 
 ### The screen is told only to an agent that said, on this connection, that it takes it
 
-An agent that does not, or whose answer has not come, gets the plain
-message when no reviewed email or saved voice-note transcript is attached;
-a turn carrying a reviewed email or saved voice-note transcript checks
+If the agent confirms support while the phone prepares an ordinary
+message, the phone can include the screen for that same turn and view.
+It does not wait for the answer. If support is still unknown or the
+agent declines, the phone sends the message without screen context.
+A turn carrying a reviewed email or saved voice-note transcript checks
 support before sending and is refused if the agent does not take optional
 turn-context fields rather than concatenating untrusted data into the
 owner's text (see [context](./context.md)). Only an agent within reach is
@@ -228,8 +234,9 @@ pure def alwaysTheScreenIsToldOnlyToAnAgentThatTakesIt(c: Conversation): bool =
 ### A message is asked when the agent can be reached, the screen may be sent and no turn is in flight
 
 Asking never looks at what the composer holds. A message with attachments
-first has them stored. The selected Contact can send its own reviewed files
-without taking anything from the ordinary composer.
+first has them stored. Phone, Messages and Contacts can send the attachments
+reviewed for the current subject without taking anything from the ordinary
+composer.
 
 ```quint
 pure def askable(c: Conversation): bool = c.ready and not(c.context.sensitive) and not(inFlight(c.turn))
@@ -271,6 +278,36 @@ pure def sometimesReviewedContactFilesWaitToBePosted(c: Conversation): bool =
   selectedContact(c) and c.turn.hold == 0 and c.turn.attachments > 0 and c.turn.send.outcome == A::Recorded
 ```
 
+### A communications request can send only the screenshots reviewed for its current subject
+
+In Phone, Messages and the Contacts list, taking a screenshot adds it to
+the [request to Alpha](../phone/comms.md) for the subject on screen. The
+owner can remove it before pressing Send. The shell checks the owner,
+conversation, subject and screenshot source before offering the count with
+the screen revision from the draft. A selected Contact keeps its own file
+review. No screenshot starts a turn on its own or goes to the person.
+
+```quint
+pure def communicationsScreen(shown: Showing): bool =
+  match shown { | Home => false | App(a) => S::commsView(a.view) }
+
+pure def subjectScreenshots(c: Conversation, attachments: int, revision: int): bool =
+  communicationsScreen(c.context.showing) and not(selectedContact(c)) and not(c.context.sensitive)
+    and revision == c.context.revision and attachments > 0 and attachments <= C::maxFiles
+
+pure def canAskSubjectScreenshots(c: Conversation, prompt: int, attachments: int, revision: int): bool =
+  askable(c) and prompt > 0 and subjectScreenshots(c, attachments, revision)
+
+pure def askSubjectScreenshots(c: Conversation, prompt: int, attachments: int, revision: int): Moved =
+  ask(c, 0, prompt, attachments)
+
+pure def sometimesReviewedSubjectScreenshotsWaitToBePosted(c: Conversation): bool =
+  subjectScreenshots(c, c.turn.attachments, c.turn.revision) and c.turn.hold == 0 and c.turn.send.outcome == A::Recorded
+
+pure val eval_witness_canAskSubjectScreenshots = (("reach", true),
+  ("look", App({ view: S::Messages }), "", 0, true, false, P::Top), ("askSubjectScreenshots", 1, 1, 1))
+```
+
 ### A message that cannot be asked is given back at once: a typed one to the composer, a card's prompt to its card
 
 Nothing is posted; the owner sees the message back where it came from.
@@ -289,6 +326,9 @@ A prompt from a card or another app is posted like a typed one. A message
 with attachments is posted once they are stored. Nothing else posts.
 
 ```quint
+pure def startsMessage(via: str): bool =
+  via == "ask" or via == "askContactFiles" or via == "askSubjectScreenshots"
+
 pure def stepEveryMessageAskedIsPostedOnce(before: Conversation, via: str, after: Conversation, out: List[Effect]): bool =
   out.every(e => match e {
     | Post(p) => (via == "ask" or via == "uploaded") and before.turn.send.outcome != A::Sent
@@ -296,7 +336,7 @@ pure def stepEveryMessageAskedIsPostedOnce(before: Conversation, via: str, after
         and p.context == after.context and p.told == after.observing and not(p.context.sensitive)
     | _ => true
   })
-    and ((via == "ask" or via == "askContactFiles") implies after.turn.send.id == before.turn.send.id + 1)
+    and (startsMessage(via) implies after.turn.send.id == before.turn.send.id + 1)
 ```
 
 ### Every message and card prompt offered is taken or given back, once
@@ -304,7 +344,7 @@ pure def stepEveryMessageAskedIsPostedOnce(before: Conversation, via: str, after
 ```quint
 pure def stepEveryAskIsAnswered(before: Conversation, via: str, after: Conversation, out: List[Effect]): bool =
   out.every(e => match e {
-    | Prompted(p) => ((via == "ask" or via == "askContactFiles") and p.taken) or (via == "decline" and not(p.taken) and after == before)
+    | Prompted(p) => (startsMessage(via) and p.taken) or (via == "decline" and not(p.taken) and after == before)
     | _ => true
   })
     and (via == "decline" implies (after == before and out.length() == 1))
@@ -394,10 +434,9 @@ answer leaves the message draft and the agent's history alone.
 
 ```quint
 pure def canFinishCommsCommand(c: Conversation, ticket: int): bool =
-  val shown = c.context.showing
   A::canConclude(c.turn.send, ticket) and c.turn.hold == 0 and c.turn.attachments == 0
     and not(c.turn.stopping) and not(c.context.sensitive) and c.context.revision == c.turn.revision
-    and match shown { | Home => false | App(a) => S::commsView(a.view) }
+    and communicationsScreen(c.context.showing)
 
 pure def finishCommsCommand(c: Conversation, ticket: int): Moved = finishCommand(c, ticket)
 ```
@@ -463,15 +502,17 @@ pure def alwaysAReplyIsAwaitedOnlyFromAnAgentInReach(c: Conversation): bool =
   inFlight(c.turn) implies c.ready
 ```
 
-### Only the held composer or a selected Contact starts a message with attachments
+### Only the held composer, a selected Contact or screenshots reviewed for the current communications subject can start a message with attachments
 
 ```quint
 pure def alwaysAttachmentCountsAreNonnegative(c: Conversation): bool = c.turn.attachments >= 0
 
-pure def stepAttachmentsOnlyComeFromTheHeldComposerOrTheSelectedContact(before: Conversation, via: str, after: Conversation): bool =
+pure def stepAttachmentsOnlyComeFromTheHeldComposerOrReviewedSubject(before: Conversation, via: str, after: Conversation): bool =
   (after.turn.send.id > before.turn.send.id and after.turn.attachments > 0) implies
     ((via == "ask" and after.turn.hold > 0) or
-      (via == "askContactFiles" and after.turn.hold == 0 and selectedContact(before)))
+      (via == "askContactFiles" and after.turn.hold == 0 and selectedContact(before)) or
+      (via == "askSubjectScreenshots" and after.turn.hold == 0 and
+        subjectScreenshots(before, after.turn.attachments, after.turn.revision)))
 ```
 
 ### A turn that has ended keeps its outcome

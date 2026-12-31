@@ -100,7 +100,7 @@ class RemindersAccessibilityTest {
                     onCloseListEditor = {}, onSaveList = {}, onListRendered = { _, window -> listWindow = window },
                     onDeleteList = { _, _ -> }, onClearCompleted = {}, onClearNotice = {},
                     reportControl = { _, _, _ -> }, reportRow = { _, _, _ -> },
-                    onEditorViewportPlaced = {}, onCoverChanged = { _, _ -> },
+                    onNoticePlaced = {}, onEditorViewportPlaced = {}, onCoverChanged = { _, _ -> },
                 )
             }
             view.setContent {

@@ -619,7 +619,7 @@ internal fun ContactsDirectoryScreen(
                     }
                 }
 
-                if (uiState.favoriteContacts.isNotEmpty() || uiState.filter == ContactsFilter.FAVORITES) {
+                if (uiState.showsFilters) {
                     Spacer(modifier = Modifier.height(8.dp))
                     AlphaSegmentedFilterRail(
                         items = ContactsFilter.entries,

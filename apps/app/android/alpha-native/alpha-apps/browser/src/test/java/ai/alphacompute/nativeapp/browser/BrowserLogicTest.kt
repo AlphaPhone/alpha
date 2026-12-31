@@ -1109,7 +1109,7 @@ class BrowserLogicTest {
         store.onWebPageFinished(id, url, "Example", false, false)
         store.onWebPageTextExtracted(id, url, "Example")
         store.setActiveSheet(BrowserSheet.HISTORY)
-        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        val frames = BrowserScreenFrames(visibleRows = { setOf(BROWSER_LIBRARY) }).apply { foregroundChanged(true) }
         val actions = ScreenActions<Any, BrowserScreenFrame> { frame -> store.browserScreenSurface(frame, frames) }
         val caller = Any()
         fun frame() = frames.capture(store.uiState.value)
@@ -1437,7 +1437,10 @@ class BrowserLogicTest {
         val assistant = Any()
         val visible = mutableSetOf<String>()
         val retained = mutableMapOf<String, RetainedPage>()
-        val frames = BrowserScreenFrames({ visible }, { retained[it.id] }).apply { foregroundChanged(true) }
+        val frames = BrowserScreenFrames(
+            visibleRows = { if (it == BrowserSheet.MENU) setOf(BROWSER_NEW_TAB, BROWSER_LIBRARY, BROWSER_FIND) else visible },
+            retainedPage = { retained[it.id] },
+        ).apply { foregroundChanged(true) }
         var drawing: SearchPillDrawing? = null
         val field = MountedSearchPill { drawing }
         val actions = ScreenActions<Any, BrowserScreenFrame> { frame ->
@@ -1718,6 +1721,7 @@ class BrowserLogicTest {
         assertEquals(ninth, store.uiState.value.activeTabId)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun directBrowserControlsFollowMountedMenuLibraryAndFindWithoutReadingPageOrRecords() = runTest {
         val store = createStore()
@@ -1726,7 +1730,8 @@ class BrowserLogicTest {
         store.onWebPageFinished(id, url, "Private page title", false, false)
         store.onWebPageTextExtracted(id, url, "Page text")
         val assistant = Any()
-        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        val menu = mutableSetOf<String>()
+        val frames = BrowserScreenFrames(visibleRows = { menu }).apply { foregroundChanged(true) }
         val actions = ScreenActions<Any, BrowserScreenFrame> { frame -> store.browserScreenSurface(frame, frames) }
         fun current() = frames.capture(store.uiState.value)
         fun offer() = requireNotNull(actions.offer(assistant, current()))
@@ -1742,7 +1747,23 @@ class BrowserLogicTest {
 
         assertEquals(true, perform("Menu"))
         assertEquals("browser-menu", offer().layer)
+        assertEquals(setOf("Close menu"), labels())
+        menu.addAll(listOf(BROWSER_LIBRARY, BROWSER_FIND, BROWSER_NEW_TAB))
         assertEquals(setOf("Library", "Close menu", "Find in page", "New tab"), labels())
+        val beforeScroll = current()
+        val newTab = offer().targets.single { it.label == "New tab" }
+        menu.remove(BROWSER_NEW_TAB)
+        assertEquals(false, actions.perform(assistant, beforeScroll, newTab.id, ScreenInput.Press))
+        assertEquals(setOf("Library", "Close menu", "Find in page"), labels())
+        val library = offer().targets.single { it.label == "Library" }
+        menu.clear()
+        assertEquals(false, actions.perform(assistant, current(), library.id, ScreenInput.Press))
+        assertEquals(setOf("Close menu"), labels())
+        menu.add(BROWSER_LIBRARY)
+        assertEquals(false, actions.perform(assistant, current(), library.id, ScreenInput.Press))
+        assertEquals(BrowserSheet.MENU, store.uiState.value.activeSheet)
+        assertEquals(id, store.uiState.value.tabs.single().id)
+        assertEquals(setOf("Library", "Close menu"), labels())
         assertEquals(true, perform("Library"))
         assertEquals(BrowserSheet.BOOKMARKS, store.uiState.value.activeSheet)
         assertEquals(setOf("Bookmarks", "History", "Back to page"), labels())
@@ -1759,6 +1780,7 @@ class BrowserLogicTest {
         assertEquals(true, perform("Bookmarks"))
         assertEquals(true, perform("Back to page"))
         assertEquals(true, perform("Menu"))
+        menu.add(BROWSER_FIND)
         assertEquals(true, perform("Find in page"))
         assertEquals("browser-find", offer().layer)
         assertEquals(setOf("Find in page", "Close find in page"), labels())

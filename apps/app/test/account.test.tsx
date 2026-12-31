@@ -2691,6 +2691,62 @@ describe("Account", () => {
     expect([downloading, loaded, installed]).toEqual([false, false, false]);
   });
 
+  it('adds and removes image understanding without changing the active chat model (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+    const vision = {
+      id: `${DEFAULT_LOCAL_MODEL_ID}-vision`, parentModelId: DEFAULT_LOCAL_MODEL_ID,
+      displayName: "Gemma image understanding", role: "vision", sizeBytes: 557_368_096,
+    };
+    let phase = "absent";
+    const { alpha, runtime } = await bootFreeAccount({
+      localLlm: () => ({
+        status: () => Promise.resolve({
+          deviceRamMb: 8192, freeDiskMb: 12288, activeModelId: DEFAULT_LOCAL_MODEL_ID, loaded: true,
+          models: [
+            { id: DEFAULT_LOCAL_MODEL_ID, installed: true, active: true },
+            { ...vision, installPhase: phase, installed: phase === "installed", percent: phase === "downloading" ? 45 : 0 },
+          ],
+        }),
+        download: ({ modelId, allowMetered }: { readonly modelId: string; readonly allowMetered: boolean }) => {
+          if (modelId !== vision.id) return Promise.reject(new Error("Wrong model"));
+          if (phase === "absent" && !allowMetered) {
+            return Promise.reject(Object.assign(new Error("Confirm cellular download"), { code: "METERED_NETWORK_REQUIRED" }));
+          }
+          phase = phase === "partial" ? "installed" : "downloading";
+          return Promise.resolve({ ok: true, modelId });
+        },
+        cancelDownload: ({ modelId }: { readonly modelId: string }) => {
+          if (modelId === vision.id && phase === "downloading") phase = "partial";
+          return Promise.resolve({ ok: true, modelId });
+        },
+        delete: ({ modelId }: { readonly modelId: string }) => {
+          if (modelId === vision.id) phase = "absent";
+          return Promise.resolve({ ok: true, deletedModelId: modelId });
+        },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    const selection = async () => [await runtime.runPromise(readStoredLlmMode()), await runtime.runPromise(readStoredLocalModel())];
+    const original = await selection();
+    await vi.waitFor(() => expect(button("Unload")?.disabled).toBe(false));
+    await press("Download");
+    await vi.waitFor(() => expect(button("Download on cellular")?.disabled).toBe(false));
+    expect(phase).toBe("absent");
+    await press("Download on cellular");
+    await vi.waitFor(() => expect(button("Cancel download")?.disabled).toBe(false));
+    expect(button("Delete")?.disabled).toBe(true);
+    await press("Cancel download");
+    await vi.waitFor(() => expect(button("Resume download")?.disabled).toBe(false));
+    await press("Resume download");
+    const removeVision = `Delete ${vision.displayName}`;
+    await vi.waitFor(() => expect(button(removeVision)?.disabled).toBe(false));
+    expect(button("Activate")).toBeUndefined();
+    await press(removeVision);
+    await pressOnTop("Delete model");
+    await vi.waitFor(() => expect(button("Download")?.disabled).toBe(false));
+    expect(button("Unload")?.disabled).toBe(false);
+    expect(await selection()).toEqual(original);
+  });
+
   it('requires a matching native mode receipt and shared routing before accepting a selection (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
     const model = DEFAULT_LOCAL_MODEL_ID;
     const prefs = new Map([

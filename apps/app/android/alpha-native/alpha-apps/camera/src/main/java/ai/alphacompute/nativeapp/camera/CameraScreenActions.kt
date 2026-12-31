@@ -196,7 +196,10 @@ private fun CameraStore.previewSurface(frame: CameraPreviewFrame, frames: Camera
             add(ScreenControl.Button(switchLensLabel) { change(lens = state.lens.flipped(), set = ::switchLens) })
         }
         for (preset in state.zoomPresets) {
-            if (frame.zoomApplied && preset.ratio != state.zoomRatio && preset.label in frame.mountedControls) {
+            if (!frame.zoomApplied || preset.label !in frame.mountedControls) continue
+            if (preset.ratio == state.zoomRatio) {
+                add(ScreenControl.SelectedOption(preset.label))
+            } else {
                 add(ScreenControl.Button(preset.label) {
                     change(zoom = preset) { applyZoomPreset(preset) == preset.ratio }
                 })

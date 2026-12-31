@@ -20,7 +20,7 @@ import { closeAll, drawn, later, only, press, underAct, until } from "./alpha.ts
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { alsoPending, textReview, type TextReviewScene } from "./fakes/text-review.ts";
-import { approveButtons, discardQuestion, bindDirect, directProposal, lastOwnerTurn, openAssistant, reviewProposal, sendTyped, setAskFirst, speak, startVoice } from "./review-support.tsx";
+import { approveButtons, discardQuestion, bindDirect, deviceReceipts, directProposal, lastOwnerTurn, openAssistant, reviewProposal, sendTyped, setAskFirst, speak, startVoice } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
@@ -163,21 +163,35 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a spoken turn tells the question's Discard as its answer; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": no spoken card stands for it.
     expect([discardSent(0), approveButtons(), question.discarded()]).toEqual([{ role: "button", label: "Discard", consequence: "destructive", answers: true }, [], 0]);
 
+    nextProposal(review, "voice-answered-discard", { type: "screen_press", label: "Discard" });
+    const spokenBefore = world.voice.spoken.length;
+    world.ask.nextReplyChunks = ["I’ve prepared that action."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await drawn(() => speak(world, "Yes, discard it"));
+    const direct: unknown = expect.objectContaining({ outcome: "applied", operationId: "voice-answered-discard" });
+    await deviceReceipts(alpha, review).toEqual([direct]);
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && !s.reviewPending && s.phase === "Listening");
+    expect(question.discarded()).toBe(1);
+    const said = world.voice.spoken.slice(spokenBefore).map(({ text }) => text).join(" ");
+    expect(said).toContain("Discard");
+    expect(said).not.toContain("prepared");
+    expect(document.querySelector("[data-alpha-device-receipt]")?.textContent).toContain("Discard");
+
     nextProposal(review, "voice-review-keep", { type: "screen_press", label: "Keep" });
     world.ask.nextReplyChunks = ["Review Keep on your phone."];
     world.ask.nextActions = () => [reviewProposal("voice-review-keep")];
     await drawn(() => speak(world, "Maybe keep it"));
-    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.reviewPending && s.phase === "Listening");
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.reviewPending && s.phase === "Listening");
     await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
 
     nextProposal(review, "voice-press-discard", { type: "screen_press", label: "Discard" });
     world.ask.nextReplyChunks = ["Discarding the draft."];
     world.ask.nextActions = () => bindDirect(world, review);
     await drawn(() => speak(world, "Yes, discard it"));
-    await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening");
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening");
     await later(alpha, 300);
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": while the Keep card waits for a spoken yes, Discard is told only as consequential, and the press does not run at once.
-    expect([sent(2)?.pendingReviews?.length, discardSent(2), question.discarded(), review.receipts]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 0, []]);
+    expect([sent(3)?.pendingReviews?.length, discardSent(3), question.discarded(), review.receipts]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 1, [direct]]);
     question.unmount();
   });
 

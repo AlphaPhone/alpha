@@ -3056,7 +3056,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     alpha: Awaited<ReturnType<typeof onComposer>>["alpha"],
     area: Awaited<ReturnType<typeof onComposer>>["area"],
     prompt: string,
-    id: 1 | 2,
+    id: number,
   ) {
     await drawnUntil(alpha, area, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
     const field = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
@@ -3089,7 +3089,13 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     network.resolve();
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
 
-    await sendScreenTurn(alpha, area, "Describe the screen", 2);
+    const presets = "What timer presets are available?";
+    const reply = "We discussed five and ten minutes.";
+    world.ask.nextReplyChunks = [reply];
+    await sendScreenTurn(alpha, area, presets, 2);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(reply);
+
+    await sendScreenTurn(alpha, area, "Describe the screen", 3);
     await drawn(() => vi.waitFor(() => expect(answers()).toBe(1)));
 
     await press("Talk");
@@ -3097,8 +3103,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     speakUtterance(world, "What do you see?");
     await drawn(() => vi.waitFor(() => expect(answers()).toBe(2)));
     await drawnUntil(alpha, area, Voice.Machine, listening);
-    expect(world.ask.said).toEqual([earlier]);
-    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+    expect(world.ask.said).toEqual([earlier, presets]);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(reply);
   });
 
   it('answers typed and spoken screen reads from the current Calendar editor without sending or reading its draft value (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -3126,15 +3132,24 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, listening);
-    for (const question of ["What controls are visible right now?", "Which fields are visible?", "Which panel is open and which fields are on it?"]) {
-      const before = answers().length;
+    for (const [question, focus] of [
+      ["What controls are visible right now?", "screen"], ["Which fields are visible?", "fields"],
+      ["Which panel is open and which fields are on it?", "fields"], ["List the visible fields", "fields"],
+      ["What fields can you edit here?", "fields"], ["Please list visible buttons.", "buttons"],
+    ] as const) {
+      const matching = focus === "buttons" ? () => [...document.querySelectorAll("[role='log'] article")]
+        .filter((message) => message.textContent?.includes("Back to calendar")) : answers;
+      const before = matching().length;
       const from = world.voice.spoken.length;
       speakUtterance(world, question);
-      await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(before + 1)));
+      await drawn(() => vi.waitFor(() => expect(matching()).toHaveLength(before + 1)));
       await drawnUntil(alpha, area, Voice.Machine, listening);
       const reply = world.voice.spoken.slice(from).map(({ text }) => text).join(" ");
       expect(reply).toContain("Calendar");
-      expect(reply).toContain("Title (field)");
+      if (focus === "buttons") expect(reply).not.toContain("(field)");
+      else expect(reply).toContain("Title (field)");
+      if (focus === "fields") expect(reply).not.toMatch(/Back to calendar|Save event/u);
+      else expect(reply).toContain("Back to calendar");
     }
     const spoken = world.voice.spoken.map(({ text }) => text).join(" ");
     expect([...answers(), spoken].join(" ")).not.toMatch(/Unsent private Calendar title|Sort by Title/u);

@@ -1,61 +1,94 @@
 // spec/app/assistant/composer.md, "A shared result adds its file and leaves the owner's draft as written"
+import { sameArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe"
-import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
+import { Machine as Conversation, askable } from "../../gen/app__assistant.effect.vibe"
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe"
-import { type Agent, Device, type PendingScreenshot, hasPendingScreenshot, registered, screenshotIntakeReceived, takePendingScreenshot } from "../platform/index.vibe"
+import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
+import { say, type Said } from "../notices/index.vibe"
+import { type Agent, Device, acknowledgePendingScreenshot, hasPendingScreenshot, peekPendingScreenshot, registered, screenshotIntakeReceived } from "../platform/index.vibe"
 import { started } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
-import { attachmentAuthority, stageAttachment } from "./attachments.vibe"
-import { Talk } from "./talk.vibe"
+import { attachmentAuthority, sameBinding, screenshotTarget, stageScreenshot } from "./attachments.vibe"
+import type { SubjectAttachmentScope } from "./contact-attachments.vibe"
+import { type Board, Talk, boardChanges } from "./talk.vibe"
 
-type IntakeNeeds = Talk | Composer.Machine | Conversation | Shell | Agent | Device
+type IntakeNeeds = Talk | Composer.Machine | Conversation | Shell | Agent | Device | SubjectAttachmentScope | Toasts | Said
 
-/** Drains one pending screenshot into the Photos -> Chat attachment pipeline when the composer is ready. */
-export effect function drainPendingScreenshot(
-  take: () => (PendingScreenshot | null)!! = takePendingScreenshot,
-): boolean!!IntakeNeeds {
-  if (currentSurface().mode === "app") return false
-  if (take === takePendingScreenshot && !(try hasPendingScreenshot())) return false
-  const device = try Device
-  if (!(try device.showing())) return false
-  const composer = try (try Composer.Machine).get()
-  const context = (try (try Conversation).get()).context
-  if (context.sensitive || composer.slot !== "Open" || composer.away !== "Free") return false
-  if ((try attachmentAuthority()) === undefined) return false
-  const pending = try take()
-  if (pending === null) return false
-  const staged = try stageAttachment({
-    id: pending.id,
-    name: pending.name,
-    mimeType: pending.mimeType,
-    data: pending.data,
-  })
-  if (!staged) {
-    (try Talk).board.change({ attachmentNotice: "Could not attach screenshot" })
-  }
-  return staged
+function free(board: Board): boolean {
+  return board.sendWhenMade === 0 && board.snapshot().waitingToSend === undefined
+    && board.waitingRequest === undefined && board.postingRequest === undefined
 }
 
-/** Follows native screenshot handoffs and stages them as removable chips above the Ask Alpha composer. */
+function availability(state: Composer.Composer): "Closed" | "Subject" | "Open" {
+  if (state.slot !== "Open" || state.away !== "Free") return "Closed"
+  return state.unsettled || state.editor.editing > 0 ? "Subject" : "Open"
+}
+
+/** A burst belongs to the draft that was open before the first asynchronous read. */
+effect function drainPendingScreenshots(): void!!IntakeNeeds {
+  const device = try Device
+  const composer = try Composer.Machine
+  const conversation = try Conversation
+  const draft = try composer.get()
+  const start = try conversation.get()
+  const { board } = try Talk
+  const seat = board.draftSeat
+  if (seat === undefined || seat.number !== draft.binding.owner || !free(board) || !askable(start)) return
+  const target = { binding: draft.binding, slot: draft.read.ticket, revision: start.context.revision, authority: seat.authority }
+  const destination = try screenshotTarget(target)
+  const subject = destination !== undefined && "about" in destination ? destination : undefined
+  const accepts = (state: Composer.Composer) => {
+    const open = availability(state)
+    return open === "Open" || (open === "Subject" && subject !== undefined)
+  }
+  if (!accepts(draft) || !(try device.showing()) || !(try hasPendingScreenshot())) return
+  const authority = try attachmentAuthority()
+  if (authority === undefined || !sameArchiveAuthority(authority, target.authority)) return
+  const scope = subject === undefined ? 0 : subject.kind === "Contact" ? subject.card : [subject.about, subject.tab]
+  const key = JSON.stringify([target.binding.owner, target.binding.conversation, target.slot, start.turn.send.id, target.revision, scope])
+  const current = effect {
+    const chat = try conversation.get()
+    const live = try composer.get()
+    return free(board) && askable(chat) && chat.context.revision === target.revision && chat.turn.send.id === start.turn.send.id
+      && accepts(live) && sameBinding(live.binding, target.binding) && live.read.ticket === target.slot && (try device.showing())
+  }
+  let remaining = Composer.maxFiles
+  while (remaining > 0) {
+    const pending = try peekPendingScreenshot(authority, key)
+    if (pending === null || !(try current)) return
+    const staged = try stageScreenshot(destination, pending, current)
+    if (!staged) {
+      const still = try attachmentAuthority()
+      if (still === undefined || !sameArchiveAuthority(still, authority) || !(try current)) return
+      if (destination !== undefined && !("about" in destination)) board.change({ attachmentNotice: "Could not attach screenshot" })
+      else try say("Can’t attach a screenshot in this view", true)
+    }
+    if (!(try acknowledgePendingScreenshot(pending.id, staged)) || !(try current)) return
+    remaining -= 1
+  }
+}
+
+/** Follow cold starts, warm handoffs, a returning owner and the agent becoming ready. */
 export const screenshotIntake = started(effect {
   if (currentSurface().mode === "app" || !registered("AlphaDevice")) return
   const composer = try Composer.Machine
+  const conversation = try Conversation
   const device = try Device
+  const { board } = try Talk
+  const released = Stream.filter(Stream.changes(Stream.map(Stream.concat(Stream.succeed(undefined), boardChanges(board)), () => free(board))), (idle) => idle)
   const ready = Stream.filter(
-    Stream.changes(Stream.map(composer.changes, (state) => state.slot === "Open" && state.away === "Free")),
-    (open) => open,
+    Stream.changes(Stream.map(Stream.zipLatest(composer.changes, conversation.changes),
+      ([draft, chat]) => askable(chat) ? availability(draft) : "Closed")),
+    (open) => open !== "Closed",
   )
-  const visible = Stream.filter(device.visible, (shown) => shown)
   const triggers = Stream.mergeAll(
     [
-      Stream.succeed(undefined),
+      Stream.as(released, undefined),
       Stream.as(screenshotIntakeReceived, undefined),
       Stream.as(ready, undefined),
-      Stream.as(visible, undefined),
+      Stream.as(Stream.filter(device.visible, (shown) => shown), undefined),
     ],
     { concurrency: "unbounded" },
   )
-  try Stream.runForEach(triggers, effect () => {
-    try drainPendingScreenshot()
-  })
+  try Stream.runForEach(triggers, () => drainPendingScreenshots())
 }, "staging incoming screenshots into Ask Alpha")

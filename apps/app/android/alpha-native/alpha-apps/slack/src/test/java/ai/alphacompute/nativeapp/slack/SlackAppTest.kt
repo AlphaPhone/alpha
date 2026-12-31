@@ -39,7 +39,7 @@ class SlackAppTest {
         }
     }
 
-    private class FakeSlackProbe : VerifiedProbe {
+    internal class FakeSlackProbe : VerifiedProbe {
         var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var replyDraftGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null

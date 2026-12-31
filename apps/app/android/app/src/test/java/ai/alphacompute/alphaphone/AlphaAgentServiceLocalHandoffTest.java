@@ -372,6 +372,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 try {
                     var prior = AlphaAgentService.servingSession(app);
                     assertTrue(prior != null);
+                    assertFalse(AlphaAgentService.suiteStatus(app, "ai.alphacompute.native.calendar").has("calendarDeviceOnly"));
                     assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
                     assertTrue(AlphaAgentService.admitsInference(epoch, "POST", "/api/turns/warm"));
                     assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
@@ -3010,6 +3011,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 JSONObject result = AlphaAgentService.suiteStatus(app);
                 assertEquals(epoch, result.getLong("epoch"));
                 assertEquals(owner.scope(), result.getString("ownerScope"));
+                String calendar = "ai.alphacompute.native.calendar";
+                assertFalse(result.has("calendarDeviceOnly"));
+                assertFalse(AlphaAgentService.suiteStatus(app, "ai.alphacompute.native.assistant").has("calendarDeviceOnly"));
+                assertEquals(Boolean.TRUE, AlphaAgentService.suiteStatus(app, calendar).get("calendarDeviceOnly"));
                 var current = AlphaAgentService.servingSession(app);
                 AtomicLong sends = new AtomicLong();
                 AlphaAgentService.dispatchMode(app, previous, sends::incrementAndGet);
@@ -3027,6 +3032,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
                     var unavailable = AlphaAgentService.suiteStatus(app);
                     assertFalse(unavailable.has("ownerScope"));
                     assertFalse(unavailable.has("alertOwnerScope"));
+                    assertFalse(AlphaAgentService.suiteStatus(app, calendar).has("calendarDeviceOnly"));
                 } finally {
                     users.setUserUnlocked(true);
                 }

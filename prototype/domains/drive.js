@@ -15,6 +15,8 @@ const SORT_OPTIONS = [
   ["storage", "Storage used"],
 ];
 
+const FILTER_HEADINGS = { type: "Type", people: "People", modified: "Modified" };
+
 const TYPE_FILTERS = [
   ["folder", "Folders", "gfolder"],
   ["gdoc", "Documents", "gdoc"],
@@ -1246,7 +1248,7 @@ function renderDocsEditor(S, item) {
         ? `<button type="button" class="drv-doc-edit-fab" style="width:auto;padding:0 1rem;gap:0.5rem;font-size:0.875rem;font-weight:600" data-act="drive-doc-request-write" aria-label="Allow editing" data-proto-id="drive-doc-allow-edit-fab">${icon("pencil", "ico-sm")}<span>Allow editing</span></button>`
         : ""}
 
-    ${E.editing ? `<div class="drv-quick-strip" role="toolbar" aria-label="Formatting" data-proto-id="drive-doc-quick-strip">
+    ${E.editing ? `<div class="drv-quick-strip" role="toolbar" aria-label="Formatting" data-keep-scroll data-proto-id="drive-doc-quick-strip">
       <button type="button" class="drv-fmt-btn${fmt.bold ? " active" : ""}" data-act="drive-doc-fmt" data-k="bold" aria-label="Bold" data-proto-id="drive-doc-bold">${icon("bold", "ico-sm")}</button>
       <button type="button" class="drv-fmt-btn${fmt.italic ? " active" : ""}" data-act="drive-doc-fmt" data-k="italic" aria-label="Italic" data-proto-id="drive-doc-italic">${icon("italic", "ico-sm")}</button>
       <button type="button" class="drv-fmt-btn${fmt.underline ? " active" : ""}" data-act="drive-doc-fmt" data-k="underline" aria-label="Underline" data-proto-id="drive-doc-underline">${icon("underline", "ico-sm")}</button>
@@ -1444,7 +1446,7 @@ function renderSheetsEditor(S, item) {
       <button type="button" class="drv-icon-btn" style="color:var(--drv-sheet);width:2.25rem;height:2.25rem;min-width:2.25rem" data-act="drive-sheet-commit" aria-label="Confirm formula" data-proto-id="drive-sheets-fx-ok">${icon("check", "ico-sm")}</button>
     </div>
 
-    <div class="drv-sheet-tabs" data-proto-id="drive-sheets-tabs">
+    <div class="drv-sheet-tabs" data-keep-scroll data-proto-id="drive-sheets-tabs">
       <button type="button" class="drv-icon-btn" style="width:2.25rem;height:2.25rem;min-width:2.25rem" data-act="drive-sheet-all-tabs" aria-label="All sheets" data-proto-id="drive-sheet-all-tabs">${icon("menu", "ico-sm")}</button>
       ${wb.sheets.map((sh, i) => `<button type="button" class="drv-sheet-tab${i === wb.activeTab ? " active" : ""}" data-act="${i === wb.activeTab ? "drive-sheet-tab-menu" : "drive-sheet-switch"}" data-idx="${i}" data-proto-id="drive-sheet-tab-${i}">
         <span>${esc(sh.name)}</span>
@@ -1615,7 +1617,7 @@ function renderSlidesEditor(S, item) {
       <textarea id="drv-notes-area" placeholder="Add speaker notes..." data-input="drive-slide-notes" data-proto-id="drive-slide-notes-input">${esc(slide.notes || "")}</textarea>
     </div>` : ""}
 
-    <div class="drv-filmstrip" data-proto-id="drive-slides-filmstrip">
+    <div class="drv-filmstrip" data-keep-scroll data-proto-id="drive-slides-filmstrip">
       ${deck.slides.map((sl, i) => {
         const pal = SLIDE_DECK_BG[sl.bg] || SLIDE_DECK_BG.paper;
         const act = i === idx;
@@ -1934,35 +1936,34 @@ function renderSearchView(S) {
     return true;
   }) : [];
 
-  const typeLbl = f.type ? (TYPE_FILTERS.find((x) => x[0] === f.type)?.[1] || "Type") : "Type";
-  const peopleLbl = f.people ? (PEOPLE_FILTERS.find((x) => x[0] === f.people)?.[1].split(" ")[0] || "People") : "People";
-  const modLbl = f.modified
-    ? (f.modified === "custom" ? `${f.customStart} – ${f.customEnd}` : (MODIFIED_FILTERS.find((x) => x[0] === f.modified)?.[1] || "Modified"))
-    : "Modified";
+  const typeLbl = f.type && TYPE_FILTERS.find((x) => x[0] === f.type)?.[1];
+  const peopleLbl = f.people && PEOPLE_FILTERS.find((x) => x[0] === f.people)?.[1].split(" ")[0];
+  const modLbl = f.modified === "custom" ? `${f.customStart} – ${f.customEnd}` : MODIFIED_FILTERS.find((x) => x[0] === f.modified)?.[1];
+  const filterName = FILTER_HEADINGS[D.searchFilterSheet];
 
   return `<div class="drv-fs" data-proto-id="drive-search-view">
     <div class="drv-search-bar-fs">
-      <button type="button" class="drv-icon-btn" data-act="drive-close-search" aria-label="Back" data-proto-id="drive-search-back">${icon("arrowLeft")}</button>
+      <button type="button" class="drv-icon-btn" data-act="drive-close-search" data-native-control="Back" aria-label="Back" data-proto-id="drive-search-back">${icon("arrowLeft")}</button>
       <input class="drv-search-input-fs" type="search" placeholder="Search in Drive" value="${esc(D.searchQuery)}" data-input="drive-search-query" data-enter="drive-search-commit" data-proto-id="drive-search-input" aria-label="Search in Drive" />
       ${D.searchQuery ? `<button type="button" class="drv-icon-btn" data-act="drive-search-clear" aria-label="Clear search" data-proto-id="drive-search-clear">${icon("x", "ico-sm")}</button>` : ""}
     </div>
 
-    <div class="drv-filter-chips" role="toolbar" aria-label="Search filters" data-proto-id="drive-search-filters">
+    <div class="drv-filter-chips" role="toolbar" aria-label="Search filters" data-keep-scroll data-proto-id="drive-search-filters">
       ${[
-        ["type", typeLbl, Boolean(f.type)],
-        ["people", peopleLbl, Boolean(f.people)],
-        ["modified", modLbl, Boolean(f.modified)],
-      ].map(([k, lbl, active]) => active
+        ["type", typeLbl],
+        ["people", peopleLbl],
+        ["modified", modLbl],
+      ].map(([k, lbl]) => f[k]
         ? `<span class="drv-fchip active" data-proto-id="drive-filter-${k}">
-            <button type="button" style="display:inline-flex;align-items:center;gap:0.3125rem;color:inherit" data-act="drive-search-open-filter" data-filter="${k}">${icon("check", "ico-xs")}<span>${esc(lbl)}</span></button>
+            <button type="button" style="display:inline-flex;align-items:center;gap:0.3125rem;color:inherit" data-act="drive-search-open-filter" data-native-control="${FILTER_HEADINGS[k]}" data-filter="${k}">${icon("check", "ico-xs")}<span>${esc(lbl || FILTER_HEADINGS[k])}</span></button>
             <button type="button" style="display:inline-flex;align-items:center;color:inherit" data-act="drive-search-clear-filter" data-filter="${k}" aria-label="Clear ${k} filter" data-proto-id="drive-filter-${k}-clear">${icon("x", "ico-xs")}</button>
           </span>`
-        : `<button type="button" class="drv-fchip" data-act="drive-search-open-filter" data-filter="${k}" data-proto-id="drive-filter-${k}">
-            <span>${esc(lbl)}</span>${icon("chevronDown", "ico-xs")}
+        : `<button type="button" class="drv-fchip" data-act="drive-search-open-filter" data-native-control="${FILTER_HEADINGS[k]}" data-filter="${k}" data-proto-id="drive-filter-${k}">
+            <span>${FILTER_HEADINGS[k]}</span>${icon("chevronDown", "ico-xs")}
           </button>`).join("")}
     </div>
 
-    <div class="drv-scroll" style="padding-bottom:2rem" data-proto-id="drive-search-results">
+    <div class="drv-scroll" data-proto-id="drive-search-results">
       ${!hasFilter
         ? `<div>
             ${D.recentSearches.map((rs, i) => `<button type="button" class="drv-sheet-row" data-act="drive-search-pick-recent" data-q="${esc(rs)}" data-proto-id="drive-recent-q-${i}">${icon("history", "ico-sm")}<span>${esc(rs)}</span></button>`).join("")}
@@ -1975,9 +1976,12 @@ function renderSearchView(S) {
     </div>
 
     ${D.searchFilterSheet ? `<div class="drv-sheet-scrim" data-act="drive-search-close-filter" data-proto-id="drive-filter-sheet-scrim">
-      <div class="drv-sheet" role="dialog" aria-label="Filter by ${esc(D.searchFilterSheet)}" data-stop="1" data-proto-id="drive-filter-sheet">
+      <div class="drv-sheet" role="dialog" aria-label="Filter by ${esc(D.searchFilterSheet)}" data-native-title="Drive · ${filterName} filter" data-stop="1" data-proto-id="drive-filter-sheet">
         <div class="drv-sheet-handle"></div>
-        <h2 class="drv-sheet-title">${D.searchFilterSheet === "type" ? "Type" : D.searchFilterSheet === "people" ? "People" : "Modified"}</h2>
+        <div class="drv-filter-heading">
+          <h2 class="drv-sheet-title">${filterName}</h2>
+          <button type="button" class="drv-icon-btn" data-act="drive-search-close-filter" aria-label="Close ${filterName} filter" data-native-control="Close ${filterName} filter">${icon("x", "ico-sm")}</button>
+        </div>
         ${D.searchFilterSheet === "type"
           ? TYPE_FILTERS.map(([val, lbl, ic]) => `<button type="button" class="drv-sheet-row${f.type === val ? " active" : ""}" data-act="drive-search-set-filter" data-filter="type" data-val="${val}">${icon(ic, "ico-sm")}<span style="flex:1">${esc(lbl)}</span>${f.type === val ? icon("check", "ico-sm") : ""}</button>`).join("")
           : D.searchFilterSheet === "people"
@@ -2211,11 +2215,11 @@ function renderDriveDrawer(S) {
   const D = S.drive;
   if (!D.drawerOpen) return "";
   const pct = Math.round((D.storage.usedGb / D.storage.totalGb) * 100);
-  const navItem = (id, ico, label) => `<button type="button" class="drv-drawer-item${D.drawerSection === id ? " active" : ""}" data-act="drive-drawer-nav" data-section="${id}" data-proto-id="drive-drawer-${id}">
+  const navItem = (id, ico, label) => `<button type="button" class="drv-drawer-item${D.drawerSection === id ? " active" : ""}" data-act="drive-drawer-nav" data-native-control="${esc(label)}" data-section="${id}" data-proto-id="drive-drawer-${id}">
     ${icon(ico, "ico-sm")}<span>${esc(label)}</span>
   </button>`;
 
-  return `<div class="drv-drawer-scrim" data-act="drive-drawer-close" data-proto-id="drive-drawer-scrim">
+  return `<div class="drv-drawer-scrim" role="dialog" aria-label="Drive navigation" data-native-title="Drive navigation" data-act="drive-drawer-close" data-proto-id="drive-drawer-scrim">
     <nav class="drv-drawer" aria-label="Drive navigation" data-stop="1" data-proto-id="drive-drawer">
       <div class="drv-drawer-head">
         ${icon("drive")}
@@ -2226,7 +2230,7 @@ function renderDriveDrawer(S) {
       ${navItem("trash", "trash", "Trash")}
       ${navItem("settings", "settings", "Settings")}
       <div class="drv-drawer-divider"></div>
-      <button type="button" class="drv-storage-block" data-act="drive-drawer-nav" data-section="storage" data-proto-id="drive-drawer-storage">
+      <button type="button" class="drv-storage-block" data-act="drive-drawer-nav" data-native-control="Storage" data-section="storage" data-proto-id="drive-drawer-storage">
         <div style="display:flex;align-items:center;gap:0.875rem;font-size:0.90625rem;font-weight:500">${icon("cloud", "ico-sm")}<span>Storage</span></div>
         <div class="drv-storage-bar"><div class="drv-storage-fill" style="width:${pct}%"></div></div>
         <div class="drv-storage-caption">${D.storage.usedGb.toFixed(1)} GB of ${D.storage.totalGb} GB used</div>
@@ -2247,12 +2251,12 @@ function renderCreateFabMenu(S) {
     ["gslide", "gslide", "Google Slides"],
   ];
   return `<div class="drv-fab-scrim" data-act="drive-create-close" data-proto-id="drive-create-scrim">
-    <div class="drv-fab-menu" role="menu" aria-label="Create new" data-stop="1" data-proto-id="drive-create-menu">
+    <div class="drv-fab-menu" role="menu" aria-label="Create new" data-native-title="Drive · Create new" data-stop="1" data-proto-id="drive-create-menu">
       ${items.map(([kind, ic, lbl]) => `<button type="button" role="menuitem" class="drv-fab-pill" data-act="drive-create-pick" data-kind="${kind}" data-proto-id="drive-create-${kind}">
         ${icon(ic)}<span>${esc(lbl)}</span>
       </button>`).join("")}
+      <button type="button" role="menuitem" class="drv-fab-close" data-act="drive-create-close" aria-label="Close create menu" data-native-control="Close create menu" data-proto-id="drive-fab-close">${icon("x")}</button>
     </div>
-    <button type="button" class="drv-fab-close" data-act="drive-create-close" aria-label="Close create menu" data-proto-id="drive-fab-close">${icon("x")}</button>
   </div>`;
 }
 
@@ -2280,12 +2284,12 @@ function renderSortSheet(S) {
   const D = S.drive;
   if (!D.sortSheetOpen) return "";
   return `<div class="drv-sheet-scrim" data-act="drive-sort-close" data-proto-id="drive-sort-scrim">
-    <div class="drv-sheet" role="dialog" aria-label="Sort by" data-stop="1" data-proto-id="drive-sort-sheet">
+    <div class="drv-sheet" role="dialog" aria-label="Sort by" data-native-title="Drive · Sort by" data-stop="1" data-proto-id="drive-sort-sheet">
       <div class="drv-sheet-handle"></div>
       <h2 class="drv-sheet-title">Sort by</h2>
       ${SORT_OPTIONS.map(([key, label]) => {
         const act = D.sortBy === key;
-        return `<button type="button" class="drv-sheet-row${act ? " active" : ""}" data-act="drive-sort-set" data-sort="${key}" data-proto-id="drive-sort-opt-${key}">
+        return `<button type="button" class="drv-sheet-row${act ? " active" : ""}" data-act="drive-sort-set" data-native-control="${esc(label)}" data-sort="${key}" data-proto-id="drive-sort-opt-${key}">
           <span style="width:1.25rem;display:inline-flex">${act ? icon(D.sortAsc ? "arrowUp" : "arrowDown", "ico-sm") : ""}</span>
           <span>${esc(label)}</span>
         </button>`;
@@ -2430,9 +2434,9 @@ function renderDialogs(S) {
     const active = activeAccount(S);
     const others = accs.filter((a) => a.id !== active.id);
     parts.push(`<div class="drv-sheet-scrim" data-act="drive-account-close" data-proto-id="drive-account-scrim">
-      <div class="drv-sheet" role="dialog" aria-modal="true" aria-label="Accounts" data-stop="1" data-proto-id="drive-account-sheet">
+      <div class="drv-sheet" role="dialog" aria-modal="true" aria-label="Accounts" data-native-title="Drive · Accounts" data-stop="1" data-proto-id="drive-account-sheet">
         <div class="drv-acc-head">
-          <button type="button" class="drv-icon-btn" data-act="drive-account-close" aria-label="Close accounts" data-proto-id="drive-account-close">${icon("x", "ico-sm")}</button>
+          <button type="button" class="drv-icon-btn" data-act="drive-account-close" data-native-control="Close accounts" aria-label="Close accounts" data-proto-id="drive-account-close">${icon("x", "ico-sm")}</button>
           <span style="flex:1;text-align:center;font-weight:600;font-size:0.9375rem;padding-right:2.75rem">Google</span>
         </div>
         <div class="drv-acc-card" data-proto-id="drive-acc-active-card">
@@ -2521,8 +2525,8 @@ function renderDriveView(S) {
   }
 
   // Skip root chrome when any full-screen overlay is active -> 0 duplicate data-proto-id anchors
-  const fsActive = Boolean(D.detailsFileId || D.movePicker || D.shareScreen || D.openFileId || D.searchOpen);
-  if (fsActive) {
+  const privateView = D.detailsFileId || D.movePicker || D.shareScreen || D.openFileId;
+  if (privateView || D.searchOpen) {
     let fsHtml = "";
     if (D.detailsFileId) fsHtml = renderDetailsScreen(S);
     else if (D.movePicker) fsHtml = renderMovePicker(S);
@@ -2530,7 +2534,7 @@ function renderDriveView(S) {
     else if (D.openFileId) fsHtml = renderActiveViewer(S);
     else if (D.searchOpen) fsHtml = renderSearchView(S);
 
-    return `<div class="view-layer" data-proto-id="view-drive">
+    return `<div class="view-layer" data-proto-id="view-drive" ${privateView ? "data-screen-withheld-view" : 'data-native-title="Drive · Search"'}>
       <div class="drive-root" data-proto-id="drive-root">
         <h1 class="sr-only">Google Drive</h1>
         ${fsHtml}
@@ -2547,7 +2551,7 @@ function renderDriveView(S) {
   let topBarHtml = "";
   if (D.selecting && D.drawerSection === "trash") {
     topBarHtml = `<header class="drv-appbar contextual" data-proto-id="drive-trash-multiselect-bar">
-      <button type="button" class="drv-icon-btn" data-act="drive-exit-select" aria-label="Exit selection" data-proto-id="drive-sel-close">${icon("x")}</button>
+      <button type="button" class="drv-icon-btn" data-act="drive-exit-select" data-native-control="Exit selection" aria-label="Exit selection" data-proto-id="drive-sel-close">${icon("x")}</button>
       <h2 class="drv-appbar-title" style="font-size:1.125rem">${D.selectedIds.length}</h2>
       <button type="button" class="drv-icon-btn" data-act="drive-multi-restore" aria-label="Restore selected" data-proto-id="drive-sel-restore">${icon("restore", "ico-sm")}</button>
       <button type="button" class="drv-icon-btn" style="color:var(--drv-danger)" data-act="drive-multi-delete-forever" aria-label="Delete forever" data-proto-id="drive-sel-delforever">${icon("trash", "ico-sm")}</button>
@@ -2556,7 +2560,7 @@ function renderDriveView(S) {
   } else if (D.selecting) {
     // Official multi-select bar: ×, count, Share, Star, Move, Trash, ⋮ (Select all & Download inside ⋮)
     topBarHtml = `<header class="drv-appbar contextual" data-proto-id="drive-multiselect-bar">
-      <button type="button" class="drv-icon-btn" data-act="drive-exit-select" aria-label="Exit selection" data-proto-id="drive-sel-close">${icon("x")}</button>
+      <button type="button" class="drv-icon-btn" data-act="drive-exit-select" data-native-control="Exit selection" aria-label="Exit selection" data-proto-id="drive-sel-close">${icon("x")}</button>
       <h2 class="drv-appbar-title" style="font-size:1.125rem">${D.selectedIds.length}</h2>
       <button type="button" class="drv-icon-btn" data-act="drive-multi-share" aria-label="Share" data-proto-id="drive-sel-share">${icon("userPlus", "ico-sm")}</button>
       <button type="button" class="drv-icon-btn" data-act="drive-multi-star" aria-label="Star" data-proto-id="drive-sel-star">${icon("star", "ico-sm")}</button>
@@ -2566,25 +2570,25 @@ function renderDriveView(S) {
     </header>`;
   } else if (D.drawerSection) {
     topBarHtml = `<header class="drv-appbar" data-proto-id="drive-drawer-section-bar">
-      <button type="button" class="drv-icon-btn" data-act="drive-drawer-section-back" aria-label="Back" data-proto-id="drive-section-back">${icon("arrowLeft")}</button>
+      <button type="button" class="drv-icon-btn" data-act="drive-drawer-section-back" data-native-control="Back" aria-label="Back" data-proto-id="drive-section-back">${icon("arrowLeft")}</button>
       <h2 class="drv-appbar-title">${esc(drawerTitles[D.drawerSection] || "Drive")}</h2>
       ${!isOffline && D.drawerSection !== "settings" && D.drawerSection !== "storage"
-        ? `<button type="button" class="drv-icon-btn" data-act="drive-open-search" aria-label="Search in Drive">${icon("search", "ico-sm")}</button>`
+        ? `<button type="button" class="drv-icon-btn" data-act="drive-open-search" data-native-control="Search in Drive" aria-label="Search in Drive">${icon("search", "ico-sm")}</button>`
         : ""}
     </header>`;
   } else if (inSubfolder) {
     topBarHtml = `<header class="drv-appbar" data-proto-id="drive-folder-bar">
-      <button type="button" class="drv-icon-btn" data-act="drive-folder-up" aria-label="Back" data-proto-id="drive-folder-back">${icon("arrowLeft")}</button>
+      <button type="button" class="drv-icon-btn" data-act="drive-folder-up" data-native-control="Back" aria-label="Back" data-proto-id="drive-folder-back">${icon("arrowLeft")}</button>
       <h2 class="drv-appbar-title">${esc(curFolder ? curFolder.name : "Folder")}</h2>
-      ${isOffline ? "" : `<button type="button" class="drv-icon-btn" data-act="drive-open-search" aria-label="Search in Drive">${icon("search", "ico-sm")}</button>`}
+      ${isOffline ? "" : `<button type="button" class="drv-icon-btn" data-act="drive-open-search" data-native-control="Search in Drive" aria-label="Search in Drive">${icon("search", "ico-sm")}</button>`}
       <button type="button" class="drv-icon-btn" data-act="drive-open-actions" data-id="${esc(curFolder.id)}" aria-label="Folder options">${icon("moreVertical", "ico-sm")}</button>
     </header>`;
   } else {
     // M3 Expressive Top Bar: [☰] and [Avatar] sit OUTSIDE the thicker "Search in Drive" pill
     topBarHtml = `<div class="drv-top-wrap" data-proto-id="drive-search-pill-wrap">
-      <button type="button" class="drv-icon-btn" data-act="drive-drawer-open" aria-label="Open navigation drawer" data-proto-id="drive-hamburger">${icon("menu", "ico-sm")}</button>
+      <button type="button" class="drv-icon-btn" data-act="drive-drawer-open" data-native-control="Open navigation drawer" aria-label="Open navigation drawer" data-proto-id="drive-hamburger">${icon("menu", "ico-sm")}</button>
       <div class="drv-search-pill" data-proto-id="drive-search-pill">
-        <button type="button" class="drv-search-trigger" data-act="drive-open-search" data-proto-id="drive-search-trigger"${isOffline ? " disabled" : ""}>Search in Drive</button>
+        <button type="button" class="drv-search-trigger" data-act="drive-open-search" data-native-control="Search in Drive" data-proto-id="drive-search-trigger"${isOffline ? " disabled" : ""}>Search in Drive</button>
       </div>
       <button type="button" class="drv-avatar-btn" data-act="drive-account-open" aria-label="Switch Google account (${esc(acc.name)})" data-proto-id="drive-account-avatar">
         ${svgAvatar(initialsOf(acc.name), acc.hue)}
@@ -2599,13 +2603,13 @@ function renderDriveView(S) {
 
   // Connected M3 Expressive Segmented List | Grid Button Group
   const sortBarHtml = `<div class="drv-sort-bar" data-proto-id="drive-sort-bar">
-    <button type="button" class="drv-sort-btn" data-act="drive-sort-open" data-proto-id="drive-sort-btn">
+    <button type="button" class="drv-sort-btn" data-act="drive-sort-open" data-native-control="${esc(sortLabel)}" data-proto-id="drive-sort-btn">
       <span>${esc(sortLabel)}</span>
       ${icon(D.sortAsc ? "arrowUp" : "arrowDown", "ico-xs")}
     </button>
     <div class="drv-view-seg" role="group" aria-label="Layout" data-proto-id="drive-view-toggle">
-      <button type="button" class="drv-view-seg-btn${D.viewMode === "list" ? " active" : ""}" data-act="drive-set-view" data-mode="list" aria-pressed="${D.viewMode === "list"}" aria-label="List view" data-proto-id="drive-view-list">${icon("list", "ico-xs")}</button>
-      <button type="button" class="drv-view-seg-btn${D.viewMode === "grid" ? " active" : ""}" data-act="drive-set-view" data-mode="grid" aria-pressed="${D.viewMode === "grid"}" aria-label="Grid view" data-proto-id="drive-view-grid">${icon("grid", "ico-xs")}</button>
+      <button type="button" class="drv-view-seg-btn${D.viewMode === "list" ? " active" : ""}" data-act="drive-set-view" data-native-control="List view" data-mode="list" aria-pressed="${D.viewMode === "list"}" aria-label="List view" data-proto-id="drive-view-list">${icon("list", "ico-xs")}</button>
+      <button type="button" class="drv-view-seg-btn${D.viewMode === "grid" ? " active" : ""}" data-act="drive-set-view" data-native-control="Grid view" data-mode="grid" aria-pressed="${D.viewMode === "grid"}" aria-label="Grid view" data-proto-id="drive-view-grid">${icon("grid", "ico-xs")}</button>
     </div>
   </div>`;
 
@@ -2640,7 +2644,7 @@ function renderDriveView(S) {
     bodyHtml = `<div class="drv-empty">
       ${icon("wifiOff", "ico-xl")}<strong>You’re offline</strong>
       <span>Reconnect to browse Drive, or open files pinned on this device.</span>
-      <button type="button" class="drv-filled-btn" data-act="drive-drawer-nav" data-section="offline" data-proto-id="drive-offline-open">View Offline files</button>
+      <button type="button" class="drv-filled-btn" data-act="drive-drawer-nav" data-native-control="View Offline files" data-section="offline" data-proto-id="drive-offline-open">View Offline files</button>
     </div>`;
   } else if (D.drawerSection === "storage") {
     const pct = Math.round((D.storage.usedGb / D.storage.totalGb) * 100);
@@ -2666,12 +2670,12 @@ function renderDriveView(S) {
     </div>`;
   } else if (D.tab === "home") {
     subHeaderHtml = `<div class="drv-subtabs" role="tablist" data-proto-id="drive-home-subtabs">
-      <button type="button" role="tab" aria-selected="${D.homeSub === "suggested"}" class="drv-subtab${D.homeSub === "suggested" ? " active" : ""}" data-act="drive-home-sub" data-sub="suggested" data-proto-id="drive-home-suggested">Suggested</button>
-      <button type="button" role="tab" aria-selected="${D.homeSub === "activity"}" class="drv-subtab${D.homeSub === "activity" ? " active" : ""}" data-act="drive-home-sub" data-sub="activity" data-proto-id="drive-home-activity">Activity</button>
+      <button type="button" role="tab" aria-selected="${D.homeSub === "suggested"}" class="drv-subtab${D.homeSub === "suggested" ? " active" : ""}" data-act="drive-home-sub" data-native-control="Suggested" data-sub="suggested" data-proto-id="drive-home-suggested">Suggested</button>
+      <button type="button" role="tab" aria-selected="${D.homeSub === "activity"}" class="drv-subtab${D.homeSub === "activity" ? " active" : ""}" data-act="drive-home-sub" data-native-control="Activity" data-sub="activity" data-proto-id="drive-home-activity">Activity</button>
     </div>`;
     if (D.homeSub === "suggested") {
       const suggFolders = isEmpty ? [] : sortItems(D.items.filter((i) => !i.trashed && i.kind === "folder"), "openedByMe", false, false).slice(0, 6);
-      const foldersStrip = suggFolders.length ? `<div class="drv-suggested-folders" data-proto-id="drive-suggested-folders">
+      const foldersStrip = suggFolders.length ? `<div class="drv-suggested-folders" data-keep-scroll data-proto-id="drive-suggested-folders">
         ${suggFolders.map((f) => `<button type="button" class="drv-sugg-folder-chip" data-act="drive-open-item" data-id="${esc(f.id)}" data-proto-id="drive-sugg-folder-${esc(f.id)}">${icon(fileIconName(f))}<span>${esc(f.name)}</span></button>`).join("")}
       </div>` : "";
       bodyHtml = (suggFolders.length || visibleItems.length)
@@ -2723,7 +2727,7 @@ function renderDriveView(S) {
       : `<div class="drv-empty" data-proto-id="drive-shared-empty">${icon("users", "ico-xl")}<strong>Nothing shared with you</strong></div>`;
   } else {
     // Files Tab — strictly My Drive and Shared drives (Computers removed)
-    const crumbsHtml = inSubfolder ? `<div class="drv-breadcrumbs" data-proto-id="drive-breadcrumbs">
+    const crumbsHtml = inSubfolder ? `<div class="drv-breadcrumbs" data-keep-scroll data-proto-id="drive-breadcrumbs">
       <button type="button" class="drv-crumb" data-act="drive-crumb" data-depth="0">${D.filesSub === "sharedDrives" ? "Shared drives" : "My Drive"}</button>
       ${D.folderStack.map((fid, i) => {
         const f = getItem(S, fid);
@@ -2731,8 +2735,8 @@ function renderDriveView(S) {
         return `<span class="drv-crumb-sep">${icon("chevronRight", "ico-xs")}</span><button type="button" class="drv-crumb${last ? " current" : ""}" data-act="drive-crumb" data-depth="${i + 1}">${esc(f ? f.name : "Folder")}</button>`;
       }).join("")}
     </div>` : `<div class="drv-subtabs" role="tablist" data-proto-id="drive-files-subtabs">
-      <button type="button" role="tab" aria-selected="${D.filesSub === "myDrive"}" class="drv-subtab${D.filesSub === "myDrive" ? " active" : ""}" data-act="drive-files-sub" data-sub="myDrive" data-proto-id="drive-files-mydrive">My Drive</button>
-      <button type="button" role="tab" aria-selected="${D.filesSub === "sharedDrives"}" class="drv-subtab${D.filesSub === "sharedDrives" ? " active" : ""}" data-act="drive-files-sub" data-sub="sharedDrives" data-proto-id="drive-files-shared">Shared drives</button>
+      <button type="button" role="tab" aria-selected="${D.filesSub === "myDrive"}" class="drv-subtab${D.filesSub === "myDrive" ? " active" : ""}" data-act="drive-files-sub" data-native-control="My Drive" data-sub="myDrive" data-proto-id="drive-files-mydrive">My Drive</button>
+      <button type="button" role="tab" aria-selected="${D.filesSub === "sharedDrives"}" class="drv-subtab${D.filesSub === "sharedDrives" ? " active" : ""}" data-act="drive-files-sub" data-native-control="Shared drives" data-sub="sharedDrives" data-proto-id="drive-files-shared">Shared drives</button>
     </div>`;
 
     subHeaderHtml = crumbsHtml + sortBarHtml;
@@ -2764,7 +2768,8 @@ function renderDriveView(S) {
     ["files", "Files", "files", "folderFilled"],
   ];
 
-  return `<div class="view-layer" data-proto-id="view-drive">
+  const page = D.drawerSection ? "Drive · " + drawerTitles[D.drawerSection] : "Drive";
+  return `<div class="view-layer" data-proto-id="view-drive" data-native-title="${esc(page)}">
     <div class="drive-root" data-proto-id="drive-root">
       <h1 class="sr-only">Google Drive</h1>
       ${topBarHtml}
@@ -2776,12 +2781,12 @@ function renderDriveView(S) {
 
       ${uploadBanner}
 
-      ${showFab ? `<button type="button" class="drv-fab" data-act="drive-create-open" aria-label="Create new" data-proto-id="drive-fab">${icon("plus")}</button>` : ""}
+      ${showFab ? `<button type="button" class="drv-fab" data-act="drive-create-open" data-native-control="Create new" aria-label="Create new" data-proto-id="drive-fab">${icon("plus")}</button>` : ""}
 
       ${showBottomNav ? `<nav class="drv-bottom-nav" aria-label="Drive tabs" data-proto-id="drive-bottom-nav">
         ${navTabs.map(([id, lbl, icOut, icFill]) => {
           const act = D.tab === id;
-          return `<button type="button" class="drv-nav-item${act ? " active" : ""}" data-act="drive-tab" data-tab="${id}" aria-current="${act ? "page" : "false"}" data-proto-id="drive-nav-${id}">
+          return `<button type="button" class="drv-nav-item${act ? " active" : ""}" data-act="drive-tab" data-native-control="${lbl}" data-tab="${id}" aria-current="${act ? "page" : "false"}" data-proto-id="drive-nav-${id}">
             <span class="drv-nav-pill">${icon(act ? icFill : icOut, "ico-sm")}</span>
             <span class="drv-nav-label">${lbl}</span>
           </button>`;

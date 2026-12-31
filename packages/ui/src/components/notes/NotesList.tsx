@@ -25,7 +25,13 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
   /** Why the notes are out of reach. */
   message?: string;
   /** Reads the notes again while they are out of reach. */
-  onRetry?: () => void;
+  onRetry?: ComponentProps<"button">["onClick"];
+  /** The mounted Reconnect control when this list can be read again for its owner. */
+  retryButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
+    readonly "data-alpha-suite-control": string;
+    readonly "data-screen-press-receipt": "";
+    readonly "data-consequence": "none";
+  };
   /** Direct actions offered below the empty status when there are no notes. */
   emptyActions?: ReactNode;
   /** Layout for note items: vertical list (default) or 2-column card grid. */
@@ -39,7 +45,7 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
 const heading = "px-2 pt-2 pb-0.5 text-caption font-semibold text-muted-foreground";
 
 /** The Notes list: the pinned notes first, then the rest, narrowed to a folder when asked, or why there are none. */
-export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, layout = "list", emptyTitle, toolbar, screenScrollport, className, ...props }: NotesListProps) {
+export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, retryButtonProps, emptyActions, layout = "list", emptyTitle, toolbar, screenScrollport, className, ...props }: NotesListProps) {
   const renderItems = (items: ReactNode[], section: "pinned" | "others") =>
     layout === "grid"
       ? <div data-notes-grid={section} className="grid grid-cols-2 gap-2.5 pt-1.5">{items}</div>
@@ -75,7 +81,8 @@ export function NotesList({ state, pinned = [], others = [], filter, onClearFilt
             <h2 className="sr-only">Notes unavailable</h2>
             <p role="status" className="m-0 text-body leading-chat font-semibold">{message}</p>
             {onRetry && (
-              <button type="button" onClick={onRetry} className={cn(focusRing, "inline-flex min-h-12 items-center gap-2 rounded-full bg-secondary px-5 font-semibold")}>
+              <button {...retryButtonProps} type="button" onClick={onRetry} data-screen-withheld={retryButtonProps ? undefined : ""}
+                className={cn(focusRing, "inline-flex min-h-12 items-center gap-2 rounded-full bg-secondary px-5 font-semibold")}>
                 <RotateCw aria-hidden className="size-4.5" />
                 Reconnect
               </button>

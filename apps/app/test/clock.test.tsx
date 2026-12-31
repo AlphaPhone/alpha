@@ -13,7 +13,7 @@ import * as Toasts from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import { at } from "../src/areas.ts";
-import { screenRunNow, screenShown, screenVisit, type ScreenOperation } from "../src/assistant/screen-control.vibe";
+import { screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit, type ScreenOperation } from "../src/assistant/screen-control.vibe";
 import alertOverlayArea from "../src/clock/alertOverlay.tsx";
 import clockCardsArea from "../src/clock/cards.tsx";
 import { WORLD_CITIES } from "../src/clock/cities.ts";
@@ -1456,6 +1456,7 @@ describe("Clock journeys", () => {
     expect((await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items).toHaveLength(1);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Resets World Clock city search when Add city closes and guards New timer Start against double-tap duplicates (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
     const session = await mountClock(startMs, emptyRemote(startMs));
@@ -1463,8 +1464,19 @@ describe("Clock journeys", () => {
     await press("Add city");
     await fill("Search cities", "zzz-no-city");
     expect(document.querySelector("[role=dialog]")?.textContent).toContain("No matching cities");
+    const panel = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
+    const pending = panel("Which fields are visible here?");
+    for (const read of [pending, panel("List the visible fields"), panel("Which fields can I type in?"),
+      panel("Which panel is open, and what is the exact label of its text field?")]) {
+      const answer = read && screenReadReply(read, true);
+      expect(answer).toContain("Add city");
+      expect(answer).toContain("Search cities");
+      expect(answer).not.toMatch(/zzz-no-city|No matching cities|Close add city/u);
+    }
+    expect(panel("Which panel is open and what is the label of its field and press Back?")).toBeUndefined();
     await drawn(() => session.runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "closeSheet" }))));
     await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+    expect(pending && screenReadReply(pending, true)).not.toContain("Search cities");
 
     await press("Add city");
     const searchField = document.querySelector<HTMLInputElement>('input[aria-label="Search cities"]');
@@ -1547,6 +1559,7 @@ describe("Clock journeys", () => {
     await session.waitFor(Toasts.Machine, (t) => !t.showing && t.undos.length === 0);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Shows a single New timer action in the top-right header in both empty and populated Timers states (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
     const session = await mountClock(startMs, emptyRemote(startMs));
@@ -1565,6 +1578,31 @@ describe("Clock journeys", () => {
     };
 
     expectHeaderNewTimer();
+
+    const read = (words: string) => screenReadCommand(words, screenShown("clock", 1, false, true, false, words));
+    const active = read("Which tab is currently selected?");
+    expect(active && screenReadReply(active, true)).toBe("Clock has the “Timers” tab selected.");
+    expect(active && screenReadReply(active, false)).not.toContain("Timers");
+    expect(read("What tab is active and start a timer?")).toBeUndefined();
+    const question = "Which preset durations can I choose here?";
+    const pending = read(question);
+    for (const request of [pending, read("Name the available preset durations"), read("What timer presets are available?")]) {
+      const answer = request && screenReadReply(request, true);
+      expect(answer).toContain("1m, 3m, 5m, 10m, 15m, 30m");
+      expect(answer).not.toMatch(/New timer|Start|Delete|Alarms/u);
+    }
+    expect(read("Name the available preset durations and start a timer")).toBeUndefined();
+    expect((await session.runtime.runPromise(Timers.Machine.use((machine) => machine.get()))).items).toHaveLength(0);
+    await press("New timer");
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
+    expect(pending && screenReadReply(pending, true)).not.toContain("5m");
+    expect(active && screenReadReply(active, true)).not.toContain("Timers");
+    const inSheet = read("What tab is active?");
+    expect(inSheet && screenReadReply(inSheet, true)).not.toContain("Timers");
+    const nested = read(question);
+    expect(nested && screenReadReply(nested, true)).toContain("don’t see any available preset durations");
+    await press("Back to timers");
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
 
     await press("Start 1m timer");
     await session.waitFor(Timers.Machine, (s) => s.items.length === 1);
@@ -1622,6 +1660,7 @@ describe("Clock journeys", () => {
     }
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Provides tactile +/- steppers for hours, minutes, and seconds on NewTimerPage (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
     await mountClock(startMs, emptyRemote(startMs));
@@ -1632,6 +1671,17 @@ describe("Clock journeys", () => {
     const secondsInput = () => document.querySelector<HTMLInputElement>("#timer-seconds")?.value;
     expect([hoursInput(), minutesInput(), secondsInput()]).toEqual(["0", "5", "0"]);
 
+    const visit = () => screenVisit(screenShown("clock", 1, false, true, false), "Press Increase minutes");
+    const actions = ["Increase minutes", "Back to timers", "Start"].map((label) => ({ type: "screen_press", label } as const));
+    const before = visit();
+    await press("Increase minutes");
+    await press("Decrease minutes");
+    expect(minutesInput()).toBe("5");
+    const restored = visit();
+    for (const action of actions) {
+      expect(screenRunNow(action, true, before)).toBe("ControlNotRun");
+      expect(screenRunNow(action, false, restored)).toBe(action.label === "Start" ? "ControlNeedsReview" : "ControlRunsNow");
+    }
     await press("Increase hours");
     await press("Decrease minutes");
     await press("Increase seconds");

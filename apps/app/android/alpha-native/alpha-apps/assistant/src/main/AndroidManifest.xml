@@ -79,6 +79,12 @@
             android:targetActivity="ai.alphacompute.nativeapp.assistant.AssistantActivity" />
 
         <activity-alias
+            android:name="${applicationId}.AlphaSavedScreenshot"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR_SERVICE"
+            android:targetActivity=".AssistantActivity" />
+
+        <activity-alias
             android:name=".AddScreenshotToChatAlias"
             android:enabled="true"
             android:exported="true"

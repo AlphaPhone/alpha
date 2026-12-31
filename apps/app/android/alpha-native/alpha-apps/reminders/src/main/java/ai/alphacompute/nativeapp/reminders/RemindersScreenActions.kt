@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 
 internal const val REMINDERS_SEARCH_LABEL = "Search reminders"
 internal const val REMINDERS_NO_MATCHES = "No matches"
@@ -86,7 +87,19 @@ internal val reminderPriorityOptions = mapOf(
     ReminderPriority.LOW to "Low priority",
 )
 
-internal data class ReminderRow(val position: Int, val item: ReminderItem) {
+internal sealed interface ReminderScreenRow {
+    val position: Int
+}
+
+internal data class ReminderListRow(override val position: Int, val list: ReminderList) : ReminderScreenRow {
+    val label get() = "Open list in position $position"
+
+    fun matches(state: RemindersUiState) =
+        position in screenRowPositions && !list.isDefault && list.id != DEFAULT_REMINDER_LIST_ID &&
+            state.lists.getOrNull(position - 1) === list && state.lists.singleOrNull { it.id == list.id } === list
+}
+
+internal data class ReminderRow(override val position: Int, val item: ReminderItem) : ReminderScreenRow {
     val label get() = "Open reminder in position $position"
 }
 
@@ -94,7 +107,7 @@ class RemindersScreenFrame internal constructor(
     internal val state: RemindersUiState,
     internal val visibleControls: Set<String>,
     internal val today: String,
-    internal val rows: List<ReminderRow> = emptyList(),
+    internal val rows: List<ReminderScreenRow> = emptyList(),
 )
 
 internal class RemindersScreenFrames {
@@ -104,7 +117,7 @@ internal class RemindersScreenFrames {
         state: RemindersUiState?,
         visibleControls: Set<String>,
         today: String,
-        rows: List<ReminderRow> = emptyList(),
+        rows: List<ReminderScreenRow> = emptyList(),
     ): RemindersScreenFrame? {
         if (state == null) {
             current = null
@@ -141,7 +154,7 @@ internal fun RemindersStore.remindersScreenSurface(
         if (drawn.state.isSyncing || REMINDERS_SEARCH_LABEL !in drawn.visibleControls || displayedItems(drawn.state) != results) return false
         if (results.isEmpty()) return opened?.editingItemId == null && REMINDERS_NO_MATCHES in drawn.visibleControls
         return drawn.rows.any { row ->
-            results.getOrNull(row.position - 1) == row.item && (opened?.editingItemId == null ||
+            row is ReminderRow && results.getOrNull(row.position - 1) == row.item && (opened?.editingItemId == null ||
                 (row.item.id == opened.editingItemId && row.item.revision == opened.originalRevision))
         }
     }
@@ -290,6 +303,7 @@ internal fun RemindersStore.remindersScreenSurface(
         if (!state.isSyncing && anchor in frame.visibleControls && frame.rows.isNotEmpty()) {
             val items = displayedItems(state)
             for (row in frame.rows) {
+                if (row !is ReminderRow) continue
                 val index = row.position - 1
                 if (items.getOrNull(index) !== row.item) continue
                 controls += ScreenControl.Button(row.label) {
@@ -345,6 +359,23 @@ internal fun RemindersStore.remindersScreenSurface(
                             it.state.navView == ReminderNavView.CustomList(list.id) && it.state.selectedListId == list.id &&
                                 it.state.defaultListControl() === list && it.state.editorDraft == null && it.state.listDraft == null &&
                                 !it.state.sortMenuOpen && it.state.searchQuery.isBlank() && REMINDERS_BACK_LABEL in it.visibleControls
+                        }
+                    }
+                }
+                if (state.searchQuery.isEmpty() && !state.isSyncing && REMINDERS_SEARCH_LABEL in frame.visibleControls &&
+                    canOpenOtherLists(state)
+                ) {
+                    for (row in frame.rows) {
+                        if (row !is ReminderListRow || !row.matches(state)) continue
+                        controls += ScreenControl.Button(row.label) {
+                            if (!canOpenOtherLists(state) || !row.matches(state)) return@Button false
+                            openCustomList(row.list.id)
+                            confirm {
+                                it.state.navView == ReminderNavView.CustomList(row.list.id) && it.state.selectedListId == row.list.id &&
+                                    it.state.lists === state.lists && !it.state.isSyncing && it.state.editorDraft == null &&
+                                    it.state.listDraft == null && !it.state.sortMenuOpen && it.state.searchQuery.isEmpty() &&
+                                    REMINDERS_BACK_LABEL in it.visibleControls
+                            }
                         }
                     }
                 }

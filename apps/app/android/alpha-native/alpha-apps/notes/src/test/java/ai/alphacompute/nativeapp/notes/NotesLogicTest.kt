@@ -603,11 +603,14 @@ class NotesLogicTest {
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
         var drawTint = false
         var drawnToggle: NotesScreenControl.ChecklistToggle? = null
+        var editReceipt = CompletableDeferred<NotesScreenFrame?>()
         var menuReceipt = CompletableDeferred<NotesScreenFrame?>()
         val frames = NotesScreenFrames { state, control ->
             when (control) {
                 NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CLOSE_OPTIONS, NotesScreenControl.OPTIONS_DRAWN ->
                     menuReceipt.await()?.let { it.state === state && control in it.visible } == true
+                NotesScreenControl.BACK, NotesScreenControl.TITLE, NotesScreenControl.BODY, is NotesScreenControl.ChecklistField ->
+                    editReceipt.await()?.let { it.state === state && control in it.visible } == true
                 is NotesScreenControl.Tint -> drawTint && state.editingNote?.tint == control.tint
                 is NotesScreenControl.ChecklistToggle -> control == drawnToggle &&
                     state.editingNote?.checklist?.any { it.id == control.itemId && it.checked == control.checked } == true
@@ -620,6 +623,15 @@ class NotesLogicTest {
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(action: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), action, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        suspend fun afterDraw(action: String, input: ScreenInput, draw: () -> Unit = {}): Boolean? {
+            editReceipt = CompletableDeferred()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { actions.perform(assistant, frame(), action, input) }
+            assertFalse(pending.isCompleted)
+            assertFalse(perform(action, input))
+            draw()
+            editReceipt.complete(frame())
+            return pending.await()
+        }
 
         val list = requireNotNull(offer())
         assertEquals(listOf("Notes options", "New note"), list.targets.map { it.label })
@@ -635,7 +647,9 @@ class NotesLogicTest {
         placed = toolbar
         menuReceipt = CompletableDeferred()
         assertFalse(perform(list.id("New note"), ScreenInput.Press))
-        assertTrue(perform(requireNotNull(offer()).id("New note"), ScreenInput.Press))
+        assertEquals(true, afterDraw(requireNotNull(offer()).id("New note"), ScreenInput.Press) {
+            placed = setOf(NotesScreenControl.BACK)
+        })
         val noteId = requireNotNull(store.uiState.value.editingNoteId)
         assertEquals(noteId, store.blankForRotation()?.id)
         assertTrue(persistence.loadAll().isEmpty())
@@ -684,12 +698,25 @@ class NotesLogicTest {
 
         placed = placed + NotesScreenControl.BODY
         val visible = requireNotNull(offer())
-        assertTrue(perform(visible.id("Title"), ScreenInput.Fill("Prototype note")))
+        assertEquals(true, afterDraw(visible.id("Title"), ScreenInput.Fill("Prototype note")))
         assertFalse(perform(visible.id("Back"), ScreenInput.Press))
         val titled = requireNotNull(offer())
         val body = "A locally saved example\nSecond line"
         assertFalse(perform(titled.id("Note"), ScreenInput.Fill("Not\u0000saved")))
-        assertTrue(perform(titled.id("Note"), ScreenInput.Fill(body)))
+        assertEquals(true, afterDraw(titled.id("Note"), ScreenInput.Fill(body)))
+        assertNull(afterDraw(requireNotNull(offer()).id("Note"), ScreenInput.Fill("Covered edit")) {
+            placed = placed - NotesScreenControl.BODY
+        })
+        assertEquals("Covered edit", persistence.loadAll().single { it.id == noteId }.body)
+        placed = placed + NotesScreenControl.BODY
+        assertNull(afterDraw(requireNotNull(offer()).id("Note"), ScreenInput.Fill(body)) {
+            store.updateNoteBody(noteId, "Owner edit")
+            store.updateNoteBody(noteId, body)
+        })
+        assertNull(afterDraw(requireNotNull(offer()).id("Title"), ScreenInput.Fill("Prototype note")) {
+            store.closeEditor()
+            store.openNote(noteId)
+        })
         val saved = persistence.loadAll().single { it.id == noteId }
         assertEquals("Prototype note" to body, saved.title to saved.body)
 
@@ -698,27 +725,67 @@ class NotesLogicTest {
         val otherNotes = persistence.loadAll().filterNot { it.id == noteId }
         placed = setOf(sage, mist)
         val colors = requireNotNull(offer())
-        assertEquals(setOf(sage.label, mist.label), colors.targets.map { it.label }.toSet())
+        assertEquals(mapOf(sage.label to "button", mist.label to "button"), colors.targets.associate { it.label to it.role })
         assertNull(actions.perform(assistant, frame(), colors.id(sage.label), ScreenInput.Press))
         assertEquals(NoteTint.SAGE, persistence.loadAll().single { it.id == noteId }.tint)
         assertFalse(perform(colors.id(mist.label), ScreenInput.Press))
         drawTint = true
         val afterSage = requireNotNull(offer())
-        assertEquals(listOf(mist.label), afterSage.targets.map { it.label })
+        assertEquals(mapOf(sage.label to "selected", mist.label to "button"), afterSage.targets.associate { it.label to it.role })
+        assertFalse(perform(afterSage.id(sage.label), ScreenInput.Press))
         assertTrue(perform(afterSage.id(mist.label), ScreenInput.Press))
         assertEquals(NoteTint.MIST, persistence.loadAll().single { it.id == noteId }.tint)
+        assertEquals(
+            mapOf(sage.label to "button", mist.label to "selected"),
+            requireNotNull(offer()).targets.associate { it.label to it.role },
+        )
         assertEquals(otherNotes, persistence.loadAll().filterNot { it.id == noteId })
 
-        placed = setOf(NotesScreenControl.PIN, NotesScreenControl.CHECKLIST)
+        val editorButtons = setOf(NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CHECKLIST)
+        placed = editorButtons + NotesScreenControl.PIN
         val editorActions = requireNotNull(offer())
-        assertTrue(perform(editorActions.id("Pin note"), ScreenInput.Press))
-        assertTrue(persistence.loadAll().single { it.id == noteId }.isPinned)
-        assertFalse(perform(editorActions.id("Add checklist"), ScreenInput.Press))
-        val pinned = requireNotNull(offer())
-        assertTrue(pinned.targets.any { it.label == "Unpin note" })
-        assertTrue(perform(pinned.id("Add checklist"), ScreenInput.Press))
-        placed = setOf(NotesScreenControl.ADD_ITEM)
-        assertTrue(perform(requireNotNull(offer()).id("List item"), ScreenInput.Press))
+        assertEquals(setOf("More options", "Add checklist"), editorActions.targets.map { it.label }.toSet())
+        val visit = requireNotNull(store.uiState.value.editor).visit
+        for ((label, pinned) in listOf("Pin note" to true, "Unpin note" to false)) {
+            store.setEditorMenuOpen(true)
+            val optionsCover = NotesScreenCover.Options(visit)
+            frames.coverChanged(optionsCover, true)
+            placedOptions = optionsCover
+            placed = editorButtons + NotesScreenControl.PIN
+            val menu = requireNotNull(offer())
+            assertEquals("notes-editor-options", menu.layer)
+            assertEquals(setOf("Close note options", label), menu.targets.map { it.label }.toSet())
+            placed = editorButtons
+            assertFalse(perform(menu.id(label), ScreenInput.Press))
+            assertEquals(listOf("Close note options"), requireNotNull(offer()).targets.map { it.label })
+            assertEquals(!pinned, persistence.loadAll().single { it.id == noteId }.isPinned)
+
+            placed = editorButtons + NotesScreenControl.PIN
+            val press = requireNotNull(offer()).id(label)
+            menuReceipt = CompletableDeferred()
+            val change = async(start = CoroutineStart.UNDISPATCHED) { perform(press, ScreenInput.Press) }
+            assertNull(offer())
+            assertFalse(change.isCompleted)
+            frames.coverChanged(optionsCover, false)
+            placedOptions = null
+            placed = editorButtons
+            menuReceipt.complete(frame())
+            assertTrue(change.await())
+            assertFalse(perform(press, ScreenInput.Press))
+            assertEquals(visit, store.uiState.value.editor?.visit)
+            assertEquals(noteId, store.uiState.value.editingNoteId)
+            assertEquals(pinned, persistence.loadAll().single { it.id == noteId }.isPinned)
+            assertEquals(otherNotes, persistence.loadAll().filterNot { it.id == noteId })
+            assertFalse(perform(editorActions.id("Add checklist"), ScreenInput.Press))
+        }
+        assertEquals(true, afterDraw(requireNotNull(offer()).id("Add checklist"), ScreenInput.Press) {
+            val first = requireNotNull(store.uiState.value.editingNote).checklist.first()
+            placed = setOf(NotesScreenControl.ADD_ITEM, NotesScreenControl.ChecklistField(first.id))
+        })
+        assertEquals(true, afterDraw(requireNotNull(offer()).id("List item"), ScreenInput.Press) {
+            val added = requireNotNull(store.uiState.value.editingNote).checklist.last()
+            placed = setOf(NotesScreenControl.ChecklistField(added.id))
+        })
         val checklist = persistence.loadAll().single { it.id == noteId }.checklist
         val unchecked = NotesScreenControl.ChecklistToggle(checklist[1].id, checked = false)
         val checked = unchecked.copy(checked = true)
@@ -740,7 +807,11 @@ class NotesLogicTest {
             setOf("Back" to "button", "Checklist item 2" to "field", "Check item 2" to "button"),
             drawnChecklist.targets.map { it.label to it.role }.toSet(),
         )
-        assertTrue(perform(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("Pack the adapter")))
+        assertNull(afterDraw(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("First draft")) {
+            placed = setOf(NotesScreenControl.BACK, NotesScreenControl.ChecklistField(checklist[0].id))
+        })
+        placed = checklistControls
+        assertEquals(true, afterDraw(requireNotNull(offer()).id("Checklist item 2"), ScreenInput.Fill("Pack the adapter")))
         assertFalse(perform(drawnChecklist.id("Check item 2"), ScreenInput.Press))
         drawnToggle = checked
         assertTrue(perform(requireNotNull(offer()).id("Check item 2"), ScreenInput.Press))
@@ -770,9 +841,10 @@ class NotesLogicTest {
         assertNull(store.uiState.value.editingNoteId)
         assertEquals(settled, persistence.loadAll().single { it.id == noteId })
         placed = setOf(NotesScreenControl.NEW_NOTE)
-        assertTrue(perform(requireNotNull(offer()).id("New note"), ScreenInput.Press))
+        assertEquals(true, afterDraw(requireNotNull(offer()).id("New note"), ScreenInput.Press) {
+            placed = setOf(NotesScreenControl.BACK)
+        })
         val blankId = requireNotNull(store.uiState.value.editingNoteId)
-        placed = setOf(NotesScreenControl.BACK)
         assertFalse(perform(registeredBack.id("Back"), ScreenInput.Press))
         assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
         assertFalse(persistence.loadAll().any { it.id == blankId })

@@ -150,11 +150,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private val inFullscreen = MutableStateFlow(false)
 
     private val displayedState = MutableStateFlow<BrowserUiState?>(null)
-    private val tabCards = ScreenPlacements(Unit) { currentScreen() }
+    private val sheetRows = ScreenPlacements(BrowserSheet.NONE) { currentScreen() }
     private val screenFrames = BrowserScreenFrames(
-        visibleTabs = {
+        visibleRows = { sheet ->
             val bottom = rowViewportBottom()
-            tabCards.visible(Unit) { _, bounds -> bounds.bottom <= bottom }
+            sheetRows.visible(sheet) { _, bounds -> bounds.bottom <= bottom }
         },
         retainedPage = { if (pageSharing.permitsSelection(it)) webViewPool.retainedPage(it) else null },
     )
@@ -298,7 +298,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
-                    tabCards = tabCards,
+                    sheetRows = sheetRows,
                     onPageDrawn = screenFrames::pageDrawn,
                     onHomeQueryChange = store::updateHomeQuery,
                     onHomePlaced = { tab, pill, visible ->

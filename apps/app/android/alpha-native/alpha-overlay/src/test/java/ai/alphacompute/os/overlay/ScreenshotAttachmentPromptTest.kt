@@ -1,10 +1,13 @@
 package ai.alphacompute.os.overlay
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachment
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import kotlinx.coroutines.runBlocking
@@ -84,6 +87,10 @@ class ScreenshotAttachmentPromptTest {
         }
         assertNotNull(stepped)
         assertEquals(80, stepped!!.size)
+        val screenshot = ScreenshotAttachmentCodec.encodeWithinBudget { quality ->
+            ByteArray(if (quality == 85) 796_540 else 180 * 1024)
+        }
+        assertEquals(180 * 1024, screenshot?.size)
 
         val impossible = ScreenshotAttachmentCodec.encodeWithinBudget(maxRawBytes = 10) { ByteArray(50) }
         assertNull(impossible)
@@ -316,6 +323,30 @@ class ScreenshotAttachmentPromptTest {
         assertEquals(1, settled.turns.size)
         assertEquals(1, settled.turns.single().attachments.size)
         assertEquals("That screenshot shows a flight confirmation.", settled.turns.single().answer)
+
+        val typed = attached.copy(composerText = "Compare these")
+        assertTrue(typed.canAddSavedScreenshot)
+        val loading = typed.copy(screenshotRead = AlphaIntentUriGrants.SavedScreenshots(ScreenshotAttachmentCodec.MAX_ATTACHMENTS))
+        val editor = OwnerComposerVisit()
+        assertEquals(loading, editor.edit(loading, "not accepted while waiting"))
+        val owner = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}"""))
+        val decoding = AssistSheetReducer.setBrokerConnected(loading, true)
+        assertEquals("typed during decode", editor.edit(decoding, "typed during decode", owner).composerText)
+        assertFalse(loading.canSendPrompt)
+        assertFalse(loading.canSwitchChat)
+        assertFalse(loading.canSendDictation)
+        assertNull(AssistSheetReducer.beginSubmission(loading))
+        val second = sampleAttachment("shot-2", "content://media/external/images/media/43")
+        val ready = AssistSheetReducer.attachScreenshots(loading, listOf(second, second)).copy(screenshotRead = null)
+        assertEquals("Compare these", ready.composerText)
+        assertTrue(ready.turns.isEmpty())
+        assertTrue(ready.canSendPrompt)
+        val compared = runBlocking {
+            AssistSheetReducer.executeChatTurn(ready, fakeTransport, rawPrompt = ready.composerText)
+        }
+        assertEquals("Compare these", capturedPrompt)
+        assertEquals(listOf(shot, second), compared.turns.single().attachments)
+        assertEquals(2, capturedImages.size)
 
         val failingTransport = object : OverlayChatTransport {
             override suspend fun sendChat(

@@ -41,7 +41,7 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
     return cleanup;
   }, [layerRef]);
   return (
-    <div className="pointer-events-none absolute inset-0"
+    <div className="pointer-events-none absolute inset-0" data-screen-backdrop=""
       data-alpha-suite-layer={thinClose !== undefined || items.some(({ thin }) => thin !== undefined) ? "browser-menu" : undefined}>
       <button ref={thinClose?.ref} type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose}
         data-alpha-suite-control={thinClose?.returnTo}
@@ -49,6 +49,8 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
       <div
         ref={panelRef}
         role="dialog"
+        data-screen-scrollport=""
+        data-state="open"
         aria-label="Browser menu"
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -68,6 +70,7 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
           </p>
         ) : (
           <button key={item.name ?? item.label} ref={item.thin?.ref} type="button" aria-label={item.name ?? item.label} disabled={item.disabled} onClick={item.onSelect}
+            data-screen-fully-visible=""
             data-alpha-suite-control={item.thin?.layer}
             className={cn(focusRing, "flex min-h-12.5 shrink-0 items-center gap-3.5 rounded-action px-3.5 text-left text-base transition-colors duration-fast ease-standard motion-reduce:transition-none active:bg-accent disabled:opacity-45 [&_svg:not([class*='size-'])]:size-5 [&_svg]:shrink-0")}>
             <span aria-hidden className="flex shrink-0">{item.icon}</span>{item.label}

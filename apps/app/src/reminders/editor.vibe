@@ -3,7 +3,7 @@ import type { ReminderItemRecord } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Machine as Desk, morningMinute } from "../../gen/app__reminders.effect.vibe"
 import * as Editor from "../../gen/app__reminders__editor.effect.vibe"
-import { contained, fieldsOf, filledStore, reacting, started, together, withoutFields } from "../runtime/index.vibe"
+import { contained, fieldsOf, filledStore, fresh, reacting, started, together, withoutFields } from "../runtime/index.vibe"
 import { civilDateAt, civilDayFromString, formatCivilDate, reminderRecurrences } from "./recurrence.ts"
 import { EditorDraftShelf, type ReminderEditorFields, RemindersNowShelf, RemindersShelf, blankEditorFields } from "./shelf.vibe"
 import { DEFAULT_LIST_ID } from "./store.ts"
@@ -14,6 +14,8 @@ const draftKey = "alpha.reminders.editorDraft@1"
 
 const DraftSchema = Schema.fromJsonString(Schema.Struct({
   itemId: Schema.NullOr(Schema.String),
+  creationId: Schema.optionalKey(Schema.String),
+  draftBase: Schema.optionalKey(Schema.Int),
   title: Schema.String,
   notes: Schema.String,
   listId: Schema.String,
@@ -43,14 +45,27 @@ function fieldsFromItem(item: ReminderItemRecord): ReminderEditorFields {
 /** Persist the current draft fields in `KeyValueStore` for restart recovery. */
 effect function persistEditorDraft(fields: ReminderEditorFields): void!!(KeyValueStore.KeyValueStore | EditorDraftShelf) {
   ;(try EditorDraftShelf).shelf.set(fields)
-  const serialized = Effect.try(() => JSON.stringify(fields)) catch () => undefined
+  const serialized = Effect.try(() => JSON.stringify(withoutFields(fields, ["screenOwner"]))) catch () => undefined
   if (serialized !== undefined) try ignore((try KeyValueStore.KeyValueStore).set(draftKey, serialized))
 }
 
 /** Clear any saved draft fields from `KeyValueStore`. */
-export effect function clearPersistedDraft(): void!!(KeyValueStore.KeyValueStore | EditorDraftShelf) {
+effect function clearPersistedDraft(): void!!(KeyValueStore.KeyValueStore | EditorDraftShelf) {
   ;(try EditorDraftShelf).shelf.reset()
   try ignore((try KeyValueStore.KeyValueStore).remove(draftKey))
+}
+
+/** Bind a continuing draft to the resident row even if the agent kept the row but refused its alert. */
+export effect function settleReminderDraft(saved: ReminderItemRecord, confirmed: boolean): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+  const editor = try Editor.Machine
+  const settled = editor.send(confirmed ? { type: "landed" } : { type: "reopen" }) catch () => undefined
+  if (settled === undefined || (try editor.get()) !== settled) return
+  if (!settled.open) {
+    try clearPersistedDraft()
+    return
+  }
+  const latest = (try EditorDraftShelf).shelf.snapshot()
+  try persistEditorDraft({ ...latest, itemId: saved.id, revision: saved.revision, draftBase: settled.draft.base })
 }
 
 /** Close the editor page cleanly and discard any persisted draft in `KeyValueStore`. */
@@ -94,19 +109,24 @@ effect function resolveConflictDraft(
   if (!allowed) return false
   try contained(editor.send({ type: kind }), kind === "keepMine" ? "keeping local reminder edits" : "taking saved reminder changes")
   const current = (try EditorDraftShelf).shelf.snapshot()
-  const latest = current.itemId !== null ? (try RemindersShelf).store.findItem(current.itemId) : undefined
+  const id = current.itemId ?? current.creationId
+  const latest = id === undefined ? undefined : (try RemindersShelf).store.findItem(id)
   if (latest !== undefined) try persistEditorDraft(resolve(current, latest))
   return true
 }
 
 /** Resolve an editor save conflict by keeping the owner's local edits on top of the latest revision. */
 export effect function keepMineReminderDraft(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
-  return try resolveConflictDraft("keepMine", (current, latest) => ({ ...current, revision: latest.revision }))
+  return try resolveConflictDraft("keepMine", (current, latest) => ({ ...current, itemId: latest.id, revision: latest.revision, draftBase: latest.revision }))
 }
 
 /** Resolve an editor save conflict by reloading the latest saved reminder fields. */
 export effect function takeSavedReminderDraft(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
-  return try resolveConflictDraft("takeSaved", (_current, latest) => fieldsFromItem(latest))
+  return try resolveConflictDraft("takeSaved", (current, latest) => ({
+    ...fieldsFromItem(latest),
+    ...(current.screenOwner === undefined ? {} : { screenOwner: current.screenOwner }),
+    ...(current.creationId === latest.id ? { creationId: latest.id } : {}),
+  }))
 }
 
 // spec/app/reminders/editor.md, "Editing any field marks the draft edited and keeps the time and repeat dependent on a date"
@@ -135,14 +155,25 @@ export effect function selectReminderDraftList(id: string, current?: () => boole
   return closed ?? (chosen === before ? undefined : chosen)
 }
 
-/** Apply field edits to the active draft: shown at once, then the verified Editor machine advanced and the draft persisted. A time set with no date dates it today. */
-export effect function updateEditorDraft(patch: Partial<Omit<ReminderEditorFields, "listId">>): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersNowShelf) {
-  const draftShelf = (try EditorDraftShelf).shelf
+type DraftPatch = Partial<Omit<ReminderEditorFields, "screenOwner" | "listId" | "creationId" | "itemId" | "revision" | "draftBase">>
+
+export effect function updateEditorDraft(patch: DraftPatch): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersNowShelf) {
   const today = formatCivilDate(civilDateAt((try RemindersNowShelf).shelf.snapshot()))
-  const prev = draftShelf.snapshot()
+  const edit = prepareEditorEdit((try EditorDraftShelf).shelf.snapshot(), patch, today)
+  try edit.apply
+}
+
+/** Bind one edit and its exact resulting draft to the form that prepared it. A time set with no date dates it today. */
+export function prepareEditorEdit(prev: ReminderEditorFields, patch: DraftPatch, today: string) {
   const merged: ReminderEditorFields = { ...prev, ...patch }
   const datedByTime = merged.dueDate === null && merged.dueMinute !== null
   const next: ReminderEditorFields = datedByTime ? { ...merged, dueDate: today, alertMinutes: merged.alertMinutes ?? 0 } : merged
+  return { next, apply: applyEditorEdit(prev, patch, next) }
+}
+
+effect function applyEditorEdit(prev: ReminderEditorFields, patch: DraftPatch, next: ReminderEditorFields): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+  const draftShelf = (try EditorDraftShelf).shelf
+  if (draftShelf.snapshot() !== prev) return
   draftShelf.set(next)
   const editor = try Editor.Machine
   if (patch.title !== undefined && patch.title !== prev.title) {
@@ -190,7 +221,7 @@ export effect function updateEditorDraft(patch: Partial<Omit<ReminderEditorField
     const state = try editor.get()
     if (Editor.canEditDetails(state)) try contained(editor.send({ type: "editDetails" }), "marking draft dirty")
   }
-  try persistEditorDraft(next)
+  if (draftShelf.snapshot() === next) try persistEditorDraft(next)
 }
 
 /** Open the editor for a new reminder in `listId` with an optional preset due date. */
@@ -201,12 +232,15 @@ export effect function beginNewReminder(
   const editor = try Editor.Machine
   const store = (try RemindersShelf).store
   const listSpecId = Math.max(1, store.specIdForList(listId))
+  const { source } = store.snapshot()
   const cur = try editor.get()
-  if (cur.open && Editor.canClose(cur)) try contained(editor.send({ type: "close" }), "closing previous editor")
-  try contained(editor.send({ type: "openNew", listId: listSpecId }), "opening new reminder editor")
+  if (cur.open && !(try closeReminderEditor())) return
+  if (!(try contained(editor.send({ type: "openNew", listId: listSpecId }), "opening new reminder editor"))) return
   const presetDueDate = presets.dueDate ?? null
   const initial: ReminderEditorFields = {
     ...blankEditorFields(listId),
+    ...(typeof source === "object" ? { screenOwner: source.owner } : {}),
+    creationId: `rem_${fresh()}`,
     dueDate: presetDueDate,
   }
   if (presetDueDate !== null) {
@@ -223,6 +257,7 @@ export effect function beginEditReminder(item: ReminderItemRecord, current?: () 
   const cur = try editor.get()
   if (cur.open && (current !== undefined || !(try closeReminderEditor()))) return false
   const itemSpecId = store.specIdForItem(item.id)
+  const { source } = store.snapshot()
   if (itemSpecId <= 0) return false
   const listSpecId = current === undefined ? Math.max(1, store.specIdForList(item.listId)) : store.snapshot().listSpecIds.get(item.listId)
   if (listSpecId === undefined || listSpecId <= 0) return false
@@ -249,7 +284,7 @@ export effect function beginEditReminder(item: ReminderItemRecord, current?: () 
       && live?.revision === item.revision && live.listId === item.listId && !snapshot.hiddenIds.has(item.id)
   }) catch () => undefined
   if (opened === undefined) return false
-  try persistEditorDraft(fieldsFromItem(item))
+  try persistEditorDraft({ ...fieldsFromItem(item), ...(typeof source === "object" ? { screenOwner: source.owner } : {}) })
   return true
 }
 
@@ -258,7 +293,11 @@ const restoredDraft = started(effect {
   const raw = (try KeyValueStore.KeyValueStore).get(draftKey) catch () => undefined
   if (raw === undefined) return
   const decoded = Schema.decodeUnknownOption(DraftSchema)(raw)
-  if (Option.isSome(decoded)) draftShelf.set(decoded.value)
+  if (Option.isSome(decoded)) {
+    const fields = decoded.value
+    if (fields.itemId === null && fields.creationId === undefined) try persistEditorDraft({ ...fields, creationId: `rem_${fresh()}` })
+    else draftShelf.set(fields)
+  }
 }, "restoring reminder editor draft")
 
 // spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"

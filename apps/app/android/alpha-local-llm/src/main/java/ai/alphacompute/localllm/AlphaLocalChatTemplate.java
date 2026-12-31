@@ -13,6 +13,9 @@ import org.json.JSONObject;
  * Pure-JVM prompt formatter and structured tool-call parser for Gemma 4 and Qwen 3.5 local GGUF models.
  */
 public final class AlphaLocalChatTemplate {
+    private static final String MEDIA_MARKER = "<__media__>";
+    private static final Pattern MODEL_DELIMITER = Pattern.compile(
+        "<(?=\\||[A-Za-z_]+\\|>|(?:__media__|bos|eos|pad|unk|start_of_turn|end_of_turn|/?think|/?tool_call)>)");
     private static final Pattern PRIVATE_CHANNEL = Pattern.compile("<\\|channel>[\\s\\S]*?(?:<channel\\|>|\\z)");
     private static final Pattern GEMMA_THOUGHT = Pattern.compile("<\\|thought\\|?>[\\s\\S]*?(?:<\\|?thought\\|?>|\\z)");
     private static final Pattern QWEN_THINK = Pattern.compile("<think>[\\s\\S]*?(?:</think>|\\z)");
@@ -141,6 +144,15 @@ public final class AlphaLocalChatTemplate {
             return formatQwenPrompt(safeMessages, safeTools);
         }
         return formatGemma4Prompt(safeMessages, safeTools);
+    }
+
+    static String formatImagePrompt(String family, String question) {
+        String text = question == null || question.isBlank() ? "Describe this image." : question;
+        if (text.indexOf('\0') >= 0 || !java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(text)) {
+            throw new IllegalArgumentException("Invalid image question");
+        }
+        String literal = MODEL_DELIMITER.matcher(text).replaceAll("&lt;");
+        return formatPrompt(family, List.of(ChatMessage.of("user", MEDIA_MARKER + "\n" + literal)), List.of());
     }
 
     private static String formatGemma4Prompt(List<ChatMessage> messages, List<ToolSpec> tools) {

@@ -556,6 +556,12 @@ const HOME_BACK_ONLY_RES = "bool/config_alpha_home_back_only";
 const HOME_HANDLE_DARK_RES = "color/navigation_bar_home_handle_dark_color";
 const HOME_HANDLE_LIGHT_RES = "color/navigation_bar_home_handle_light_color";
 const SCREENSHOT_ACTION_ENABLED_RES = "bool/config_alpha_screenshot_action_enabled";
+const SCREENSHOT_HANDOFF = [
+  "ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT",
+  "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE",
+  "ai.alphacompute.extra.SCREENSHOT_CLAIM",
+  "ai.alphacompute.extra.SCREENSHOT_AT",
+] as const;
 const TRANSPARENT_COLOR = "#00000000";
 const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
 const KEYBOARD_CONTACTS_NOTICE_RES = "string/important_notice_suggest_contact_names";
@@ -869,7 +875,12 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
       problems.push(`Launcher3 ${HOME_BACK_ONLY_RES} is ${homeBack ?? "unread"}, not true (Monolithic Home/Back-only gestures)`);
     }
   }
-  const systemUi = SYSTEM_UI_APKS.find((rel) => existsSync(join(out, rel)));
+  const systemUis = SYSTEM_UI_APKS.filter((rel) => existsSync(join(out, rel)));
+  if (screenshotActionRead && systemUis.length !== 1) {
+    problems.push("The screenshot handoff needs exactly one SystemUI package");
+    return problems;
+  }
+  const [systemUi] = systemUis;
   if (systemUi !== undefined) {
     const handle = yield* os.appliedResources({
       out, aapt2, target: "com.android.systemui", base: systemUi,
@@ -887,14 +898,17 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
       const actionEnabled = actionEntry?.layers.at(-1)?.value ?? actionEntry?.base;
       if (actionEnabled !== "true") {
         problems.push(`SystemUI ${SCREENSHOT_ACTION_ENABLED_RES} is ${actionEnabled ?? "unread"}, not true (screenshot Add to chat action)`);
+      } else {
+        const missing = yield* attempt(() => missingDexString(join(out, systemUi), SCREENSHOT_HANDOFF));
+        if (missing) problems.push(`SystemUI is missing its screenshot handoff (${missing})`);
       }
     }
   }
   return problems;
 });
 
-/** A migration preference is an ASCII DEX string, with a one-byte length and a zero terminator. */
-function missingMigrationKey(apk: string, keys: readonly [string, ...string[]]) {
+/** Checks short ASCII DEX strings with a one-byte length and a zero terminator. */
+function missingDexString(apk: string, keys: readonly [string, ...string[]]) {
   const dex = execFileSync("unzip", ["-Z1", apk], { encoding: "utf8", maxBuffer: 8 << 20 })
     .split("\n").filter(name => /^classes\d*\.dex$/.test(name));
   const names = new Set(dex);
@@ -926,7 +940,7 @@ const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* 
         problems.push(`Pixel ${migration.name} must be the enabled ${migration.packageName} package`);
         continue;
       }
-      const missing = missingMigrationKey(apk, migration.keys);
+      const missing = missingDexString(apk, migration.keys);
       if (missing) {
         problems.push(`Pixel ${migration.name} is missing its settings migration (${missing})`);
       }

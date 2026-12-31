@@ -210,7 +210,9 @@ class AndroidPlatformCloudProbe(
 
 sealed interface CloudCallResult<out T> {
     data class Ok<T>(val value: T) : CloudCallResult<T>
-    data object ReauthRequired : CloudCallResult<Nothing>
+    sealed interface AccessDenied : CloudCallResult<Nothing>
+    data object ReauthRequired : AccessDenied
+    data object SignInRequired : AccessDenied
     data class Offline(val reason: String) : CloudCallResult<Nothing>
     data class Failed(val reason: String, val unconfirmed: Boolean = false) : CloudCallResult<Nothing>
 }
@@ -232,6 +234,9 @@ class InboxCloudClient(
             ),
         )
         if (listResp == null) return CloudCallResult.Offline("Could not reach Alpha Cloud")
+        if (listResp.status == 0 && listResp.bodyJson.isEmpty() && listResp.errorCode == "sign-in-required") {
+            return CloudCallResult.SignInRequired
+        }
         if (listResp.isReauthError) return CloudCallResult.ReauthRequired
         if (listResp.isSuccess) return CloudCallResult.Ok(InboxJsonCodec.parseAccounts(listResp.bodyJson) ?: return unknown)
         if (listResp.status == 0 || listResp.errorCode == "network") return CloudCallResult.Offline("Offline")
