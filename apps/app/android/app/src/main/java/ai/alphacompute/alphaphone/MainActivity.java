@@ -63,6 +63,7 @@ public class MainActivity extends BridgeActivity {
  private static boolean handoffUnavailable;
  private static int unansweredFrontStarts;
  private boolean homeTask;
+ private final Object screenshotHost = new Object();
  private boolean handingOff;
  private boolean webViewEnded;
  private NoWebViewScreen webViewFailure;
@@ -105,6 +106,7 @@ public class MainActivity extends BridgeActivity {
  }
 
  static void notifyCredentialRetired() {
+  PendingScreenshotHandoff.clear();
   notifyPage(AlphaIpcContract.CREDENTIAL_RETIRED_SCRIPT);
  }
 
@@ -123,14 +125,14 @@ public class MainActivity extends BridgeActivity {
  }
 
  /** Launches {@link MainActivity} into a nonce-verified screenshot intake handoff. */
- public static boolean openScreenshotIntake(Context source, String nonce) {
-  if (source == null || nonce == null || nonce.isEmpty()) return false;
+ static boolean openScreenshotIntake(Context source, ArrayList<String> nonces) {
+  if (nonces.isEmpty() || nonces.size() > PendingScreenshotHandoff.MAX_IMAGES) return false;
   MainActivity live = AlphaPage.launcher();
   Intent target = (live != null && live.isViewTask()
     ? new Intent().setComponent(live.getComponentName()).setData(live.getIntent().getData()).addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
     : new Intent(source, MainActivity.class))
     .setAction(PendingScreenshotHandoff.ACTION_INTERNAL_INTAKE)
-    .putExtra(PendingScreenshotHandoff.EXTRA_INTERNAL_NONCE, nonce)
+    .putStringArrayListExtra(PendingScreenshotHandoff.EXTRA_INTERNAL_NONCE, nonces)
     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
   try {
    source.startActivity(target);
@@ -143,9 +145,13 @@ public class MainActivity extends BridgeActivity {
  private boolean receiveScreenshotIntake(Intent intent) {
   if (intent == null || !PendingScreenshotHandoff.ACTION_INTERNAL_INTAKE.equals(intent.getAction())) return false;
   try {
-   String nonce = intent.getStringExtra(PendingScreenshotHandoff.EXTRA_INTERNAL_NONCE);
-   if (PendingScreenshotHandoff.verifyNonce(nonce) && AlphaAssistActivity.unlocked(this)) {
-    notifyScreenshotIntake();
+   var nonces = intent.getStringArrayListExtra(PendingScreenshotHandoff.EXTRA_INTERNAL_NONCE);
+   if (nonces == null || nonces.size() > PendingScreenshotHandoff.MAX_IMAGES) return true;
+   if (!AlphaAssistActivity.unlocked(this)) nonces.forEach(PendingScreenshotHandoff::clearIfNonce);
+   else {
+    boolean ready = false;
+    for (String nonce : nonces) ready |= PendingScreenshotHandoff.verifyNonce(nonce, screenshotHost);
+    if (ready) notifyScreenshotIntake();
    }
   } catch (RuntimeException foreignExtras) {
    return true;
@@ -258,6 +264,9 @@ public class MainActivity extends BridgeActivity {
 
  @Override public void onCreate(Bundle state) {
   if (isViewTask()) {
+   if (receiveScreenshotIntake(getIntent())) {
+    setIntent(new Intent().setComponent(getComponentName()).setData(getIntent().getData()));
+   }
    super.onCreate(null);
    holdPageHere();
    return;
@@ -630,6 +639,7 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override public void onDestroy() {
+  PendingScreenshotHandoff.release(screenshotHost);
   tearDown();
   if (hostsPage()) AlphaPage.hostDestroyed(this);
   super.onDestroy();
@@ -668,6 +678,9 @@ public class MainActivity extends BridgeActivity {
 
  boolean isAssistantSurface() { return assistantVisit() != 0; }
  long composerVisit() { return composerVisit.get(); }
+ PendingScreenshotHandoff.Window screenshotWindow() {
+  return new PendingScreenshotHandoff.Window(screenshotHost, composerVisit());
+ }
 
  void setVolumeShutter(boolean enabled) { volumeShutter = enabled; }
 
@@ -692,9 +705,9 @@ public class MainActivity extends BridgeActivity {
 
  @Override protected void onNewIntent(Intent intent) {
   if (isViewTask()) {
+   if (receiveScreenshotIntake(intent)) return;
    super.onNewIntent(intent);
    receiveTextAsk(intent);
-   receiveScreenshotIntake(intent);
    return;
   }
   AlphaAgentNoticesPlugin.opened(this, intent);

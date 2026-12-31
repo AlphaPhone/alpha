@@ -20,7 +20,11 @@ export interface RingingBannerState {
 
 /** Editable field payload kept beside the verified Editor draft machine. */
 export interface ReminderEditorFields {
+  readonly screenOwner?: number
   readonly itemId: string | null
+  readonly creationId?: string
+  /** The draft advances once per save. Linking a scheduled task can also advance the resident revision. */
+  readonly draftBase?: number
   readonly title: string
   readonly notes: string
   readonly listId: string

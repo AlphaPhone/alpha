@@ -132,7 +132,7 @@ class AssistantScreenLayoutTest {
         for (busy in listOf(
             shown.copy(composerText = " "), shown.copy(attachedScreenshots = listOf(shot)),
             shown.copy(replyingToTurn = choiceTurn), shown.copy(editingTurn = choiceTurn),
-            shown.copy(noticePage = page), shown.copy(isSending = true), shown.copy(attachmentRead = 1L),
+            shown.copy(noticePage = page), shown.copy(isSending = true), shown.copy(attachmentRead = AttachmentRead()),
             shown.copy(voiceInput = AssistantVoiceInput(VoiceCaptureMode.MANUAL_INPUT_ONLY)),
             shown.copy(readingAloudTurnId = choiceTurn.id), shown.copy(isRuntimeSheetOpen = true),
         )) assertFalse(busy.canAnswer(choiceTurn))

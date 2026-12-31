@@ -204,7 +204,7 @@ const LOOK = String.raw`(prompt, known, draft, action, id) => {
   const result = picker?.querySelector('[data-screen-label="Add city in result position 1"]:enabled');
   const title = picker?.querySelector("h2");
   const citySearch = city && seen(title) && name(title) === "Add city" && (city.value === "" ? picker.querySelector("[data-alpha-clock-city-catalog]")
-    : prompt.includes(city.value) && seen(result) && [...result.querySelectorAll("span")].some((part) => seen(part) && part.textContent === city.value)) ? city.value : undefined;
+    : matched && input === city && seen(result) && [...result.querySelectorAll("span")].some((part) => seen(part) && part.textContent === city.value)) ? city.value : undefined;
   const marks = { "data-alpha-camera-root": "Camera", "data-alpha-browser-page": "Browser", "data-alpha-phone-tab": "Phone", "data-alpha-messages-composer": "Messages", "data-alpha-telegram-list": "Telegram", "data-alpha-telegram-conversation": "Telegram", "data-alpha-telegram-auth": "Telegram", "data-alpha-slack-list": "Slack", "data-alpha-slack-conversation": "Slack" };
   const marked = [...new Set(Object.entries(marks).filter(([attribute]) => all("[" + attribute + "]").length > 0).map(([, view]) => view))];
   const chips = {};

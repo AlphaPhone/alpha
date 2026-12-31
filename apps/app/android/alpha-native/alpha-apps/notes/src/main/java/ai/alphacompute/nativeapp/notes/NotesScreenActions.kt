@@ -122,8 +122,9 @@ internal class NotesScreenFrames(
             editor != null && placedCover != null && covers.singleOrNull() === placedCover &&
                 editor.visit === placedCover.visit && placedCover.shows(editor) -> buildSet {
                     add(placedCover.close)
-                    if (placedCover is NotesScreenCover.Options && NotesScreenControl.MOVE_MENU in placed) {
-                        add(NotesScreenControl.MOVE_MENU)
+                    if (placedCover is NotesScreenCover.Options) {
+                        if (NotesScreenControl.PIN in placed) add(NotesScreenControl.PIN)
+                        if (NotesScreenControl.MOVE_MENU in placed) add(NotesScreenControl.MOVE_MENU)
                     }
                 }
             covers.isNotEmpty() -> null
@@ -227,8 +228,45 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         if (state.editor.menuOpen) {
             return ScreenSurface("notes", "notes-editor-options", buildList {
                 add(ScreenControl.Button(NotesScreenControl.CLOSE_OPTIONS.label) { changeOptions(frame, false) })
+                if (NotesScreenControl.PIN in visible) {
+                    add(ScreenControl.Button(pinNoteLabel(note.isPinned)) {
+                        if (uiState.value !== state) return@Button false
+                        setEditorMenuOpen(false)
+                        val closed = uiState.value
+                        if (closed.editor?.menuOpen != false || closed.editor.visit !== state.editor.visit ||
+                            closed.editingNote !== note
+                        ) return@Button false
+                        if (runCatching { togglePin(note.id) }.isFailure) return@Button null
+                        val updated = uiState.value
+                        if (updated.editor?.visit !== state.editor.visit || updated.editingNoteId != note.id ||
+                            updated.editingNote?.isPinned != !note.isPinned
+                        ) return@Button null
+                        if (frame.confirmsControl(updated, NotesScreenControl.MORE_OPTIONS)) true else null
+                    })
+                }
                 if (NotesScreenControl.MOVE_MENU in visible) add(move)
             })
+        }
+        fun editorField(
+            target: NotesScreenControl,
+            label: String,
+            read: (NoteEntry) -> String?,
+            edit: (String) -> NotesUiState,
+        ) = ScreenControl.Field(label, multiline = true) { value ->
+            if (uiState.value !== state) return@Field false
+            val updated = runCatching { edit(value) }.getOrNull() ?: return@Field null
+            val shown = updated.editingNote
+            if (updated.editor?.visit !== state.editor.visit || shown?.id != note.id || read(shown) != value) return@Field null
+            if (frame.confirmsControl(updated, target) && uiState.value === updated) true else null
+        }
+        fun addRow(label: String) = ScreenControl.Button(label) {
+            if (uiState.value !== state) return@Button false
+            if (runCatching { addToChecklist(note.id) }.isFailure) return@Button null
+            val updated = uiState.value
+            val shown = updated.editingNote
+            if (updated.editor?.visit !== state.editor.visit || shown?.id != note.id) return@Button null
+            val added = shown.checklist.getOrNull(note.checklist.size) ?: return@Button null
+            if (frame.confirmsControl(updated, NotesScreenControl.ChecklistField(added.id))) true else null
         }
         val controls = buildList {
             if (NotesScreenControl.BACK in visible) {
@@ -242,41 +280,25 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             }
             if (NotesScreenControl.MOVE_CHIP in visible && state.folderFor(note) != null) add(move)
             if (NotesScreenControl.TITLE in visible) {
-                add(ScreenControl.Field(NotesScreenControl.TITLE.label, multiline = true) { value ->
-                    updateNoteTitle(note.id, value)
-                    uiState.value.editingNote?.title == value
+                add(editorField(NotesScreenControl.TITLE, NotesScreenControl.TITLE.label, NoteEntry::title) {
+                    updateNoteTitle(note.id, it)
                 })
             }
             if (NotesScreenControl.BODY in visible && note.showsBodyEditor) {
-                add(ScreenControl.Field(NotesScreenControl.BODY.label, multiline = true) { value ->
-                    updateNoteBody(note.id, value)
-                    uiState.value.editingNote?.body == value
+                add(editorField(NotesScreenControl.BODY, NotesScreenControl.BODY.label, NoteEntry::body) {
+                    updateNoteBody(note.id, it)
                 })
             }
-            if (NotesScreenControl.PIN in visible) {
-                add(ScreenControl.Button(pinNoteLabel(note.isPinned)) {
-                    togglePin(note.id)
-                    uiState.value.editingNote?.isPinned == !note.isPinned
-                })
-            }
-            if (note.canAddChecklist && NotesScreenControl.CHECKLIST in visible) {
-                add(ScreenControl.Button(NotesScreenControl.CHECKLIST.label) {
-                    addToChecklist(note.id)
-                    uiState.value.editingNote?.checklist?.size?.let { it > note.checklist.size } == true
-                })
-            }
-            if (NotesScreenControl.ADD_ITEM in visible && note.checklist.isNotEmpty()) {
-                add(ScreenControl.Button(NotesScreenControl.ADD_ITEM.label) {
-                    addChecklistItem(note.id)
-                    uiState.value.editingNote?.checklist?.size == note.checklist.size + 1
-                })
+            if (note.canAddChecklist && NotesScreenControl.CHECKLIST in visible) add(addRow(NotesScreenControl.CHECKLIST.label))
+            if (note.canAddChecklist && NotesScreenControl.ADD_ITEM in visible && note.checklist.isNotEmpty()) {
+                add(addRow(NotesScreenControl.ADD_ITEM.label))
             }
             note.checklist.forEachIndexed { index, item ->
-                if (NotesScreenControl.ChecklistField(item.id) in visible) {
-                    add(ScreenControl.Field(checklistItemLabel(index), multiline = true) { value ->
-                        updateChecklistItemText(note.id, item.id, value)
-                        uiState.value.editingNote?.checklist?.firstOrNull { it.id == item.id }?.text == value
-                    })
+                val field = NotesScreenControl.ChecklistField(item.id)
+                if (field in visible) {
+                    add(editorField(field, checklistItemLabel(index), { edited ->
+                        edited.checklist.getOrNull(index)?.takeIf { it.id == item.id }?.text
+                    }) { updateChecklistItemText(note.id, item.id, it) })
                 }
                 val toggle = NotesScreenControl.ChecklistToggle(item.id, item.checked)
                 if (toggle in visible) {
@@ -293,7 +315,8 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         }
         val tints = NoteTint.entries.mapNotNull { tint ->
             val control = NotesScreenControl.Tint(tint)
-            if (control !in visible || tint == note.tint) null
+            if (control !in visible) null
+            else if (tint == note.tint) ScreenControl.SelectedOption(control.label)
             else ScreenControl.Button(control.label) {
                 if (runCatching { setNoteTint(note.id, tint) }.isFailure) return@Button null
                 val updated = uiState.value
@@ -365,7 +388,8 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         if (!state.showsSearch && NotesScreenControl.NEW_NOTE in visible) {
             add(ScreenControl.Button(NotesScreenControl.NEW_NOTE.label) {
                 val created = createNote()
-                uiState.value.editingNoteId == created
+                val opened = uiState.value
+                if (opened.editingNoteId == created && frame.confirmsControl(opened, NotesScreenControl.BACK)) true else null
             })
         }
         fun filter(label: String, folderId: String?) {

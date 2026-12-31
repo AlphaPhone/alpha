@@ -2388,6 +2388,14 @@ A second writer cannot start while a cancelled transfer is still stopping.
 A model that needs more memory stays available for removal. The phone
 does not activate it or open a new inference session with it.
 
+With Gemma 4 E2B installed and a local engine that supports images, the
+owner can download its image understanding file separately. The phone
+shows its size and progress, applies the same network and storage
+checks and verifies the completed file. Startup, a screenshot and a
+message never start this download. Removing only that file keeps the
+text model. Removing the model also removes its image file. The two
+transfers cannot race removal or activation.
+
 ```quint
 type Network = Unmetered | Metered
 pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, fitsRam: bool, ownerStopped: bool): bool =
@@ -2411,6 +2419,28 @@ Account ends a local mode the owner never chose once they are signed in to a
 plan with AI ([account session](../app/account/session.md), "Signed in to an
 account whose plan allows AI, a language model or voice the owner never
 chose runs on Alpha Cloud, and one the owner chose stays where they put it").
+
+When a local prompt needs shortening, the current screen keeps room
+alongside the owner's question and the available tools. Only the active
+turn's permitted screen and labels still present after masking can supply
+that context. Earlier screen descriptions do not carry forward. A list
+cut short is marked partial. These facts are data and give no authority
+to take an action.
+
+An unambiguous request for the visible choices, buttons, tabs or preset
+durations can be answered directly from the current verified labels, in
+screen order. An availability question excludes disabled controls. Missing
+matches and partial descriptions are reported honestly. An attachment or
+an accompanying instruction stays with the owner's full request.
+
+A local turn inspects an attached image at most once for the same owner's
+message and question. A question about a single picture can use that
+answer directly without another generation. The vision request contains
+the owner's question, without host instructions. If the phone cannot
+inspect an image it says so. A read of the current controls never reopens
+old images. Image inspection shares the remaining time of its turn.
+Stopping a request cancels its queued image inspection. An inspection
+already running cannot supply an answer to a cancelled or expired turn.
 
 If a waiting local text request expires, is cancelled or is interrupted
 before its turn, the phone leaves the model's stream untouched. An
@@ -2461,6 +2491,10 @@ that matches the open panel can name it. The phone gives this request no
 tools, field contents or previous screen. It checks the selection before
 showing an answer. A selection outside the offered list cannot introduce
 a new label, claim an action or change anything on screen.
+
+A request for a list of visible or available fields uses the verified
+field labels directly. It needs no model selection, including when the
+owner asks “What fields are visible here?”
 
 When the owner asks for field names or for a panel and its fields, only
 fields compete for space below the heading. A long list of result buttons

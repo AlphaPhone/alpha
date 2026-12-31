@@ -457,15 +457,15 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
       {editor}
     </section>
   );
-  const idleDetail = standalone && describesDetail && !describesHistory && canOpenSteps;
+  const idleDetail = describesDetail && canOpenSteps && (!standalone || !describesHistory);
   return (
-    <section {...(idleDetail && detailRef ? { ref: detailRef } : thin)} className="-mx-4 px-6">
+    <section {...(standalone && idleDetail && detailRef ? {} : thin)} ref={idleDetail ? detailRef : undefined} className="-mx-4 px-6">
       <h2 className="font-display text-display font-light wrap-anywhere">{row.title}</h2>
       {description !== "" && <p className="mt-3.5 text-lg leading-message text-pretty whitespace-pre-wrap break-words">{description}</p>}
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />
       <WorkflowSteps items={history.workflow?.steps ?? row.record.steps} />
       <Lifecycle runtime={runtime} row={row.number} owner={owner} title={row.title} unfinished={unfinished} interrupted={interrupted}
-        renameTarget={idleDetail ? history.workflow : undefined}
+        renameTarget={standalone && idleDetail ? history.workflow : undefined}
         status={status} editSteps={editor} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
       <RunControls runtime={runtime} row={row.number} owner={owner} title={row.title} />
       {runList}

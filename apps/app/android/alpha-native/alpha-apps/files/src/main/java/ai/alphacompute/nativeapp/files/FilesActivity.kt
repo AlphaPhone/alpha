@@ -127,6 +127,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         closePreview = ::closePreview,
         stepPage = ::stepPdfPage,
         scanDocument = ::launchDocumentScanner,
+        openDocument = ::launchSafPicker,
         newFolder = {
             if (store.uiState.value.atHome) {
                 store.openNewFolderFromHome()
@@ -483,6 +484,24 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         currentScreen()
     }
 
+    private fun visibleSelection(state: FilesUiState, rowBottom: Float): Set<String> {
+        var barTop = 0f
+        var statusTop = if (state.statusMessage == null) rowBottom else 0f
+        val rows = mutableMapOf<String, Float>()
+        val shown = placements.visible(FilesControlGroup.SELECTION) { label, bounds ->
+            when (label) {
+                FILES_SELECTION_BAR -> barTop = bounds.top
+                FILES_SELECTION_STATUS -> statusTop = bounds.top
+                else -> if (FilesRow.position(label) != null) rows[label] = bounds.bottom
+            }
+            true
+        }
+        val bottom = minOf(rowBottom, barTop, statusTop)
+        return shown.filterTo(mutableSetOf()) { label ->
+            label != FILES_SELECTION_BAR && label != FILES_SELECTION_STATUS && (rows[label]?.let { it <= bottom } ?: true)
+        }
+    }
+
     override fun currentScreen(): FilesScreenFrame? {
         val active = visit.value
         val frame = displayedState?.takeIf {
@@ -491,8 +510,12 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }?.let { state ->
             val group = state.controlGroup
             val rowBottom = rowViewportBottom()
-            val visible = placements.visible(group) { label, bounds ->
-                group !== FilesControlGroup.MAIN || FilesRow.position(label) == null || bounds.bottom <= rowBottom
+            val visible = when (group) {
+                FilesControlGroup.SELECTION -> visibleSelection(state, rowBottom)
+                FilesControlGroup.MAIN -> placements.visible(group) { label, bounds ->
+                    FilesRow.position(label) == null || bounds.bottom <= rowBottom
+                }
+                else -> placements.visible(group)
             }
             val ready = when (state.previewState) {
                 is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null && drawnBitmap === displayedBitmap

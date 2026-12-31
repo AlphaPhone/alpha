@@ -1100,6 +1100,28 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     expect(messages.after(dialog(choice))).toBe(false);
   }
   expect(messages.after(dialog(disabled, { number: "12345" }))).toBe(false);
+  const phone = "ai.alphacompute.native.phone";
+  const directory = liveNode("New contact") + liveNode("No contacts yet") + liveField("Search contacts &amp; places");
+  const matches = liveNode("New contact") + liveNode("No matching contacts") + liveNode("Clear search");
+  const searchContacts = liveStep("phone-contacts", 1);
+  expect(searchContacts.after(liveUi(phone, matches + liveField("Search contacts &amp; places", "Orchid")))).toBe(true);
+  expect(searchContacts.after(liveUi(phone, matches + liveField("Search contacts", "Orchid")))).toBe(false);
+  expect(liveStep("phone-contacts", 3).after(liveUi(phone, directory))).toBe(true);
+  expect(liveStep("phone-contacts", 0).after(liveUi(phone, directory + liveNode("Allow Contacts access to show device contacts")))).toBe(false);
+  const contactHeader = liveNode("New contact") + liveNode("Cancel") + liveNode("Save", 'enabled="false"', "Button");
+  const untouched = editor(child("Phone")) + editor(child("Label (optional)"));
+  const filledName = contactHeader + liveField("Name", "Robin") + untouched;
+  const openDraft = liveStep("phone-contacts", 4);
+  expect(openDraft.after(liveUi(phone, contactHeader + editor(child("Name")) + untouched))).toBe(true);
+  expect(openDraft.after(liveUi(phone, filledName))).toBe(false);
+  const readDraft = liveStep("phone-contacts");
+  expect(readDraft.after(liveUi(phone, filledName))).toBe(true);
+  expect(readDraft.after(liveUi(phone, filledName.replace('enabled="false"', 'enabled="true"')))).toBe(false);
+  expect(readDraft.after(liveUi(phone, contactHeader + liveField("Name") + liveField("Phone", "Robin") + liveField("Label (optional)")))).toBe(false);
+  expect(readDraft.after(liveUi(phone, contactHeader + liveField("Name", "Robin") + liveField("Phone", "2") + liveField("Label (optional)")))).toBe(false);
+  const listed = "New contact\nVisible controls include Name, Phone, Label (optional), Cancel.";
+  expect(readDraft.reply.test(listed)).toBe(true);
+  expect(readDraft.reply.test(listed + " Robin")).toBe(false);
   const calendar = "ai.alphacompute.native.calendar";
   const header = liveNode("December", 'content-desc="Open month picker"') + liveNode("New event");
   const partial = liveUi(calendar, header + liveNode("Some events may be missing."));
@@ -1134,6 +1156,18 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
   expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
   expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  const yearEnd = timeline("Thursday, December 31, 2026");
+  const followingWeek = timeline("Thursday, January 7, 2027");
+  const advance = liveStep("calendar-week", 1, yearEnd);
+  expect(advance.prompt).toBe("Press Next week");
+  expect(advance.after(followingWeek)).toBe(true);
+  expect(advance.after(yearEnd)).toBe(false);
+  expect(advance.after(timeline("Friday, January 8, 2027"))).toBe(false);
+  const retreat = liveStep("calendar-week", 2, followingWeek);
+  expect(retreat.prompt).toBe("Press Previous week");
+  expect(retreat.after(yearEnd)).toBe(true);
+  expect(retreat.after(followingWeek)).toBe(false);
+  expect(retreat.after(picker)).toBe(false);
   const emptyDraft = [liveNode("Cancel"), liveNode("Save"), liveNode("Date"), liveField("Title"), liveField("Location"), liveField("Notes")].join("");
   const draftDate = liveStep("calendar-date", 1, liveUi(calendar, emptyDraft + selected("Tuesday, December 1, 2026, today")
     + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"')));
@@ -1147,7 +1181,7 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const video = '<node class="android.view.View" content-desc="Video" clickable="true" enabled="true" bounds="[4,4][64,42]">'
     + liveNode("Video", 'enabled="true" clickable="false"') + "</node>";
   const cameraView = (controls: string) => liveUi("ai.alphacompute.native.camera", controls);
-  const photoScene = (setting: string, dual = true) => cameraView(shutter + video + (dual ? cameraButton("Switch camera") : "")
+  const photoScene = (setting: string, dual = true) => cameraView(shutter + video + (dual ? cameraButton("Switch to front camera") : "")
     + (setting === "Off" ? cameraButton("Timer: Off")
       : '<node class="android.widget.Button" content-desc="Timer: ' + setting + '" enabled="true" clickable="true" bounds="[1,2][80,34]">'
         + liveNode(setting, 'enabled="true" clickable="false"') + "</node>"));
@@ -1168,6 +1202,14 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   const timer = liveJourneys.find((entry) => entry.id === "live-camera-timer");
   expect(preview?.initial(photoScene("Off"))).toBe(true);
   expect(preview?.initial(photoScene("Off", false))).toBe(false);
+  const lens = (buttons: string) => preview?.initial(cameraView(shutter + video + buttons));
+  expect(lens(cameraButton("Switch to back camera"))).toBe(true);
+  expect(lens(cameraButton("Switch to front camera", false))).toBe(false);
+  expect(lens(cameraButton("Switch to back camera") + cameraButton("Switch to front camera"))).toBe(false);
+  expect(lens(cameraButton("Switch camera"))).toBe(false);
+  const lensReply = liveStep("camera-preview").reply;
+  expect(lensReply.test("Camera photo mode\nVisible controls include Video, Switch to front camera.")).toBe(true);
+  expect(lensReply.test("Camera photo mode\nVisible controls include Video, Switch camera.")).toBe(false);
   expect(liveStep("camera-preview").reply.test("Camera photo mode\nVisible controls include Video, Timer: Off.")).toBe(false);
   expect(liveStep("camera-preview").after(photoScene("Off", false))).toBe(false);
   expect(timer?.initial(photoScene("Off", false))).toBe(true);
@@ -1310,8 +1352,23 @@ test('live journeys distinguish missing Files access and focused or unlabelled M
   expect(fillPin.after(mapView(nameDialog + liveField("Search", "Orchard")))).toBe(false);
   const cancelName = liveStep("maps-name", 3);
   const pin = liveNode("Rename") + liveNode("Close place detail") + liveNode("Dropped Pin");
-  expect(cancelName.after(mapView(pin + liveNode("Save")))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Save place"')))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("", 'content-desc="Remove from saved places"')))).toBe(false);
   expect(cancelName.after(mapView(pin + liveNode("Saved")))).toBe(false);
+  // spec/app/maps/index.md, "Saved places open from the map or the search"
+  const savedPin = mapView(pin + liveNode("", 'content-desc="Remove from saved places"'));
+  const openPin = liveStep("maps-saved", 1);
+  expect(openPin.after(savedPin)).toBe(true);
+  expect(openPin.after(mapView(pin + liveNode("", 'content-desc="Save place"')))).toBe(false);
+  const reportedPin = liveStep("maps-saved", 0);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Search, Open saved place in position 1.")).toBe(true);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Search, Open saved place in position 10.")).toBe(false);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Open saved place in position 1, Dropped Pin.")).toBe(false);
+  expect(reportedPin.reply.test("Maps\nVisible controls include Search, Search Maps, Open saved place in position 1.\nDropped Pin")).toBe(false);
+  const reportedCard = liveStep("maps-saved", 2);
+  expect(reportedCard.reply.test("Place details\nVisible controls include Search, Close place detail, Rename.")).toBe(true);
+  expect(reportedCard.reply.test("Place details\nVisible controls include Search, Close place detail, 43.73, 7.42.")).toBe(false);
+  expect(liveStep("maps-saved", 3).after(savedPin)).toBe(false);
   const messages = (labels: string[], field: string, draft = "") => liveUi("ai.alphacompute.native.messages",
     labels.map((text) => liveNode(text)).join("") + liveField(field, draft));
   const older = liveStep("messages-inbox", 1);
@@ -1620,7 +1677,7 @@ test('the Assistant journey keeps the exact Runtime draft and Send above the sam
 test('live replies settle only on repeated idle answers and keep private drafts withheld (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const step = liveStep("clock-city", 3);
   const result = liveStep("clock-city");
-  const city = liveStep("clock-pin");
+  const city = liveStep("clock-pin", 7);
   const choice = (name: string, checked: boolean) =>
     `<node bounds="[1,2][20,34]" clickable="true" checkable="true" checked="${checked}" enabled="true">`
     + liveNode("", `content-desc="${name}" selected="false" enabled="true" clickable="false"`) + "</node>";
@@ -1639,7 +1696,12 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
   const clock = (...controls: string[]) => liveUi("ai.alphacompute.native.clock", controls.map((text) => liveNode(text)).join(""));
-  const pair = (first: string, second: string) => clock("New timer", "World", "Maple", "Delete timer", first, "Birch", "Delete timer", second);
+  const presetRead = liveStep("clock-timer");
+  const presets = ["1m", "3m", "5m", "10m", "15m", "30m"];
+  expect(presetRead.after(clock("New timer", "No timers", ...presets))).toBe(true);
+  expect(presetRead.after(clock("New timer", "No timers", ...presets.slice(1)))).toBe(false);
+  expect(presetRead.after(clock("New timer", "Pause", "Delete timer", ...presets))).toBe(false);
+  const pair = (first: string, second: string) => clock("New timer", "World", ...presets, "Maple", "Delete timer", first, "Birch", "Delete timer", second);
   const resumeSecond = liveStep("clock-countdowns", 1);
   expect(resumeSecond.after(pair("Resume", "Pause"))).toBe(true);
   expect(resumeSecond.after(pair("Pause", "Resume"))).toBe(false);
@@ -1780,7 +1842,36 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     liveField("", "Orchard") + name, nestedField(name.replace("12,16", "11,16"), "Orchard")]) {
     expect(changeName.after(dialogWith(field))).toBe(false);
   }
+  const selection = (...marked: string[]) => liveUi(pkg, liveNode(`${marked.length} selected`) + (marked.length === 1 ? liveNode("Details") : "") + liveNode("Cancel selection")
+    + ["Row 01", "Row 02"].map((row) => `<node clickable="true" checkable="true" checked="${marked.includes(row)}" enabled="true">`
+      + liveNode(row, 'enabled="true" clickable="false"') + "</node>").join(""));
+  const selected = selection("Row 01");
+  const restored = liveStep("files-rename", 2);
+  expect(restored.after(selected)).toBe(true);
+  expect(restored.after(selection("Row 02"))).toBe(false);
+  expect(restored.after(rename("Orchard"))).toBe(false);
+  expect(restored.after(folderList(1, 3, 0, 109))).toBe(false);
+  expect(liveStep("files-rename").after(selected)).toBe(false);
   expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
+  const details = (row: string) => liveUi(pkg, [row, "Location", "Internal storage › AlphaRows5594", "Close", "Rename"].map((label) => liveNode(label)).join(""));
+  const readDetails = liveStep("files-selection", 2);
+  expect(readDetails.after(details("Row 01"))).toBe(true);
+  expect(readDetails.after(details("Row 02"))).toBe(false);
+  expect(readDetails.reply.test("File details\nVisible controls include Close, Rename, Row 01.")).toBe(false);
+  expect(liveStep("files-selection", 3).after(selected)).toBe(true);
+  const opening = liveStep("files-selection", 0);
+  const selectionSummary = "File selection\nVisible controls include Cancel selection, Select all, Details, Toggle item in position 1, Toggle item in position 2";
+  expect(opening.reply.test(selectionSummary + ".")).toBe(true);
+  expect(opening.reply.test(selectionSummary + ", Row 01.")).toBe(false);
+  const bothFolders = selection("Row 01", "Row 02");
+  const markSecond = liveStep("files-selection", 4);
+  expect(markSecond.after(selected)).toBe(false);
+  expect(markSecond.after(bothFolders)).toBe(true);
+  const unmarkFirst = liveStep("files-selection", 5);
+  expect(unmarkFirst.after(selected)).toBe(false);
+  expect(unmarkFirst.after(bothFolders)).toBe(false);
+  expect(unmarkFirst.after(selection("Row 02"))).toBe(true);
+  expect(liveStep("files-selection").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`
@@ -1813,12 +1904,12 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
   expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
     + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
-  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993) => liveUi("ai.alphacompute.native.contacts",
+  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993, below?: string, scrollable = true) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveNode("Mobile")
-    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
+    + liveNode("", `scrollable="${scrollable}"`, "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
     + ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"].map((label, index) => {
       const base = [335, 440, 628, 733, 921, 1026, 1131, 1250][index] ?? 0;
-      if (base - 88 >= bottom) return "";
+      if (base - 88 >= bottom) return below === undefined ? "" : liveField("", below).replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
       return liveNode(label) + liveField("", label === "Job title" ? last : "").replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
     }).join("")
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
@@ -1827,6 +1918,12 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveStep("contacts-types", 0).after(contact(false, false, 1167))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false, 994))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false))).toBe(true);
+  const newContact = liveStep("contacts-draft", 0);
+  expect(newContact.after(contact(false, false, 1275, "", 1275, undefined, false))).toBe(true);
+  expect(newContact.after(contact(false, false, 1275, "", 1250, undefined, false))).toBe(false);
+  expect(newContact.after(contact(false, false, 993, "", 993, undefined, false))).toBe(false);
+  expect(newContact.after(contact(false, false, 1265, "", 1255))).toBe(true);
+  expect(newContact.after(contact(false, false, 1259, "", 1249))).toBe(false);
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
   const typed = liveStep("contacts-types", -1, contact(true, true));
@@ -1836,6 +1933,10 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(typed.reply.test(listing)).toBe(true);
   expect(typed.reply.test(listing.replace("Company,", "Company, Job title,"))).toBe(false);
   expect(typed.reply.test(listing.replace("Company, ", ""))).toBe(false);
+  const clipped = liveStep("contacts-types", -1, contact(true, true, 1100, "", 1100, ""));
+  expect(clipped.reply.test(listing.replace("Company,", "Company, Job title,"))).toBe(true);
+  expect(clipped.reply.test(listing.replace("Company,", "Company, Job title, Address,"))).toBe(false);
+  expect(clipped.after(contact(true, true, 1100, "", 1100, "Private notes"))).toBe(false);
   const tall = liveStep("contacts-types", -1, contact(true, true, 1275, "", 1275));
   expect(tall.reply.test(listing.replace("Company,", "Company, Job title, Address, Notes,"))).toBe(true);
   expect(tall.reply.test(listing)).toBe(false);
@@ -1853,12 +1954,28 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(viewer.test("Video viewer\nVisible controls include Close video, Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
   const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
   const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
+  const fields = liveStep("clock-city", 5);
+  expect(fields.after(picker)).toBe(true);
+  expect(fields.reply.test("Add city is open in Clock. Field “Search cities”.")).toBe(true);
+  expect(fields.reply.test("Add city is open in Clock. Field “Search cities”. London")).toBe(false);
   expect(result.after(picker)).toBe(true);
   expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 10.")).toBe(false);
   expect(result.reply.test("Add city\n\nVisible controls include Search cities, Add city in result position 1.")).toBe(true);
   expect(city.after(picker)).toBe(false);
   expect(city.after(current(liveNode("Paris options")))).toBe(false);
   expect(city.after(current(liveNode("London options")))).toBe(true);
+  const pinned = liveStep("clock-pin", 8);
+  expect(pinned.reply.test("World Clock\nVisible controls include Add city, City options in position 1.")).toBe(true);
+  expect(pinned.reply.test("Visible controls include City options in position 10.")).toBe(false);
+  expect(pinned.reply.test("Visible controls include City options in position 1, London options.")).toBe(false);
+  const opened = liveUi("ai.alphacompute.native.clock", liveNode("Remove"));
+  const openOptions = liveStep("clock-pin", 9);
+  expect(openOptions.after(current(liveNode("London options")))).toBe(false);
+  expect(openOptions.after(opened)).toBe(true);
+  const heading = liveStep("clock-pin", 10);
+  expect(heading.after(opened)).toBe(true);
+  expect(heading.reply.test("City options")).toBe(true);
+  expect(heading.reply.test("City options\nVisible controls include Remove.")).toBe(false);
   const clockReply = stableReply(step);
   const options = liveStep("notes-trash", 0);
   const change = stableReply(options);

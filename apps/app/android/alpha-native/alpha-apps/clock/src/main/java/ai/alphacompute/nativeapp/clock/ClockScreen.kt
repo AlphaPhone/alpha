@@ -2,13 +2,14 @@ package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenDock
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
-import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -115,6 +116,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -130,6 +132,13 @@ import androidx.compose.ui.unit.sp
 import java.time.ZoneId
 
 internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
+
+internal val Configuration.clockDock: ScreenDock
+    get() = if (orientation == Configuration.ORIENTATION_LANDSCAPE) ScreenDock.WIDE else ScreenDock.WIDE_ABOVE_BAR
+
+@Composable
+private fun Modifier.clockDockPadding(visit: Any) =
+    windowInsetsPadding(rememberAppBarOwnerInsets(visit, LocalConfiguration.current.clockDock))
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
 
@@ -150,10 +159,10 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
             val bounds = placement.boundsInWindow()
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
-            if (!inWindow) continue
+            if (!inWindow || bounds.bottom > rowBottom) continue
             val row = token.row
             if (row != null) {
-                if (bounds.bottom > rowBottom || row.page != page) continue
+                if (row.page != page) continue
                 if (row.label != label && (row !is TimerRow || row.cardKey != label)) continue
                 if (put(label, token to bounds) != null) {
                     clear()
@@ -311,15 +320,6 @@ private fun rememberClockPalette(): ClockPalette {
     }
 }
 
-private val TimerPresetsSec: List<Pair<String, Long>> = listOf(
-    "1m" to 60L,
-    "3m" to 180L,
-    "5m" to 300L,
-    "10m" to 600L,
-    "15m" to 900L,
-    "30m" to 1800L,
-)
-
 private val TabOrder: List<ClockTab> = listOf(
     ClockTab.WORLD,
     ClockTab.ALARMS,
@@ -372,7 +372,9 @@ internal fun ClockScreen(
     onCloseAddCity: () -> Unit,
     onCitySearchChange: (String) -> Unit,
     onAddCity: (CityResult) -> Unit,
-    onRemoveCity: (String) -> Unit,
+    onOpenCityOptions: (CityRow) -> Unit,
+    onCloseCityOptions: (ClockScreenPage.CityOptions) -> Unit,
+    onRemoveCity: (ClockScreenPage.CityOptions) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
     onOpenAccount: (() -> Unit)? = null,
@@ -446,6 +448,8 @@ internal fun ClockScreen(
                 onLapStopwatch = onLapStopwatch,
                 onResetStopwatch = onResetStopwatch,
                 onOpenAddCity = onOpenAddCity,
+                onOpenCityOptions = onOpenCityOptions,
+                onCloseCityOptions = onCloseCityOptions,
                 onRemoveCity = onRemoveCity,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onOpenAccount = onOpenAccount,
@@ -491,9 +495,7 @@ internal fun ClockScreen(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+                modifier = Modifier.clockDockPadding(Unit),
             ) { data ->
                 Snackbar(
                     snackbarData = data,
@@ -566,7 +568,9 @@ private fun ClockMainShell(
     onLapStopwatch: () -> Unit,
     onResetStopwatch: () -> Unit,
     onOpenAddCity: () -> Unit,
-    onRemoveCity: (String) -> Unit,
+    onOpenCityOptions: (CityRow) -> Unit,
+    onCloseCityOptions: (ClockScreenPage.CityOptions) -> Unit,
+    onRemoveCity: (ClockScreenPage.CityOptions) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenAccount: (() -> Unit)?,
     onBackToClock: (() -> Unit)?,
@@ -581,7 +585,8 @@ private fun ClockMainShell(
                 .fillMaxSize()
                 .background(palette.background)
                 .padding(innerPadding)
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .clockDockPadding(Unit),
         ) {
             if (!uiState.canScheduleExactAlarms && (uiState.selectedTab == ClockTab.ALARMS || uiState.selectedTab == ClockTab.TIMER)) {
                 ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
@@ -638,6 +643,8 @@ private fun ClockMainShell(
                     onOpenAccount = onOpenAccount,
                     palette = palette,
                     onOpenAddCity = onOpenAddCity,
+                    onOpenCityOptions = onOpenCityOptions,
+                    onCloseCityOptions = onCloseCityOptions,
                     onRemoveCity = onRemoveCity,
                     modifier = Modifier.weight(1f),
                 )
@@ -817,7 +824,9 @@ private fun WorldClockTabContent(
     onOpenAccount: (() -> Unit)?,
     palette: ClockPalette,
     onOpenAddCity: () -> Unit,
-    onRemoveCity: (String) -> Unit,
+    onOpenCityOptions: (CityRow) -> Unit,
+    onCloseCityOptions: (ClockScreenPage.CityOptions) -> Unit,
+    onRemoveCity: (ClockScreenPage.CityOptions) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val localZone = remember { ZoneId.systemDefault() }
@@ -825,6 +834,8 @@ private fun WorldClockTabContent(
     val heroSubline = AlarmScheduleCalculator.formatLocalHeroDateAndZone(uiState.nowEpochMs, localZone)
     val list = rememberLazyListState()
     val cities = uiState.worldCities
+    val page = uiState.overview
+    val options = uiState.cityOptions
     var picking by remember { mutableStateOf<List<WorldCityRecord>?>(null) }
     LaunchedEffect(uiState.cityPickerVisit, cities) {
         val before = picking
@@ -840,12 +851,10 @@ private fun WorldClockTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         item(key = "local-hero") {
             Surface(
@@ -933,14 +942,17 @@ private fun WorldClockTabContent(
                 }
             }
 
-            itemsIndexed(uiState.worldCities, key = { _, city -> city.id }) { index, city ->
+            itemsIndexed(cities, key = { _, city -> city.id }) { index, city ->
                 WorldCityCard(
-                    city = city,
+                    row = CityRow(page, index),
+                    menu = options?.takeIf { it.index == index },
                     current = { list.showsItem(city.id, index + 2) },
                     nowEpochMs = uiState.nowEpochMs,
                     localZone = localZone,
                     palette = palette,
-                    onRemove = { onRemoveCity(city.id) },
+                    onOpen = onOpenCityOptions,
+                    onClose = onCloseCityOptions,
+                    onRemove = onRemoveCity,
                 )
             }
         }
@@ -950,20 +962,25 @@ private fun WorldClockTabContent(
 
 @Composable
 private fun WorldCityCard(
-    city: WorldCityRecord,
+    row: CityRow,
+    menu: ClockScreenPage.CityOptions?,
     current: () -> Boolean,
     nowEpochMs: Long,
     localZone: ZoneId,
     palette: ClockPalette,
-    onRemove: () -> Unit,
+    onOpen: (CityRow) -> Unit,
+    onClose: (ClockScreenPage.CityOptions) -> Unit,
+    onRemove: (ClockScreenPage.CityOptions) -> Unit,
 ) {
+    val city = row.city
     val isDaytime = AlarmScheduleCalculator.isDaytimeInZone(nowEpochMs, city.timeZoneId)
     val (timeDigits, timePeriod) = AlarmScheduleCalculator.formatWorldTimeParts(nowEpochMs, city.timeZoneId)
     val relative = AlarmScheduleCalculator.formatWorldOffsetRelative(nowEpochMs, city.timeZoneId, localZone)
         .replace(" | ", " \u00B7 ")
     val zoneAbbr = AlarmScheduleCalculator.formatWorldZoneAbbr(nowEpochMs, city.timeZoneId)
-    var menuExpanded by remember { mutableStateOf(false) }
-    ClockMenuCover(menuExpanded)
+    if (menu != null) DisposableEffect(menu) {
+        onDispose { onClose(menu) }
+    }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -1029,7 +1046,10 @@ private fun WorldCityCard(
             }
 
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { onOpen(row) },
+                    modifier = Modifier.clockControl(row.label, row, drawing = row, current = current),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreHoriz,
                         contentDescription = "${city.city} options",
@@ -1038,11 +1058,13 @@ private fun WorldCityCard(
                     )
                 }
                 DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
+                    expanded = menu != null,
+                    onDismissRequest = { menu?.let(onClose) },
                     containerColor = palette.popover,
                 ) {
+                    ClockMenuCover(menu == null)
                     DropdownMenuItem(
+                        modifier = if (menu == null) Modifier else Modifier.clockControl(menu.marker, drawing = menu),
                         text = { Text("Remove", color = palette.destructive) },
                         leadingIcon = {
                             Icon(
@@ -1052,10 +1074,7 @@ private fun WorldCityCard(
                                 modifier = Modifier.size(18.dp),
                             )
                         },
-                        onClick = {
-                            menuExpanded = false
-                            onRemove()
-                        },
+                        onClick = { menu?.let(onRemove) },
                     )
                 }
             }
@@ -1083,12 +1102,10 @@ private fun AlarmsTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         if (uiState.alarms.isEmpty() && onOpenAccount == null) {
             item(key = "alarms-empty") {
@@ -1345,12 +1362,10 @@ private fun TimerTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         item(key = "presets-row") {
             Row(
@@ -1358,18 +1373,19 @@ private fun TimerTabContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for ((label, seconds) in TimerPresetsSec) {
+                for (preset in remember(page) { page.timerPresets() }) {
                     Surface(
-                        onClick = { onStartPreset(seconds * 1000L, "$label timer") },
+                        onClick = { onStartPreset(preset.minutes * 60_000L, "${preset.duration} timer") },
                         shape = CircleShape,
                         color = palette.secondary,
                         modifier = Modifier
                             .weight(1f)
+                            .clockControl(preset.label, preset, drawing = preset) { list.showsItem("presets-row", 0) }
                             .height(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = label,
+                                text = preset.duration,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.foreground,
@@ -1698,8 +1714,7 @@ private fun NewTimerPage(
                 .background(palette.background)
                 .padding(innerPadding)
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .windowInsetsPadding(rememberAppBarOwnerInsets(visit)),
+                .clockDockPadding(visit),
         ) {
             Row(
                 modifier = Modifier
@@ -1807,8 +1822,7 @@ private fun NewTimerPage(
                 BorderlessInputField(
                     value = uiState.timerCreatorLabel,
                     onValueChange = { onUpdateCreator(null, null, null, it) },
-                    placeholder = "Label",
-                    contentDescription = TIMER_LABEL_FIELD,
+                    label = TIMER_LABEL_FIELD,
                     palette = palette,
                 )
             }
@@ -1885,12 +1899,10 @@ private fun StopwatchTabContent(
             start = 16.dp,
             end = 16.dp,
             top = 0.dp,
-            bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
+            bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         item(key = "stopwatch-hero") {
             Surface(
@@ -2119,8 +2131,9 @@ private fun SnoozePicker(palette: ClockPalette, minutes: Int, finish: (Int?) -> 
         modifier = Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = if (palette.isDark) 0.65f else 0.32f))
             .clickable(remember { MutableInteractionSource() }, indication = null) { finish(null) }
-            .statusBarsPadding().navigationBarsPadding()
-            .padding(horizontal = 28.dp).padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+            .statusBarsPadding()
+            .clockDockPadding(Unit)
+            .padding(horizontal = 28.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(shape = RoundedCornerShape(24.dp), color = palette.popover) {
@@ -2226,9 +2239,7 @@ private fun AlarmEditorSheetOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .windowInsetsPadding(rememberOwnerIme(draft.visit))
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
+                    .clockDockPadding(draft.visit),
             ) {
                 Box(
                     modifier = Modifier
@@ -2437,8 +2448,7 @@ private fun AlarmEditorSheetOverlay(
                     BorderlessInputField(
                         value = draft.label,
                         onValueChange = onLabelChange,
-                        placeholder = "Label",
-                        contentDescription = ALARM_LABEL_FIELD,
+                        label = ALARM_LABEL_FIELD,
                         palette = palette,
                     )
 
@@ -2681,9 +2691,7 @@ private fun AddWorldCitySheetOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .windowInsetsPadding(rememberOwnerIme(picker.visit))
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
+                    .clockDockPadding(picker.visit),
             ) {
                 Box(
                     modifier = Modifier
@@ -2933,8 +2941,7 @@ internal fun RingingAlertScreen(
 private fun BorderlessInputField(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
-    contentDescription: String,
+    label: String,
     palette: ClockPalette,
     modifier: Modifier = Modifier,
 ) {
@@ -2954,7 +2961,8 @@ private fun BorderlessInputField(
         ) {
             if (value.isEmpty()) {
                 Text(
-                    text = placeholder,
+                    text = label,
+                    modifier = Modifier.clearAndSetSemantics {},
                     fontSize = 16.sp,
                     color = palette.mutedForeground,
                 )
@@ -2962,7 +2970,7 @@ private fun BorderlessInputField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                onTextLayout = { screenMounts?.textLaidOut(contentDescription, it.layoutInput.text.text) },
+                onTextLayout = { screenMounts?.textLaidOut(label, it.layoutInput.text.text) },
                 singleLine = true,
                 textStyle = TextStyle(
                     fontSize = 16.sp,
@@ -2972,8 +2980,8 @@ private fun BorderlessInputField(
                 cursorBrush = SolidColor(palette.foreground),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clockControl(contentDescription)
-                    .semantics { this.contentDescription = contentDescription },
+                    .clockControl(label)
+                    .semantics { contentDescription = label },
             )
         }
     }

@@ -627,6 +627,21 @@ function buildBrowserTabCards(
   });
 }
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function browserDraftRef<Draft extends { readonly text: string }>(draft: Draft, replace: (text: string) => Draft, change: (next: Draft) => void) {
+  return (element: HTMLInputElement | HTMLButtonElement | null) => {
+    if (!element) return;
+    const release = bindScreenControlVisit(element, draft);
+    if (!(element instanceof HTMLInputElement)) return release;
+    const unfill = bindScreenFill(element, (text) => {
+      if (element.value !== draft.text || /[\r\n]/u.test(text)) return undefined;
+      const nextVisit = replace(text);
+      return { nextVisit, apply: () => change(nextVisit), confirmed: () => element.value === text };
+    });
+    return () => { unfill(); release(); };
+  };
+}
+
 type BrowserTabSurfaceProps = {
   runtime: BrowserProps["runtime"];
   state: OpenTabProps["state"];
@@ -635,6 +650,7 @@ type BrowserTabSurfaceProps = {
   findShown: boolean;
   privateTab: boolean;
   thinSearch: boolean;
+  toolbarVisit: string | undefined;
   privateNotice: string | undefined;
   safariCopilotAvailable: boolean;
   refusal: { readonly from: "Address" | "NewTab"; readonly message: string } | undefined;
@@ -649,10 +665,10 @@ type BrowserTabSurfaceProps = {
 };
 
 function BrowserTabSurface({
-  runtime, state, tabs, editing, findShown, privateTab, thinSearch, privateNotice, safariCopilotAvailable, refusal, recentSites, unavailable, shownAddress, nativeError, onRetry, onClearRefusal, onSubmit, onSearch,
+  runtime, state, tabs, editing, findShown, privateTab, thinSearch, toolbarVisit, privateNotice, safariCopilotAvailable, refusal, recentSites, unavailable, shownAddress, nativeError, onRetry, onClearRefusal, onSubmit, onSearch,
 }: BrowserTabSurfaceProps) {
   return (
-    <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div inert={tabs.layer !== "Uncovered"} data-alpha-subview={toolbarVisit} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
       {state.phase === "Blank"
         ? <>
             <BrowserNewTab
@@ -663,6 +679,7 @@ function BrowserTabSurface({
               refusal={state.refused && !editing && refusal?.from === "NewTab" ? refusal.message : undefined}
               recent={recentSites}
               onOpen={onSubmit}
+              queryRef={toolbarVisit === undefined ? undefined : (draft, change) => browserDraftRef(draft, (text) => ({ text }), change)}
               onQueryChange={onClearRefusal}
               onSubmit={onSubmit}
               onSearch={onSearch}
@@ -694,7 +711,11 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const bookmarks = useSyncExternalStore(libraryRows.subscribe, libraryRows.snapshot, libraryRows.snapshot);
   const [draft, setDraft] = useState<AddressDraft>({ text: "", revision: 0, page: undefined });
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
-  const changeDraft = (text: string) => { setDraft((current) => ({ ...current, text, revision: current.revision + 1 })); setRefusal(undefined); };
+  const replaceDraft = (current: AddressDraft, text: string) => ({ ...current, text, revision: current.revision + 1 });
+  const changeDraft = (next: (current: AddressDraft) => AddressDraft) => { setDraft(next); setRefusal(undefined); };
+  const typeAddress = (text: string) => changeDraft((current) => replaceDraft(current, text));
+  const bindDraft = browserDraftRef(draft, (text) => replaceDraft(draft, text),
+    (next) => changeDraft((current) => current === draft ? next : current));
   const { review, support } = runtime.runSync(PageReading);
   const readingSupport = useSyncExternalStore(support.subscribe, support.snapshot, support.snapshot);
   const tab = tabs.selected;
@@ -789,7 +810,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   const thin = useBrowserThinBindings({
     runtime, tabs, page, state, browserCan: browser.can, libraryState: library.state, shareState: share.state, pages, pagesRevision, tabHost, review, reviewed,
-    native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft, seek,
+    native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft: typeAddress, seek,
   });
   const {
     browserRootRef, thinBlank, thinSearch, blankEdit, surface, addressTarget, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentSurface,
@@ -801,6 +822,10 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
     ? retainedBrowserTab({ runtime, pages, tabHost }, tabs, tab) : undefined;
   const retainedLayer = currentRetained && (tabs.layer === "Switcher" ? "browser-switcher" : currentRetained.layer);
   const retainedVisit = currentRetained === undefined ? undefined : retainedTabMark(currentRetained);
+  const toolbarVisit = standalone ? undefined : JSON.stringify([
+    "browser-toolbar", tab, tabs.restore.ticket, state.load, state.phase, tabs.layer,
+    nativePage?.navigation, nativePage && tabHost.session.revision(idOf(tab)),
+  ]);
   const retainedSource = currentRetained === undefined || tabs.layer !== "Switcher" ? undefined
     : { runtime, tabs, pages, tabHost, review, standalone, current: currentRetained };
   const recentSites = state.phase === "Blank" ? speedDialSites(privateTab, bookmarks, runtime.runSync(pages.history())) : [];
@@ -828,15 +853,15 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       data-alpha-suite-describe={loadedLayer === "browser-loading" ? "" : undefined}
       data-alpha-suite-ready={surface?.visit ?? loadedVisit ?? retainedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
+      <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} data-alpha-subview={toolbarVisit} className="shrink-0">
         {editing
-          ? <BrowserAddressBar leading={leading} value={draft.text}
+          ? <BrowserAddressBar leading={leading} value={draft.text} draftRef={standalone ? undefined : bindDraft}
               thinAddress={thinBlank ? { returnTo: "browser-blank", tab, revision: draft.revision, clearRef: bindAddressClear }
                 : addressPage !== undefined && loadedVisit !== undefined ? {
                     returnTo: "failure" in addressPage ? "browser-failed" : "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField, clearRef: bindAddressClear,
                     cancelRef: (element) => bindAddressDestination(element, addressPage, "Address"),
                   } : undefined}
-              onValueChange={changeDraft} onSubmit={() => submit(draft.text, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
+              onValueChange={typeAddress} onSubmit={() => submit(draft.text, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
           : <BrowserBar
               leading={leading}
               host={host}
@@ -844,7 +869,6 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
               hint={addressHint(state)}
               secure={showsTheLock(state, native)}
               private={privateTab}
-              privateScreenAddress={thinSearch || retainedLayer === "browser-page"}
               tabs={tabs.open.length}
               onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
               thinEdit={blankEdit ? { layer: "browser-address", ref: bindBlankEdit }
@@ -870,7 +894,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       </div>
       <BrowserTabSurface
         runtime={runtime} state={state} tabs={tabs} editing={editing} findShown={findShown} privateTab={privateTab}
-        thinSearch={thinSearch} privateNotice={privateNotice} safariCopilotAvailable={safariCopilotAvailable}
+        thinSearch={thinSearch} toolbarVisit={toolbarVisit} privateNotice={privateNotice} safariCopilotAvailable={safariCopilotAvailable}
         refusal={refusal} recentSites={recentSites} unavailable={unavailable} shownAddress={shownAddress}
         nativeError={nativePage?.error} onRetry={retryFailedPage} onClearRefusal={() => setRefusal(undefined)}
         onSubmit={(query) => submit(query, "NewTab")} onSearch={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
@@ -890,6 +914,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       {tabs.layer === "Menu" && <BrowserMenu items={offered} onClose={uncover}
         thinClose={menuInFront && surface ? { returnTo: surface.returnTo, ref: bindMenuDestination("Uncovered") } : undefined} />}
       {tabs.layer === "Library" && <Library runtime={runtime} onBack={uncover} onOpen={submit} onResetData={tell({ type: "askErase" })}
+        askHistoryRange={!standalone && !screenWithheld}
         thin={loadedLayer === "browser-library" && surface ? {
           returnTo: surface.returnTo, visit: surface.visit, backRef: bindMenuDestination("Uncovered"),
           current: (root) => currentSurface(root, "Library") !== undefined,
@@ -1024,7 +1049,8 @@ type LibraryRetry = { readonly source: (state: LibraryState) => boolean; accepte
 const retryRead = { type: "askRead" } as const;
 const shownLibraryRead = ({ ticket, status }: LibraryState["read"]) => JSON.stringify([ticket, status]);
 
-function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserProps, "runtime"> & {
+function Library({ runtime, onBack, onOpen, onResetData, askHistoryRange, thin }: Pick<BrowserProps, "runtime"> & {
+  askHistoryRange: boolean;
   onBack: () => void; onOpen: (url: string) => void; onResetData?: () => void; thin?: LibraryVisit;
 }) {
   const { state, can, send } = useLibrary(runtime);
@@ -1092,7 +1118,7 @@ function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserPro
         const exact = history.find((row) => row.url === url);
         if (exact) void runtime.runPromise(editHistory(exact.stamp));
       } : undefined}
-      historyRanges={historyRanges}
+      historyRanges={historyRanges} askHistoryRange={askHistoryRange}
       onClearHistory={can({ type: "askClear" }) || reviewing ? (id) => {
         if (!can({ type: "askClear" })) return;
         setClearing(historyRanges.find((range) => range.id === id) ?? historyRanges[0]);

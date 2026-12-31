@@ -202,6 +202,8 @@ internal fun ClockTab.canDiscoverAccount(foreground: Boolean, windowFocused: Boo
     this == ClockTab.WORLD || (foreground && windowFocused)
 
 class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
+    override val screenDock get() = resources.configuration.clockDock
+
     private val task by viewModels<ClockTask>()
     private val brokerProbe get() = task.probe
     private val store get() = task.storage.value.store
@@ -457,7 +459,11 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     onCloseAddCity = store::closeAddCitySheet,
                     onCitySearchChange = store::updateCitySearch,
                     onAddCity = { store.selectCity(it) },
-                    onRemoveCity = { store.removeWorldCity(it) },
+                    onOpenCityOptions = { store.openCityOptions(it) },
+                    onCloseCityOptions = store::closeCityOptions,
+                    onRemoveCity = { menu ->
+                        if (store.uiState.value.cityOptions == menu) store.removeWorldCity(menu.city.id)
+                    },
                     onOpenExactAlarmSettings = ::openExactAlarmSettings,
                     onDismissStatusBanner = store::clearStatusBanner,
                 )
@@ -512,6 +518,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     override fun onPause() {
         isActivityResumed = false
         captureScreen()
+        store.uiState.value.cityOptions?.let(store::closeCityOptions)
         contextPublisher.clear()
         super.onPause()
     }

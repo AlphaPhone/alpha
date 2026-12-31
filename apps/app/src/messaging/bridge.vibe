@@ -5,6 +5,17 @@ import { type Messaging, quietMessaging } from "../../gen/app__home__cards.effec
 /** Messaging platform supported by Alpha's user-account clients. */
 export type MessagingPlatform = "Telegram" | "Slack" | "Signal"
 
+/** A failed visit and the read that must populate its replacement list. */
+export interface MessagingRetry<Shown> {
+  readonly failed: Shown
+  readonly started?: (loaded: () => boolean) => void
+}
+
+/** Public connection notice or spinner, before any account or conversation is displayed. */
+export function connectionNotice(platform: "slack" | "telegram"): MessagingContextSnapshot {
+  return { platform, pane: "list", authenticated: false, sensitive: false, accountLabel: "", recentMessages: [] }
+}
+
 /** Active pane inside a messaging app; `"auth"` is always sensitive. */
 export type MessagingPane = "auth" | "list" | "conversation" | "thread"
 

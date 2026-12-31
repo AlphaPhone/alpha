@@ -340,6 +340,7 @@ function visibleEvents(cal) {
 
 // spec/app/calendar/index.md, "Story: See reminders among my events"
 const reminderStory = 'spec/app/calendar/index.md, "Story: See reminders among my events"';
+const dayStory = 'spec/app/calendar/index.md, "Story: Move through the days"';
 const reopenStory = 'spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"';
 const reminderEditor = 'spec/app/calendar/editor.md, "Story: Write an event"';
 
@@ -453,7 +454,7 @@ function renderTimeline(cal) {
   const nowMin = 9 * 60 + 48; // 9:48 AM
   const nowTop = ((nowMin - startHour * 60) / 60) * pxPerHour;
 
-  return `${allDay.length ? `<div class="cal-allday-strip" data-proto-id="cal-allday-strip">
+  return `${allDay.length ? `<div class="cal-allday-strip" data-keep-scroll data-proto-id="cal-allday-strip">
       <span class="prod-meta">All day</span>
       ${allDay.map((e) => `<button type="button" class="cal-allday-pill" data-act="cal-open-event" data-id="${esc(e.id)}" data-proto-id="cal-allday-${esc(e.id)}">${esc(e.title)}</button>`).join("")}
     </div>` : ""}
@@ -1158,7 +1159,7 @@ function renderFormPage(cal) {
 
         <div class="prod-field-group">
           <span class="prod-field-label">Date</span>
-          <div class="cal-day-chips" data-proto-id="cal-form-day-chips">
+          <div class="cal-day-chips" data-keep-scroll data-proto-id="cal-form-day-chips">
             ${dates.map((d) => ui.chip({
               label: `${d.dow} ${d.num}`,
               active: f.day === d.iso,
@@ -1485,6 +1486,16 @@ function renderCalendarView(S) {
   const evDays = new Set([...visibleEvents(cal), ...(P.nativeSuite ? cal.calReminders : [])].map(e => e.day));
   const weekday = new Date(cal.anchorDay + "T00:00:00Z").getUTCDay() || 7;
   const week = P.nativeSuite ? calendarStrip(calendarDay(cal.anchorDay, 1 - weekday), 7) : WEEK_DAYS;
+  const shiftWeek = (days, label, icon) => {
+    if (!P.nativeSuite) return "";
+    const day = calendarDay(cal.anchorDay, days);
+    const supported = /^[0-9]{4}-/.test(day) && !day.startsWith("0000");
+    return ui.iconBtn({
+      icon, ariaLabel: label, act: "cal-pick-day", disabled: !supported,
+      attrs: { "data-day": day, ...ui.native(supported && label), ...actionAttrs(dayStory, "pickDay") },
+      id: days < 0 ? "cal-previous-week" : "cal-next-week",
+    });
+  };
 
   return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar"${P.nativeSuite ? ` data-native-title="${cal.layout === "Timeline" ? "Calendar day" : "Calendar schedule"}"` : ""}>
     ${ui.header({
@@ -1501,11 +1512,13 @@ function renderCalendarView(S) {
     })}
 
     ${cal.layout === "Timeline" ? `<div class="cal-week-strip" data-proto-id="cal-week-strip">
+      ${shiftWeek(-7, "Previous week", "chevronLeft")}
       ${week.map((d) => `<button type="button" class="cal-day-btn${d.iso === TODAY ? " today" : ""}${d.iso === cal.anchorDay ? " selected" : ""}" data-act="cal-pick-day" data-day="${d.iso}"${P.nativeSuite && d.iso !== cal.anchorDay ? ` data-native-control="Choose date ${d.iso}"` : ""} data-proto-id="cal-wday-${d.iso}">
         <span class="cal-dow">${esc(d.dow)}</span>
         <span class="cal-num">${d.num}</span>
         <span class="cal-day-dot${evDays.has(d.iso) ? " has" : ""}"></span>
       </button>`).join("")}
+      ${shiftWeek(7, "Next week", "chevronRight")}
     </div>` : ""}
 
     ${draftBanner(cal)}

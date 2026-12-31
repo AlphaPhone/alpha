@@ -21,7 +21,7 @@ import kotlinx.coroutines.job
 import org.json.JSONException
 import org.json.JSONObject
 
-private const val MAX_SAVED = 200
+internal const val MAX_SAVED = 200
 private const val TEMPORARY_NAME = "Name updated. Tap Save to keep this place."
 internal const val MAX_PLACE_NAME = 300
 private const val UNREADABLE = "Saved places could not be read. Existing data has not been replaced."
@@ -1178,16 +1178,22 @@ class MapsStore(
         }
     }
 
+    private fun MapsUiState.withoutStatus() = copy(
+        statusMessage = null,
+        isLocatingUser = false,
+        isFollowingUser = isFollowingUser && !isLocatingUser,
+        autoCenterOnFirstFix = autoCenterOnFirstFix && !isLocatingUser,
+    )
+
+    internal fun canDismissNotice(shown: MapsUiState) =
+        shown.statusMessage != null && !shown.isLocatingUser && !previewOnFix
+
+    internal fun dismissNoticeOnScreen(shown: MapsUiState): MapsUiState? =
+        if (canDismissNotice(shown)) replaceScreenState(shown, shown.withoutStatus(), retire = false) else null
+
     fun dismissStatusMessage() {
         previewOnFix = false
-        _uiState.update {
-            it.copy(
-                statusMessage = null,
-                isLocatingUser = false,
-                isFollowingUser = it.isFollowingUser && !it.isLocatingUser,
-                autoCenterOnFirstFix = it.autoCenterOnFirstFix && !it.isLocatingUser,
-            )
-        }
+        _uiState.update { it.withoutStatus() }
     }
 
     fun showStatusMessage(message: String) {

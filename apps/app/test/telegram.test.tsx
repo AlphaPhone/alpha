@@ -332,7 +332,17 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     const world = signedInWorld(1_700_000_400_000);
     world.telegram.chats = [chat("user:2", "Alex", { username: "alex_dev", lastMessage: message(1, "user:2", "Hi!") })];
     world.telegram.messages.set("user:2", [message(1, "user:2", "Hi!")]);
-    const { alpha } = await open(world, only("home", "view:Telegram"));
+    const { agent } = services(world);
+    const requested = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<void>();
+    const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
+      const answer = await agent(request);
+      if (world.telegram.proposal?.id === 12 && new URL(request.url).pathname === "/api/telegram/account/proposals") {
+        requested.resolve();
+        await delayed.promise;
+      }
+      return answer;
+    } }), only("home", "view:Telegram"), world);
     const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
     await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("Alex"));
@@ -358,6 +368,23 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="telegram-proposal-11"]')).toBeNull());
     expect(shownText()).toContain("Hi!");
+
+    world.telegram.proposal = { id: 12, chat: "user:2", title: "Alex", text: "Stale proposal", revision: 1 };
+    const telegram = alpha.runtime.runSync(TelegramDesk);
+    await drawn(async () => {
+      const previous = alpha.runtime.runPromise(telegram.look());
+      try {
+        await requested.promise;
+        world.telegram.proposal = undefined;
+        world.telegram.unreachable = true;
+        await alpha.runtime.runPromise(telegram.look());
+      } finally {
+        delayed.resolve();
+        await previous;
+      }
+    });
+    expect(button("Decline")).toBeUndefined();
+    expect(shownText()).not.toContain("Stale proposal");
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"

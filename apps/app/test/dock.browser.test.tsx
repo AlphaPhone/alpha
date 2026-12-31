@@ -9,10 +9,12 @@ import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import type { Canvas as CanvasState } from "../gen/app__shell__keyboard.ts";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
-import { closeAll, coverLifted, only, open } from "./alpha.tsx";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { untoldStep } from "./fakes/ask.ts";
 import { alphaImage, holdHomeRole, scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(async () => {
@@ -97,6 +99,8 @@ describe("Ask Alpha dock", () => {
       trash: [{ id: "launcher-earlier-trash", kind: "text", title: deleted, body: "Other private words" }],
       failing: false,
     };
+    const review = textReview(world.notes.owner, "press-notes-new-folder", { type: "screen_press", label: "New folder" });
+    world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Notes"));
     await coverLifted(alpha);
     await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Notes" })));
@@ -108,8 +112,11 @@ describe("Ask Alpha dock", () => {
     if (!(button instanceof HTMLButtonElement)) throw new Error("Notes did not mount its options button");
     button.focus();
     await userEvent.keyboard("{ArrowDown}");
-    await expect.element(menu.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
+    const newFolder = menu.getByRole("menuitem", { name: "New folder", exact: true });
+    await expect.element(newFolder).toBeVisible();
     await expect.poll(() => menu.element().contains(document.activeElement)).toBe(true);
+    button.focus();
+    expect(menu.element().contains(document.activeElement)).toBe(true);
     expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
     const dock = document.querySelector('section[aria-label="Ask Alpha"]');
     expect(dock).not.toBeNull();
@@ -121,10 +128,65 @@ describe("Ask Alpha dock", () => {
     expect(names).toContain("New folder");
     expect(names).not.toContain("Message Alpha");
 
+    const bar = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    const openChat = bar.getByRole("button", { name: "Open conversation" });
+    const composer = bar.getByRole("textbox", { name: "Message Alpha" });
+    const send = bar.getByRole("button", { name: "Send", exact: true });
+    const draft = page.getByRole("textbox", { name: "Folder name", exact: true });
+    await userEvent.keyboard("{Tab}");
+    await expect.element(openChat).toHaveFocus();
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    await expect.poll(() => menu.element().contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Tab}");
+    await openChat.click();
+    await composer.click();
+    newFolder.element().dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerType: "mouse" }));
+    await expect.element(composer).toHaveFocus();
+    await userEvent.keyboard("New folder name");
+    await expect.element(composer).toHaveValue("New folder name");
+    await page.viewport(390, 360);
+    await expect.poll(() => {
+      const control = send.element();
+      const bounds = control.getBoundingClientRect();
+      return control.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+    }).toBe(true);
+    await expect.element(composer).toHaveFocus();
+    await expect.element(menu).toBeVisible();
+    await expect.element(draft).not.toBeInTheDocument();
+    await page.viewport(390, 844);
+    await composer.fill("");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(menu).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     await expect.element(opener).toHaveFocus();
 
+    await opener.click();
+    await openChat.click();
+    await page.viewport(844, 390);
+    await expect.poll(() => {
+      const control = newFolder.element();
+      const bounds = control.getBoundingClientRect();
+      const panel = bar.element().getBoundingClientRect();
+      return panel.left > 400 && panel.width > 0 && bounds.right <= panel.left
+        && control.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+    }).toBe(true);
+    await composer.fill("Press New folder");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening a new folder draft."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await send.click();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "press-notes-new-folder" }));
+    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Notes options" } });
+    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Private archived|Private words|Private old deleted|Message Alpha/u);
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(draft).toBeVisible();
+    await page.viewport(390, 844);
+    await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(draft).not.toBeInTheDocument();
     await opener.click();
     await expect.element(menu.getByRole("menuitem", { name: "Previous notes", exact: true })).toBeVisible();
     await menu.getByRole("menuitem", { name: "Previous notes", exact: true }).click();

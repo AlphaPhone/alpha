@@ -9,6 +9,7 @@
 - Offline chat: works without an account, after the phone has downloaded a 2.84 GB model (Gemma 4 E2B). It downloads over Wi-Fi unless you approve mobile data. A phone sold with 8 GB of memory is the safe choice.
 - With an account: Gmail, Google Calendar and Google Maps. With a paid plan or credits, cloud models answer unless you choose On-Device.
 - What leaves the phone: cloud models get your message and its context. With On-Device chosen, the phone itself writes the text answers, but mail, calendar, maps and other online features still send data. While you are signed in, a photo you share can also go to Alpha Cloud. The privacy policy names the main providers behind Alpha Cloud.
+- Enterprise Edition: devices built to order for a team, with custom hardware concepts (phone, reinforced handheld, tablet), a tailored OS, a home screen for each role and integrations with the team's own systems. A project starts from one daily task and a pilot. It holds no security certification today. Start at https://alphaphone.dev/#contact or inquiries@alphaphone.dev.
 - Alpha OS: a full Android image for the Pixel 10a. Calls and texts by the agent need it. Read the newest release notes before you install it.
 - Asking first: texts and emails always wait for the owner. New alarms, timers and reminders the owner asks for are made at once. "Ask before Alpha acts" in Settings adds a review for web, camera, photo and file actions, and for destructive local actions such as deletions. The agent never places emergency calls.
 - Language: English only today.
@@ -17,6 +18,9 @@
 ## Links
 
 - [Website](https://alphaphone.dev/)
+- [Solutions for enterprise and government teams](https://alphaphone.dev/solutions)
+- [Articles, with sources](https://alphaphone.dev/articles)
+- [Sitemap](https://alphaphone.dev/sitemap.xml)
 - [Source code](https://github.com/AlphaPhone/alpha)
 - [Install the launcher](https://github.com/AlphaPhone/alpha#try-alpha-on-your-android-phone)
 - [Launcher update manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json)

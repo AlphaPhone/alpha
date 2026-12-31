@@ -1,5 +1,5 @@
 import { ArrowRight, RotateCw, Search, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { type RefCallback, useRef, useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 import { Button } from "../Button.tsx";
@@ -15,6 +15,8 @@ export type BrowserSite = {
   tone?: "ink" | "blue" | "green";
 };
 
+type SearchDraft = { readonly text: string };
+
 export type BrowserNewTabProps = {
   /** Whether the tab is private, which says what it keeps. */
   private?: boolean;
@@ -25,6 +27,8 @@ export type BrowserNewTabProps = {
   onSubmit?: (query: string) => void;
   /** Told whenever the search box text changes. */
   onQueryChange?: (query: string) => void;
+  /** Binds the field, Clear search and Search to the same local draft. */
+  queryRef?: (draft: SearchDraft, change: (next: SearchDraft) => void) => RefCallback<HTMLInputElement | HTMLButtonElement>;
   /** Refusal message shown below the search box when a submitted address is rejected. */
   refusal?: string;
   /** The sites visited last, newest first. */
@@ -83,8 +87,14 @@ function GoogleWordmark({ monochrome, compact = false }: { monochrome: boolean; 
 }
 
 /** A tab with no page: Google search landing with the wordmark, pill search input, and recent sites. */
-export function BrowserNewTab({ private: privateTab = false, privateNotice, onSearch, onSubmit, onQueryChange, refusal, recent = [], onOpen, compact = false, thinSearch }: BrowserNewTabProps) {
-  const [query, setQuery] = useState("");
+export function BrowserNewTab({ private: privateTab = false, privateNotice, onSearch, onSubmit, onQueryChange, queryRef, refusal, recent = [], onOpen, compact = false, thinSearch }: BrowserNewTabProps) {
+  const [draft, setDraft] = useState<SearchDraft>({ text: "" });
+  const query = draft.text;
+  const change = (next: SearchDraft) => {
+    setDraft((current) => current === draft ? next : current);
+    onQueryChange?.(next.text);
+  };
+  const draftRef = queryRef?.(draft, change);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const inline = onSubmit !== undefined;
   const disabled = !inline && onSearch === undefined;
@@ -103,9 +113,14 @@ export function BrowserNewTab({ private: privateTab = false, privateNotice, onSe
         >
           <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
           <input
-            ref={inputRef}
+            ref={(element) => {
+              inputRef.current = element;
+              const unbind = draftRef?.(element);
+              if (unbind !== undefined) return () => { inputRef.current = null; unbind(); };
+            }}
             type="search"
             aria-label="Search Google or type a URL"
+            data-screen-value-withheld=""
             data-alpha-suite-control={thinSearch ? "" : undefined}
             placeholder="Search Google or type a URL"
             enterKeyHint="search"
@@ -114,22 +129,20 @@ export function BrowserNewTab({ private: privateTab = false, privateNotice, onSe
             spellCheck={false}
             autoComplete="off"
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              onQueryChange?.(event.target.value);
-            }}
+            onChange={(event) => change({ text: event.target.value })}
             className="h-full min-w-0 flex-1 border-0 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none"
           />
           {query !== "" && (
             <Button
+              ref={draftRef}
               type="button"
+              data-consequence="none"
               variant="ghost"
               size="icon"
               aria-label="Clear search"
               className="size-11 shrink-0 rounded-full text-muted-foreground"
               onClick={() => {
-                setQuery("");
-                onQueryChange?.("");
+                change({ text: "" });
                 inputRef.current?.focus();
               }}
             >
@@ -137,7 +150,7 @@ export function BrowserNewTab({ private: privateTab = false, privateNotice, onSe
             </Button>
           )}
           {query.trim() !== "" && (
-            <Button type="submit" size="icon" aria-label="Search" className="size-11 shrink-0 rounded-full">
+            <Button ref={draftRef} type="submit" consequence="outward" size="icon" aria-label="Search" className="size-11 shrink-0 rounded-full">
               <ArrowRight aria-hidden className="size-4.5" />
             </Button>
           )}
@@ -215,8 +228,8 @@ export function BrowserErrorOverlay({
     >
       <div className="flex w-full max-w-sm flex-col items-start gap-2.5 rounded-xl border border-border bg-card p-6 shadow-sm">
         <h2 className="text-lg font-semibold tracking-tight text-foreground">{title}</h2>
-        <p className="text-sm leading-relaxed text-muted-foreground">{message}</p>
-        {url && <p className="max-w-full truncate text-xs text-muted-foreground/80">{url}</p>}
+        <p data-screen-withheld="" className="text-sm leading-relaxed text-muted-foreground">{message}</p>
+        {url && <p data-screen-withheld="" className="max-w-full truncate text-xs text-muted-foreground/80">{url}</p>}
         {onRetry && (
           <Button type="button" onClick={onRetry} className="mt-2 rounded-full px-5">
             <RotateCw aria-hidden className="size-4" />

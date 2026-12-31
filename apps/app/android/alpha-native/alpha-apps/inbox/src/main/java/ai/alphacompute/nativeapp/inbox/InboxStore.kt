@@ -188,11 +188,15 @@ class InboxStore(
         }
     }
 
-    private fun revokeAccess(notify: Boolean = true): Boolean {
+    private fun revokeAccess(notify: Boolean = true, denial: CloudCallResult.AccessDenied = CloudCallResult.ReauthRequired): Boolean {
+        val before = _uiState.value
+        val signedOut = denial == CloudCallResult.SignInRequired && before.accounts.isEmpty() &&
+            (before.connectionStatus == InboxConnectionStatus.LOADING || before.connectionStatus == InboxConnectionStatus.UNLINKED) &&
+            before.composeDraft == null && !before.hasPrivatePrompt
         accessRead++
         cache.clearAll()
-        switchMailbox(emptyList(), null, InboxConnectionStatus.REAUTH_REQUIRED)
-        if (notify) _uiState.update { it.copy(statusNotice = "Reconnect your Google account to sync mail") }
+        switchMailbox(emptyList(), null, if (signedOut) InboxConnectionStatus.UNLINKED else InboxConnectionStatus.REAUTH_REQUIRED)
+        if (notify && !signedOut) _uiState.update { it.copy(statusNotice = "Reconnect your Google account to sync mail") }
         return false
     }
 
@@ -224,7 +228,7 @@ class InboxStore(
                     refreshFolderList()
                 }
             }
-            is CloudCallResult.ReauthRequired -> revokeAccess()
+            is CloudCallResult.AccessDenied -> revokeAccess(denial = result)
             is CloudCallResult.Offline, is CloudCallResult.Failed -> {
                 if (result is CloudCallResult.Offline && _uiState.value.activeAccount == null) {
                     val cached = cache.loadAccounts().filter { it.canRead }
@@ -326,7 +330,7 @@ class InboxStore(
                 }
                 true
             }
-            is CloudCallResult.ReauthRequired -> revokeAccess()
+            is CloudCallResult.AccessDenied -> revokeAccess()
             is CloudCallResult.Offline -> {
                 val cached = cache.loadFolderMessages(account.connectionId, state.folder)
                 _uiState.update {
@@ -377,12 +381,12 @@ class InboxStore(
             _uiState.value.composeDraft == before.composeDraft && acceptsExternalNavigation()
         val listed = cloudClient.fetchAccounts(before.accounts)
         if (!stillCurrent()) return null
-        if (listed is CloudCallResult.ReauthRequired) revokeAccess()
+        if (listed is CloudCallResult.AccessDenied) revokeAccess()
         val accounts = (listed as? CloudCallResult.Ok)?.value?.filter { it.canRead } ?: return null
         val target = accounts.singleOrNull { it.connectionId == notice.accountId } ?: return null
         val read = cloudClient.readThreadOrMessage(target.connectionId, notice.messageId, notice.threadId)
         if (!stillCurrent()) return null
-        if (read is CloudCallResult.ReauthRequired) revokeAccess()
+        if (read is CloudCallResult.AccessDenied) revokeAccess()
         val message = (read as? CloudCallResult.Ok)?.value?.singleOrNull { it.summary.id == notice.messageId } ?: return null
         if (!notice.matches(message.summary)) return null
         accessRead++
@@ -468,7 +472,7 @@ class InboxStore(
                 return request == threadRead && after.activeAccountId == account.connectionId &&
                     after.selectedMessageId == messageId && after.threadMessages.any { it.summary.id == messageId }
             }
-            is CloudCallResult.ReauthRequired -> return revokeAccess()
+            is CloudCallResult.AccessDenied -> return revokeAccess()
             is CloudCallResult.Offline -> {
                 val fallback = if (initialMessages.isNotEmpty()) {
                     initialMessages
@@ -572,7 +576,7 @@ class InboxStore(
         val read = threadRead
         val result = cloudClient.readThreadOrMessage(review.accountId, review.messageId, review.threadId)
         if (mailbox != visit || threadRead != read || !review.matches(uiState.value)) return false
-        if (result is CloudCallResult.ReauthRequired) return revokeAccess()
+        if (result is CloudCallResult.AccessDenied) return revokeAccess()
         return result is CloudCallResult.Ok && review.matches(result.value)
     }
 
@@ -983,7 +987,7 @@ class InboxStore(
             if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
         }
         if (mailbox != visit) return false
-        if (res is CloudCallResult.ReauthRequired) return revokeAccess(notify = !silent)
+        if (res is CloudCallResult.AccessDenied) return revokeAccess(notify = !silent)
         if (!current()) return res is CloudCallResult.Ok
         if (res !is CloudCallResult.Ok) {
             if (mark != null && !confirmedOutcome && !silent) {
@@ -1226,7 +1230,7 @@ class InboxStore(
             throw error
         }
         if (attempt != sendAttempt) return res is CloudCallResult.Ok
-        if (res is CloudCallResult.ReauthRequired) return revokeAccess()
+        if (res is CloudCallResult.AccessDenied) return revokeAccess()
         if (_uiState.value.composeDraft !== draft) {
             _uiState.update { it.copy(isSending = false) }
             return res is CloudCallResult.Ok
@@ -1316,7 +1320,7 @@ class InboxStore(
 
     private fun handleOperationFailure(result: CloudCallResult<*>) {
         val message = when (result) {
-            is CloudCallResult.ReauthRequired -> {
+            is CloudCallResult.AccessDenied -> {
                 revokeAccess()
                 return
             }

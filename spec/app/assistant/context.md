@@ -559,8 +559,13 @@ description. On a renderer page, Alpha reads it from the view's own accessibilit
 tree: each control a person could press or fill, by its role
 (button, field, toggle, tab, link or option) and its accessible name (its
 `aria-label`, the element that labels it, its `<label>`, its placeholder or
-its own text), with what a field holds, whether a toggle is on, which tab or
-option is chosen and whether it is disabled; the chosen tab; the title of a
+its own text), with the label of a selected fixed choice, whether a toggle
+is on, which tab or option is chosen and whether it is disabled. Free text
+in an editor stays on the phone for local checks. It does not ride along
+as a value, label or nearby text with a message. In the email composer,
+recipient chips and the sender address stay private, including the value
+of a From account selector. The description includes
+the chosen tab and the title of a
 dialog, sheet or menu in front of the view, whose controls and text are then
 the ones described; the first heading; and the visible text beside the
 controls, with the visible words of a frame Alpha draws itself but no
@@ -1326,7 +1331,10 @@ requires the entire row and its button to be visible and stationary.
 An expired timer, a changed row or an open draft retires the offer.
 Clock confirms the saved change on the redrawn row. Names, times and
 identifiers stay off the offer. Starting, resetting or deleting a timer
-stays with the owner.
+stays with the owner. Native and packaged Clock share the duration labels
+of fully visible timer presets as read-only choices. At the timer limit,
+they are marked unavailable. They disappear on leaving Timers or when
+covered.
 
 Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
@@ -1745,10 +1753,19 @@ not use a previous screen from the conversation to answer the request.
 The launcher handles the same explicit request in its composer and in Talk,
 including “What do you see on screen?”, “What am I looking at?” and
 “What controls are visible?” In the launcher, Core and the split overlay,
-“Which fields are visible?”, “What buttons are available?” and “Which panel
+“Which fields are visible?”, “What fields are visible here?”,
+“What buttons are available?” and “Which panel
 is open and which fields are on it?” also ask for the current screen.
-They read the same public labels without pressing anything. In native
-Browser a question about its controls uses the mounted controls even
+A standalone request to list the visible fields, buttons or controls
+reads those same public labels locally. When I ask for just fields or
+just buttons in the launcher, I hear the labels of that kind in view,
+without unrelated controls or body text. A plain question about a
+mounted launcher screen can be answered from that view without waiting
+for device action enrollment, chat binding or saved note folders.
+A question about available
+timer presets reads the visible, enabled durations. It never starts a
+timer, presses a control or waits for chat. A request that also asks for an action is not a screen read.
+In native Browser a question about its controls uses the mounted controls even
 when the owner has shared the page. The answer identifies the current view
 even when its heading is absent. When asked for the view and two controls
 on an empty Notes list it includes the list's empty state.
@@ -1761,6 +1778,16 @@ If the turn cannot carry visible text or labeled controls, the current
 conversation shows the phone's unavailable answer and Talk can read it aloud.
 An attachment, quote, or readable document open in Files still travels with an
 ordinary chat request.
+
+Ordinary messages and messages with an attachment can carry a fresh
+description in the native overlay while See screen, the same owner and
+the original visit are current. A signed app supplies its current public
+controls. For other supported apps the phone reads the same package,
+activity, window and root again. Those public labels are untrusted
+observations and confer no authority to act. A selected picture stays
+with the message if no description is available. It rules out a second
+capture and a direct control request. Only an eligible visual question
+can add a picture of an external app. Ordinary chat does not capture pixels.
 
 Once the native overlay hands a request to the agent with screen context,
 it does not post the request a second time as ordinary chat if the reply
@@ -2052,6 +2079,19 @@ revive a request. If either observation is missing, permission ends or
 capture returns no usable picture, no picture is attached. A successful
 choice adds just that picture from this source, without the app's name.
 Other attachments already chosen stay in the draft.
+
+A system screenshot saved by the owner is a separate
+[handoff into the draft](./composer.md). On the Alpha system image,
+SystemUI grants just that image to the installed, verified chat surface.
+The automatic handoff is for the current unlocked personal user only.
+A blocked or mixed-profile capture, an expired request or a competing
+screenshot action cannot open the draft. If Core's floating editor is
+already open, a protected handoff adds the image to that same draft
+without moving keyboard focus. Send waits for the pending reads. Only
+the absence of the editor allows the handoff to another chat surface.
+An expired claim or changed owner, window, draft or turn cannot send
+the image elsewhere. The picture stays unsent until the owner chooses
+Send.
 
 ```quint
 type OwnedScreenSource = ImplicitScreen | ComposerScreen

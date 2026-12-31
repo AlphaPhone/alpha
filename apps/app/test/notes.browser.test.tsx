@@ -647,15 +647,136 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
-  const mutations: string[] = [];
-  let listReads = 0;
-  const { agent } = services(world);
-  const { alpha, close } = await openOver(fakeWorld(world, { agent: (request) => {
-    const path = new URL(request.url).pathname;
-    if (request.method === "GET" && path === "/api/notes/state") listReads += 1;
-    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
-    return agent(request);
-  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  world.notes.authMeFailures = 100;
+  const { alpha, close, mutations, listReads } = await openNotesAppTrackingMutations(world);
+  // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+  const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
+  const unavailable = (controls: readonly unknown[]) => expect.poll(read).toEqual({
+    offer: expect.objectContaining({ view: "notes", layer: "notes-list-unavailable", controls }) as unknown,
+  });
+  const retryable = () => unavailable([{ id: expect.any(String) as unknown, role: "button", label: "Reconnect" }]);
+  await expect.element(reconnect).toBeEnabled();
+  await unavailable([]);
+  delete world.notes.authMeFailures;
+  world.notes.failing = true;
+  await reconnect.click();
+  await retryable();
+  const staleRetry = read()?.offer?.controls[0]?.id ?? "";
+  expect(staleRetry).not.toBe("");
+  const failedReads = listReads();
+  await reconnect.click();
+  await expect.poll(listReads).toBeGreaterThan(failedReads);
+  await expect.element(reconnect).toBeEnabled();
+  expect(host.alphaSuiteScreen?.perform(staleRetry)).toBe("refused");
+
+  // spec/app/notes/index.md, "Story: Another owner never sees my notes"
+  const originalOwner = world.notes.owner;
+  for (const loss of ["unavailable", "changed"]) {
+    const lostOwnerRetry = read()?.offer?.controls[0]?.id ?? "";
+    const before = listReads();
+    if (loss === "unavailable") world.notes.authMeFailures = 100;
+    else world.notes.owner = "another-owner";
+    expect(host.alphaSuiteScreen?.perform(lostOwnerRetry)).toBe("pending");
+    await unavailable([]);
+    expect(listReads()).toBe(before);
+    expect(host.alphaSuiteScreen?.perform(lostOwnerRetry)).toBe("refused");
+    delete world.notes.authMeFailures;
+    world.notes.owner = originalOwner;
+    await reconnect.click();
+    await retryable();
+  }
+
+  const retry = read()?.offer?.controls[0]?.id ?? "";
+  const beforeRetry = listReads();
+  const recovery = Promise.withResolvers<void>();
+  world.notes.failing = false;
+  world.notes.stateGate = recovery.promise;
+  try {
+    expect(host.alphaSuiteScreen?.perform(retry)).toBe("pending");
+    await expect.poll(listReads).toBe(beforeRetry + 1);
+    await expect.element(page.getByRole("status", { name: "Loading notes", exact: true })).toBeVisible();
+    expect(host.alphaSuiteScreen?.status(retry)).toBe("pending");
+    expect(host.alphaSuiteScreen?.perform(retry)).toBe("refused");
+  } finally {
+    delete world.notes.stateGate;
+    recovery.resolve();
+  }
+  await expect.poll(() => host.alphaSuiteScreen?.status(retry)).toBe("applied");
+  const groceries = page.getByRole("button", { name: "Open Groceries", exact: true });
+  await expect.element(groceries).toBeVisible();
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(listReads()).toBe(beforeRetry + 1);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/index.md, "Story: See my notes"
+  const search = page.getByRole("searchbox", { name: "Search notes", exact: true });
+  const oldPosition = read()?.offer?.controls.find(({ label }) => label === "Open note in position 2")?.id ?? "";
+  expect(oldPosition).not.toBe("");
+  await search.fill("attestation");
+  const match = page.getByRole("button", { name: "Open Enclave launch", exact: true });
+  await expect.element(match).toBeVisible();
+  await expect.element(groceries).not.toBeInTheDocument();
+  expect(host.alphaSuiteScreen?.perform(oldPosition)).toBe("refused");
+  const oldRow = read()?.offer?.controls.find(({ label }) => label === "Open note in position 1")?.id ?? "";
+  expect(oldRow).not.toBe("");
+  await page.getByRole("button", { name: "Switch to grid view", exact: true }).click();
+  await page.getByRole("button", { name: "Switch to list view", exact: true }).click();
+  expect(host.alphaSuiteScreen?.perform(oldRow)).toBe("refused");
+  for (const layout of ["Switch to grid view", "Switch to list view"]) {
+    const id = read()?.offer?.controls.find(({ role, label }) => role === "toggle" && label === layout)?.id ?? "";
+    expect(id).not.toBe("");
+    const result = host.alphaSuiteScreen?.perform(id);
+    await expect.poll(() => result === "pending" ? host.alphaSuiteScreen?.status(id) : result).toBe("applied");
+    await expect.element(search).toHaveValue("attestation");
+    await expect.element(match).toBeVisible();
+    await expect.element(groceries).not.toBeInTheDocument();
+  }
+  for (const label of ["Search notes", "Clear search", "Open note in position 1"]) {
+    const filtered = read();
+    expect(JSON.stringify(filtered)).not.toMatch(/attestation|Enclave launch|Open note in position 2/iu);
+    const stale = filtered?.offer?.controls.find((control) => control.label === label)?.id ?? "";
+    expect(stale).not.toBe("");
+    await search.fill("ATTESTATION ");
+    await search.fill("attestation");
+    expect(host.alphaSuiteScreen?.perform(stale, label === "Search notes" ? "Stale query" : undefined)).toBe("refused");
+    await expect.element(search).toHaveValue("attestation");
+  }
+  const selectNote = page.getByRole("menuitem", { name: "Select", exact: true });
+  await pressNamed("Notes options");
+  await expect.element(selectNote).toBeVisible();
+  await expect.poll(() => read()?.offer?.controls.find(({ label }) => label === "Select")?.id).toBeDefined();
+  await pressNamed("Select");
+  await expect.element(page.getByRole("button", { name: "Select Enclave launch", exact: true })).toBeVisible();
+  expect(JSON.stringify(read())).not.toMatch(/attestation|Enclave launch/iu);
+  await pressNamed("Done");
+  await expect.element(search).toHaveValue("attestation");
+  await pressNamed("Clear search");
+  await expect.element(search).toHaveValue("");
+  await expect.element(groceries).toBeVisible();
+  const searchId = read()?.offer?.controls.find(({ role, label }) => role === "field" && label === "Search notes")?.id ?? "";
+  expect(searchId).not.toBe("");
+  const missing = "Private missing itinerary";
+  const searched = host.alphaSuiteScreen?.perform(searchId, missing);
+  await expect.poll(() => searched === "pending" ? host.alphaSuiteScreen?.status(searchId) : searched).toBe("applied");
+  await expect.element(search).toHaveValue(missing);
+  await expect.element(page.getByRole("heading", { name: "No matching notes", exact: true })).toBeVisible();
+  const noMatches = read();
+  expect(JSON.stringify(noMatches)).not.toContain(missing);
+  expect(noMatches?.offer?.controls.some(({ label }) => label.startsWith("Open note in position"))).toBe(false);
+  expect(noMatches?.offer?.controls.filter(({ label }) => label.startsWith("Clear search"))).toEqual([
+    { id: expect.any(String) as unknown, role: "button", label: "Clear search" },
+    { id: expect.any(String) as unknown, role: "button", label: "Clear search (2)" },
+  ]);
+  await pressNamed("Notes options");
+  await expect.element(selectNote).toBeVisible();
+  await expect.poll(() => read()?.offer?.controls.map(({ label }) => label)).toEqual(["Recently deleted", "New folder"]);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(selectNote).not.toBeInTheDocument();
+  await pressNamed("Clear search (2)");
+  await expect.element(search).toHaveValue("");
+  await expect.element(groceries).toBeVisible();
+  expect(listReads()).toBe(beforeRetry + 1);
+  expect(mutations).toEqual([]);
+
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeVisible();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]) as unknown);
@@ -864,12 +985,12 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(host.alphaSuiteScreen?.perform(initialClear?.id ?? "")).toBe("refused");
   await expect.element(page.getByRole("heading", { name: "No matches", exact: true })).toBeVisible();
   expect(JSON.stringify(read())).not.toContain(firstFolder);
-  const readsBeforeClear = listReads;
+  const readsBeforeClear = listReads();
   await pressNamed("Clear filter");
   await expect.element(clear).not.toBeInTheDocument();
   await expect.element(ordinaryRow).toBeVisible();
   expect(ordinaryRow.element().closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
-  expect(listReads).toBe(readsBeforeClear);
+  expect(listReads()).toBe(readsBeforeClear);
   expect(folders()).toEqual(persisted);
   expect(mutations).toEqual([]);
   await close();
@@ -878,13 +999,15 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
 
 async function openNotesAppTrackingMutations(world: ReturnType<typeof scene>) {
   const mutations: string[] = [];
+  let reads = 0;
   const { agent } = services(world);
   const opened = await openOver(fakeWorld(world, { agent: (request) => {
     const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/api/notes/state") reads += 1;
     if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
     return agent(request);
   } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  return { ...opened, mutations };
+  return { ...opened, mutations, listReads: () => reads };
 }
 
 async function openNotesOptionsMenu() {
@@ -1928,6 +2051,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const opener = page.getByRole("button", { name: "Open Groceries", exact: true });
   await expect.element(opener).toBeVisible();
   expect(positionOfNote(opener.element())).toBe("Open note in position 3");
+  const query = "Espresso beans";
+  const searchId = read()?.offer?.controls.find(({ label }) => label === "Search notes")?.id ?? "";
+  expect(host.alphaSuiteScreen?.perform(searchId, query)).toBe("applied");
+  expect(positionOfNote(opener.element())).toBe("Open note in position 1");
+  expect(JSON.stringify(read())).not.toContain(query);
   await openListedNote("Groceries");
   const field = page.getByRole("textbox", { name: "New item", exact: true });
   const title = page.getByRole("textbox", { name: "Title", exact: true });
@@ -2226,6 +2354,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(read()?.offer?.layer).toBe("notes-list");
   expect(host.alphaSuiteScreen?.perform(approvedBack, undefined, true)).toBe("refused");
   const reopened = page.getByRole("button", { name: `Open ${renamed}`, exact: true });
+  await expect.element(reopened).toBeVisible();
+  const returnedSearch = page.getByRole("searchbox", { name: "Search notes", exact: true });
+  await expect.element(returnedSearch).toHaveValue(query);
+  await pressNamed("Clear search");
+  await expect.element(returnedSearch).toHaveValue("");
   await reopened.click();
   await expect.element(field).toHaveValue("");
   await expect.poll(() => savedChecklist()?.format?.data.items).toEqual([

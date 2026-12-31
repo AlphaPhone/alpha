@@ -127,6 +127,7 @@ class AlphaOverlayAgentClient internal constructor(
 
     private val sessions = ResidentSessions()
     val ownerSession = sessions.session
+    val firstOwner = sessions.firstOwner
     private class Destination(val session: ResidentSession?, val id: String? = null, val fresh: Boolean = false)
     private val destination = AtomicReference(Destination(null))
     val conversationId: String? get() = destination.get().takeIf { it.session === ownerSession.value }?.id

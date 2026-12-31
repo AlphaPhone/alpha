@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { ScreenDescription } from "@elizaos/agent";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -9,7 +10,7 @@ import { Machine as Page } from "../gen/app__browser__address.effect.vibe";
 import { verdict } from "../gen/app__browser__address.ts";
 import { Machine as Library } from "../gen/app__browser__library.effect.vibe";
 import { Machine as Settings } from "../gen/app__settings.effect.vibe";
-import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
+import { allows, Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Reader } from "../gen/app__browser__reading.effect.vibe";
 import { Machine as Share } from "../gen/app__browser__share.effect.vibe";
 import { Machine as Site } from "../gen/app__browser__site.effect.vibe";
@@ -19,7 +20,7 @@ import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
-import { screenShown } from "../src/assistant/screen-control.vibe";
+import { type ScreenOperation, screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { runBrowserControl } from "../src/browser/agent.vibe";
 import { Pages, inputOf, openFindFromMenu, toggleDesktopSite } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
@@ -27,19 +28,20 @@ import { PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "../src/brows
 import { offerNativeHandoff, offerShare } from "../src/browser/share.vibe";
 import { clearSiteShown, siteShown } from "../src/browser/site.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
+import * as From from "../src/runtime/senders.auth.vibe";
 import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, pick, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, input, later, layOutNativePage, only, open, openOver, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
 import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, deviceReceipts } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, proposeDirect } from "./review-support.tsx";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
@@ -105,6 +107,12 @@ const openAction = (url: string, metadata: unknown, atOnce = false) => ({
   data: { actionName: "BROWSER_OPEN", mode: "open", operation: { type: "browser_navigate", url }, clientId: String((metadata as { viewClientId?: unknown }).viewClientId), atOnce },
 });
 
+// spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
+async function sharePage(alpha: Alpha, on: boolean) {
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Preferences, (prefs) => prefs.send({ type: "setShare", share: "BrowserPage", on, at: 0 }, From.owner))));
+  await until(alpha, alpha.runtime, Preferences, (s) => allows(s, "BrowserPage") === on);
+}
+
 /** Send `text` from Ask Alpha's composer, and wait until its reply completes. */
 async function sendFromComposer(alpha: Alpha, ask: ReturnType<typeof assistant.runtime>, text: string) {
   const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
@@ -141,6 +149,7 @@ async function ask(running: Pick<Awaited<ReturnType<typeof askingOnBrowser>>, "a
   await press("Send");
   await until(alpha, asking, Conversation, (c) => c.turn.reply === "Complete" && (world.ask.metadata?.length ?? 0) > 0);
   return world.ask.metadata?.[0] as {
+    screen?: ScreenDescription;
     observation?: { view?: string; selectedObject?: { kind?: string; id?: string; revision?: string } };
     browserPage?: { url?: string; title?: string; text?: string; withheld?: string; selection?: string; links?: readonly { text: string; url: string }[]; tabId?: string; revision?: string };
   } | undefined;
@@ -186,10 +195,11 @@ const placeNative = () => {
   Object.defineProperty(surface, "getBoundingClientRect", { value: () => new DOMRect(0, 104, 390, 650) });
 };
 
-/** The time range history clears over, picked from the Select's list by the keyboard, as a person can. */
+/** Open the history range with the keyboard and pick the named option. */
 const historyRange = async (label: string) => {
-  const trigger = document.querySelector<HTMLButtonElement>("#alpha-history-range");
-  await pick(trigger, label);
+  const trigger = button("Time range");
+  await drawn(() => trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })));
+  await pressOnTop(label);
   await vi.waitFor(() => expect(trigger?.textContent).toBe(label));
 };
 
@@ -235,7 +245,7 @@ async function openHydratedPhoneBrowser() {
 
 describe("The Browser on a phone", () => {
   it("Opens the saved Library (spec/app/browser/library.md, \"Story: Keep bookmarks\"; spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/address.md, \"Story: Go where I typed\")", async () => {
-    const { alpha, runtime, world } = await openHydratedPhoneBrowser();
+    const { alpha, runtime, world, asking } = await askingOnBrowser();
     // spec/app/browser/address.md, "A tab with no page says "Search or address" in its bar, a private tab as a normal one, and only the private mark tells them apart"
     expect(button(/^Edit address/)?.textContent).toBe("Edit addressSearch or address");
     await press(/^Edit address/);
@@ -297,6 +307,52 @@ describe("The Browser on a phone", () => {
 
     // spec/app/browser/library.md, "Clearing history asks first, and can be cancelled"
     await press("Clear history");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    layOutNativePage((node) => {
+      if (node.matches("[role=listbox]")) return new DOMRect(20, 100, 320, 300);
+      if (node.matches("[role=option]") && node.parentElement) {
+        const row = [...node.parentElement.children].indexOf(node);
+        return new DOMRect(20, 100 + row * 48, 320, 48);
+      }
+      return undefined;
+    });
+    const shown = (words?: string) => {
+      const { context, observing } = asking.runSync(Effect.flatMap(Conversation, (machine) => machine.get()));
+      return screenShown("browser", context.revision, context.sensitive, observing, false, words);
+    };
+    const selectedRange = () => shown()?.description.controls.find(({ label }) => label === "Time range");
+    const actOnRange = async (operation: ScreenOperation) => {
+      const words = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+      const visit = screenVisit(shown(words), words);
+      const run = () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), false, visit));
+      let receipt: ReturnType<typeof run> | undefined;
+      await drawn(() => { receipt = run(); });
+      await later(alpha, 150);
+      return receipt;
+    };
+    const range = { type: "screen_fill", label: "Time range" } as const;
+    const openRange = { type: "screen_press", label: "Time range" } as const;
+    const chooseWeek = { type: "screen_press", label: "Last week" } as const;
+    expect(selectedRange()).toMatchObject({ role: "field", value: "Last 15 minutes" });
+    expect(await actOnRange({ ...range, value: "Last day" })).toEqual({ kind: "applied" });
+    for (const value of ["Last w", "week"]) {
+      expect(await actOnRange({ ...range, value })).toMatchObject({ kind: "refused" });
+    }
+    expect(selectedRange()?.value).toBe("Last day");
+    expect(shown("Press Time range")?.description.controls).toContainEqual({ role: "button", label: "Time range" });
+    expect(await actOnRange(openRange)).toEqual({ kind: "applied" });
+    const options = shown("Press Last week");
+    expect(options?.description.controls).toContainEqual({ role: "option", label: "Last day", value: "selected" });
+    const visit = screenVisit(options, "Press Last week");
+    expect(screenRunNow(chooseWeek, false, visit)).toBe("ControlRunsNow");
+    expect(await actOnRange({ type: "screen_press", label: "Close Time range" })).toEqual({ kind: "applied" });
+    expect(selectedRange()?.value).toBe("Last day");
+    expect(await actOnRange(openRange)).toEqual({ kind: "applied" });
+    expect(screenRunNow(chooseWeek, false, visit)).toBe("ControlNotRun");
+    expect(await actOnRange(chooseWeek)).toEqual({ kind: "applied" });
+    expect(selectedRange()?.value).toBe("Last week");
+    expect(runtime.runSync(Library.use((machine) => machine.get()))).toMatchObject({ confirming: false, history: 2, job: "Idle" });
+    expect(world.browser.saved.history).toEqual([kept, other]);
     await historyRange("All time");
     await clearHistoryOver();
     await until(alpha, runtime, Library, (s) => s.confirming);
@@ -407,13 +463,44 @@ describe("The Browser on a phone", () => {
   });
 
   it('Searches Google directly from the new tab start view (spec/app/browser/address.md, "Story: Go where I typed")', async () => {
-    const { alpha, runtime, world } = await onBrowser();
-    await until(alpha, runtime, Tabs, (s) => s.hydrated);
-    const searchInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Search Google or type a URL"]');
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const world = { ...scene(), phone: true, image: true };
+    const query = { type: "screen_fill", label: "Search Google or type a URL", value: "orchid care" } as const;
+    const clear = { type: "screen_press", label: "Clear search" } as const;
+    const search = { type: "screen_press", label: "Search" } as const;
+    const edit = textReview(world.notes.owner, "fill-new-tab", query);
+    world.telephony.textReview = edit;
+    const running = await askingOnBrowser(world);
+    const { alpha, runtime } = running;
+    const searchInput = () => input(query.label);
     expect([Boolean(document.querySelector('[role="img"][aria-label="Google"]')), Boolean(searchInput())]).toEqual([true, true]);
 
-    await fill("Search Google or type a URL", "pixel 10a");
-    await drawn(() => { searchInput()?.form?.requestSubmit(); });
+    world.ask.nextReplyChunks = ["Filling the search field."];
+    world.ask.nextActions = () => bindDirect(world, edit);
+    await ask(running, `Fill ${query.label} with ${query.value}`);
+    await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: edit.proposal.id, outcome: "applied" }));
+    expect(searchInput()?.value).toBe(query.value);
+    const shown = screenShown("browser", 1, false, true, false, "Press Search");
+    expect(JSON.stringify(shown?.description)).not.toContain(query.value);
+    const earlier = screenVisit(shown, "Press Search");
+    expect(screenRunNow(query, false, earlier)).toBe("ControlRunsNow");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlRunsNow");
+    expect(screenRunNow(search, false, earlier)).toBe("ControlNeedsReview");
+    expect(screenRunNow(search, true, earlier)).toBe("ControlRunsNow");
+    await fill(query.label, "owner draft");
+    expect(screenRunNow(query, false, earlier)).toBe("ControlNotRun");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlNotRun");
+    expect(screenRunNow(search, true, earlier)).toBe("ControlNotRun");
+    await fill(query.label, query.value);
+    expect(screenRunNow(search, true, earlier)).toBe("ControlNotRun");
+    world.ask.nextReplyChunks = ["Clearing the search field."];
+    world.ask.nextActions = proposeDirect(world, edit, "clear-new-tab", clear);
+    const turn = await ask(running, "Press Clear search");
+    expect(JSON.stringify(turn?.screen)).not.toContain(query.value);
+    await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: "clear-new-tab", outcome: "applied" }));
+    expect(searchInput()?.value).toBe("");
+    await fill(query.label, "pixel 10a");
+    await press("Search");
     const tab = selectedTab(runtime);
     const page = selectedPage(runtime, tab);
     await until(alpha, page, Page, (p) => p.phase === "Shown" && p.secure);
@@ -602,8 +689,19 @@ describe("The Browser on a phone", () => {
     await goSecure(alpha, runtime, "https://example.test/article", "normal");
     placeNative();
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const toolbar = screenVisit(screenShown("browser", 1, false, true, false), "Press Menu");
+    const openMenu = { type: "screen_press", label: "Menu" } as const;
+    expect(screenRunNow(openMenu, false, toolbar)).toBe("ControlRunsNow");
     await press("Menu");
-    const menuItems = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'][aria-label='Browser menu'] button")].map((item) => item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "");
+    expect(screenRunNow(openMenu, true, toolbar)).toBe("ControlNotRun");
+    const panel = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Browser menu']");
+    if (!panel) throw new Error("Browser menu did not open");
+    Object.defineProperty(panel, "getBoundingClientRect", { value: () => new DOMRect(144, 98, 236, 512) });
+    const menuItems = [...panel.querySelectorAll("button")].map((item, index) => {
+      Object.defineProperty(item, "getBoundingClientRect", { value: () => new DOMRect(150, 104 + 50 * index, 224, 50) });
+      return item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "";
+    });
     expect(menuItems).toEqual([
       "Reload page",
       "New tab",
@@ -616,6 +714,9 @@ describe("The Browser on a phone", () => {
       "Read aloud",
       "Ask about page",
     ]);
+    const menu = screenShown("browser", 1, false, true, false)?.description;
+    expect(menu?.layer).toBe("Browser menu");
+    expect(menu?.controls.map(({ label }) => label)).toEqual(["Close menu", ...menuItems]);
     await pressOnTop("Ask about page");
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
     expect(modalReads).toBe(0);
@@ -623,9 +724,12 @@ describe("The Browser on a phone", () => {
     expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("");
     await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeDefined()));
 
-    const askFromBar = async () => {
+    const lowerAsk = async () => {
       await hardware("back");
       await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+    };
+    const askFromBar = async () => {
+      await lowerAsk();
       await press("Menu");
       await pressOnTop("Ask about page");
     };
@@ -646,14 +750,40 @@ describe("The Browser on a phone", () => {
     expect(sentMeta?.browserPage).toMatchObject({ url: "https://example.test/article", text: "Clean article excerpt for Ask Alpha.", truncated: true, pageWorld: true });
     await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeUndefined()));
 
+    // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+    await sharePage(alpha, false);
+    await askFromBar();
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await sendFromComposer(alpha, askRuntime, "Use local voice");
+    expect(world.ask.said).toEqual(["What does this say?", "Use local voice"]);
+    expect(world.ask.metadata.at(-1)).toMatchObject({ browserPage: { url: "https://example.test/article", text: "Clean article excerpt for Ask Alpha." } });
+
     pageMode = "sensitive";
     await askFromBar();
     await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain(SENSITIVE_READING_MESSAGE)));
     expect(button("Remove Example Article - example.test")).toBeUndefined();
 
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    pageMode = "visible";
+    await press("Menu");
+    await pressOnTop("Ask about page");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await lowerAsk();
     await goSecure(alpha, runtime, "https://example.test/private-doc", "private");
     await press("Menu");
     expect(button("Ask about page")).toBeUndefined();
+    await press("Close menu");
+    const turn = (await askRuntime.runPromise(Effect.flatMap(Conversation, (c) => c.get()))).turn.send.id + 1;
+    const beforePrivate = world.ask.metadata.length;
+    await fill("Message Alpha", "Summarize my attachment");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await until(alpha, askRuntime, Conversation, (s) => s.turn.send.id === turn);
+    await until(alpha, askRuntime, Composer, (s) => s.away === "Free" && !s.unsettled);
+    expect(world.ask.metadata).toHaveLength(beforePrivate);
+    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("Summarize my attachment");
+    await press("Remove Example Article - example.test");
+    await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeUndefined()));
     await closeAll();
 
     vi.stubGlobal("indexedDB", memoryIndexedDB());
@@ -671,6 +801,10 @@ describe("The Browser on a phone", () => {
       frame.dispatchEvent(new Event("load"));
     });
     await until(webApp.alpha, selectedPage(webRuntime), Page, (p) => p.phase === "Shown");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const webScreen = screenShown("browser", 1, false, true, false);
+    expect(JSON.stringify(webScreen?.description)).not.toContain("example.com");
+    expect(screenRunNow({ type: "screen_press", label: "Edit address" }, false, screenVisit(webScreen, "Press Edit address"))).toBe("ControlRunsNow");
     await press("Menu");
     expect(button("Copy link")).toBeDefined();
     expect(button("Share")).toBeUndefined();
@@ -727,6 +861,7 @@ describe("The Browser on a phone", () => {
     placeNative();
     const binding = runtime.runSync(Effect.map(TabHost, (h) => h.session.pageBinding(`tab${selected}`, { https: true })));
     await press("Menu");
+    expect(screenShown("browser", 1, false, true, false)).toBeUndefined();
     await runtime.runPromise(offerNativeHandoff(binding));
     await until(alpha, runtime, Share, (s) => s.handoff.showing);
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Leave private browsing?");
@@ -845,6 +980,10 @@ describe("The Browser on a phone", () => {
 
     await go("down.example/today");
     await until(alpha, page, Page, (p) => p.phase === "Failed");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const failed = screenShown("browser", 1, false, true, false)?.description;
+    expect(failed?.controls).toContainEqual({ role: "button", label: "Edit address" });
+    expect(JSON.stringify(failed)).not.toMatch(/down\.example|\/today|Check the address and connection/u);
     const offer = button("Open in browser");
     const place = document.querySelector("[data-alpha-browser-page]");
     expect(offer !== undefined && place !== null && (offer.compareDocumentPosition(place) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
@@ -893,6 +1032,30 @@ describe("The Browser on a phone", () => {
     await ask(running, "Press Edit address");
     await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: edit.proposal.id, outcome: "applied" }));
     await until(alpha, runtime, Tabs, (s) => s.layer === "Address");
+    const fillBlank = async (value: string, ownerEdit?: string) => {
+      const { asking } = running;
+      const { context, observing } = asking.runSync(Effect.flatMap(Conversation, (machine) => machine.get()));
+      const words = `Fill Address with ${value}`;
+      const shown = screenShown("browser", context.revision, context.sensitive, observing, false, words);
+      const operation = { type: "screen_fill", label: "Address", value } as const;
+      const run = () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), false, screenVisit(shown, words)));
+      let receipt: ReturnType<typeof run> | undefined;
+      await drawn(async () => {
+        receipt = run();
+        await later(alpha, 200);
+      });
+      expect(input("Address")?.value).toBe(value);
+      if (ownerEdit !== undefined) {
+        await fill("Address", ownerEdit);
+        await fill("Address", value);
+      }
+      await later(alpha, 150);
+      return receipt;
+    };
+    expect(await fillBlank("orchid.invalid")).toEqual({ kind: "applied" });
+    expect(await fillBlank("maple.invalid", "owner.invalid")).toBeUndefined();
+    expect(input("Address")?.value).toBe("maple.invalid");
+    expect([...world.browser.tabs.values()].flatMap((item) => item.history)).toEqual([]);
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown");
@@ -937,20 +1100,79 @@ describe("The Browser on a phone", () => {
     expect(sensitive?.browserPage).toBeUndefined();
     expect(reads).toBe(4);
 
-    const reading = Promise.withResolvers<void>();
-    const captured = Promise.withResolvers<Record<string, unknown>>();
-    world.browser.pageContext = () => {
-      reading.resolve();
-      return captured.promise;
+    const pendingRead = async () => {
+      const reading = Promise.withResolvers<void>();
+      const captured = Promise.withResolvers<Record<string, unknown>>();
+      world.browser.pageContext = () => {
+        reading.resolve();
+        return captured.promise;
+      };
+      const turn = ask(running, "Summarize the web page in front of me");
+      await reading.promise;
+      return { turn, resolve: captured.resolve };
     };
-    const whenPageChanged = ask(running, "Summarize the web page in front of me");
-    await reading.promise;
+    // spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
+    const revoked = await pendingRead();
+    await sharePage(alpha, false);
+    revoked.resolve({ url, title: "Article", text: "No longer shared", truncated: false });
+    const unshared = await revoked.turn;
+    expect(unshared?.observation?.view).toBe("browser");
+    expect(unshared?.browserPage).toBeUndefined();
+    expect(unshared?.observation?.selectedObject).toBeUndefined();
+    await sharePage(alpha, true);
+
+    const editAddress = { type: "screen_press", label: "Edit address" } as const;
+    const visit = (words: string) => screenVisit(screenShown("browser", 1, false, true, false, words), words);
+    const original = visit("Press Edit address");
+    expect(screenRunNow(editAddress, false, original)).toBe("ControlRunsNow");
+    const whenPageChanged = await pendingRead();
     const load = selectedPage(runtime, tab).runSync(Effect.flatMap(Page, (page) => Effect.map(page.get(), (state) => state.load)));
     await drawn(() => world.browser.navigateFromPage?.(`tab${tab}`, "https://enclave.example/keys-in-hardware"));
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown" && p.load > load);
-    captured.resolve({ url, title: "Original page", text: "The original document is no longer showing.", truncated: false });
-    expect((await whenPageChanged)?.browserPage).toBeUndefined();
+    whenPageChanged.resolve({ url, title: "Original page", text: "The original document is no longer showing.", truncated: false });
+    const changed = await whenPageChanged.turn;
+    expect(changed?.browserPage).toBeUndefined();
+    expect(changed?.observation?.selectedObject).toBeUndefined();
     world.browser.pageContext = undefined;
+    expect(screenRunNow(editAddress, false, original)).toBe("ControlNotRun");
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const request = async (operationId: string, operation: ScreenOperation) => {
+      world.ask.nextReplyChunks = ["Editing the local address draft."];
+      world.ask.nextActions = proposeDirect(world, edit, operationId, operation);
+      const words = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+      const turn = await ask(running, words);
+      await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId, outcome: "applied" }));
+      expect(turn?.screen?.controls).toContainEqual({ label: operation.label, role: operation.type === "screen_fill" ? "field" : "button" });
+      expect(JSON.stringify(turn?.screen)).not.toMatch(/news\.example|on-device-agents|enclave\.example|keys-in-hardware|orchid\.invalid/u);
+    };
+    const current = "https://enclave.example/keys-in-hardware";
+    const fillAddress = { type: "screen_fill", label: "Address", value: "orchid.invalid" } as const;
+    const clear = { type: "screen_press", label: "Clear address" } as const;
+    await request("edit-loaded-address", editAddress);
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Address");
+    expect(input("Address")?.value).toBe(current);
+    await until(alpha, runtime, Library, (s) => s.read.status === "Loaded");
+    const earlier = visit("Press Clear address");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlRunsNow");
+    expect(screenRunNow(fillAddress, false, earlier)).toBe("ControlRunsNow");
+    await fill("Address", "keys");
+    expect(document.querySelector("[aria-label='Address suggestions']")?.textContent).toContain("/keys-in-hardware");
+    expect(screenRunNow(clear, false, earlier)).toBe("ControlNotRun");
+    expect(screenRunNow(fillAddress, false, earlier)).toBe("ControlNotRun");
+    await request("fill-loaded-address", fillAddress);
+    expect(input("Address")?.value).toBe(fillAddress.value);
+    await request("clear-loaded-address", clear);
+    expect(input("Address")?.value).toBe("");
+    await request("cancel-loaded-address", { type: "screen_press", label: "Cancel editing" });
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered" && s.selected === tab);
+    expect(input("Address")).toBeNull();
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe(current);
+    const beforeChange = visit("Press Edit address");
+    expect(screenRunNow(editAddress, false, beforeChange)).toBe("ControlRunsNow");
+    await drawn(() => world.browser.readdressFromPage?.(`tab${tab}`, "https://enclave.example/next-section"));
+    await vi.waitFor(() => expect(button(/^Edit address/)?.textContent).toContain("next-section"));
+    expect(screenRunNow(editAddress, false, beforeChange)).toBe("ControlNotRun");
 
     // spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"
     await press("Menu");
@@ -958,7 +1180,13 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Tabs, (s) => s.privates.includes(s.selected));
     await go("news.example/on-device-agents");
     await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
-    expect((await ask(running, "Summarize this page"))?.browserPage).toBeUndefined();
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    const withheld = await ask(running, "Summarize this page for my notes");
+    expect(withheld).toMatchObject({ observation: { view: "browser", sensitive: true } });
+    expect(withheld?.browserPage).toBeUndefined();
+    for (const key of ["screen", "notesFolders", "phoneStatus", "observation.location", "observation.selectedObject", "observation.chatHeight"]) {
+      expect(withheld).not.toHaveProperty(key);
+    }
   });
 
   it("History is kept through a restart (spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/index.md, \"Story: Save the session\")", async () => {

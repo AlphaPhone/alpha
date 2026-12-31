@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
 import { onImageCheck } from "../shell/index.vibe";
-import { cameraSettingOf, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, cameraSettingOf, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -51,6 +51,8 @@ type Readback = {
 
 export const automationDraftLayer = "workflows-automation-draft";
 export const workflowRenameEditedLayer = "workflows-rename-edited";
+export const inboxResponseLayers = { Reply: "inbox-reply", ReplyAll: "inbox-reply-all", Forward: "inbox-forward" } as const;
+const inboxResponses: ReadonlySet<string> = new Set(Object.values(inboxResponseLayers));
 const layerMarker = "data-alpha-suite-layer";
 const controlMarker = "data-alpha-suite-control";
 const rowSelector = "[data-alpha-suite-row]";
@@ -93,9 +95,41 @@ export function suiteScreenDestination(
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
 
-/** Offers a menu opener and confirms its own visible panel on the same visit. The items stay owner-only. */
+/** Reuses the owner's local search. Only the mounted query revision can edit or clear the list. */
+export function suiteListSearch({ layer, visit, query, change, current }: {
+  readonly layer: "notes-list" | "workflows-list";
+  readonly visit: object;
+  readonly query: string;
+  readonly change: (value: string) => void;
+  readonly current: () => boolean;
+}) {
+  const field = (input: HTMLInputElement | null) => {
+    if (!input) return;
+    const release = bindScreenControlVisit(input, visit);
+    const unbind = bindScreenFill(input, (value) => {
+      if (value.length > 4_000 || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value) || input.value !== query || !current()) return undefined;
+      return { apply: () => change(value), confirmed: () => current() && input.value === value };
+    });
+    return () => { unbind(); release(); };
+  };
+  const clear = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return suiteScreenDestination(button, () => {
+      const list = button.closest(`[${layerMarker}='${layer}']`);
+      const input = list?.querySelector<HTMLInputElement>(`input[type="search"][${controlMarker}]`);
+      if (!input || !query || input.value !== query || screenControlVisit(input) !== visit || !current()) return undefined;
+      return (anchor) => anchor === list && current() && anchor.contains(input) && input.value === "" && !button.isConnected;
+    }, visit);
+  };
+  return {
+    field: { ref: field, "data-alpha-suite-control": "", "data-screen-value-withheld": "", "data-screen-fully-visible": "" },
+    clear: { ref: clear, "data-alpha-suite-control": layer, "data-screen-fully-visible": "", "data-consequence": "none" as const },
+  };
+}
+
+/** Offers a menu opener and confirms its own visible panel on the same visit. */
 export function suiteScreenMenu({ layer, source, current }: {
-  readonly layer: "photos-viewer-actions" | "slack-options" | "slack-conversation-options" | "telegram-options";
+  readonly layer: "clock-options" | "inbox-message-actions" | "photos-viewer-actions" | "slack-options" | "slack-conversation-options" | "telegram-options";
   readonly source: NonNullable<Destination["source"]>;
   readonly current: (trigger: HTMLButtonElement) => boolean;
 }) {
@@ -107,7 +141,7 @@ export function suiteScreenMenu({ layer, source, current }: {
         && menu.id !== "" && trigger.getAttribute("aria-controls") === menu.id
         && menu.matches("[data-state='open']:is([role='menu'],[role='dialog'][data-alpha-menu-dialog])")
         && screenFullyVisible(menu) && current(trigger);
-    }, source);
+    }, source, layer === "clock-options" || layer === "inbox-message-actions" ? "layout" : undefined);
   };
   return {
     trigger: { ref, [controlMarker]: layer },
@@ -224,7 +258,7 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
   const listbox = anchor.getAttribute("role") === "listbox" ? anchor.getBoundingClientRect() : undefined;
-  const visible = seen.controls.filter(({ element, near }) => {
+  const inView = seen.controls.filter(({ element, near }) => {
     if (!near || !anchor.contains(element) || !element.hasAttribute(controlMarker) || isScreenTargetProtected(element)) return false;
     const row = element.closest(rowSelector);
     if (row !== null && !screenFullyVisible(row)) return false;
@@ -232,6 +266,9 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
     const box = element.getBoundingClientRect();
     return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
   });
+  const visible = (layer === "notes-list" || layer === "workflows-list") && !inView.some(({ element }) => element.matches("input[type='search']"))
+    ? inView.filter(({ control, sharedLabel }) => (sharedLabel ?? control.label) !== "Clear search")
+    : inView;
   const close = layer === "maps-place" && anchor.matches("section[aria-label='Place details'][data-alpha-maps-place-visit]")
     && visible.find(({ control, element }) => control.role === "button" && control.label === "Close place" && !control.disabled
       && screenFullyVisible(element));
@@ -327,7 +364,20 @@ function storedNotesLabels(displayed: Displayed): readonly string[] | undefined 
   return ["Notes", ...new Set(labels)];
 }
 
+function prepareField(view: string, layer: string, live: SuiteControl, value: string, reviewed: boolean) {
+  const hasLineFeedOrTab = /[\t\n]/u.test(value);
+  if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return null;
+  const owned = prepareOwnedScreenFill(live.element, value);
+  if (owned === null) return null;
+  if (view === "inbox" && inboxResponses.has(layer)) {
+    if (!reviewed || !owned || (hasLineFeedOrTab && live.control.label !== "Message")) return null;
+  } else if (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n"))) return null;
+  if (view === "messages" && reviewed && !owned?.retainedField) return null;
+  return owned;
+}
+
 function ownerReviewConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "inbox" && inboxResponses.has(layer) && role === "field" && (label === "Subject" || label === "Message")) return "destructive";
   if (view === "inbox" && (layer === "inbox-search" || layer === "inbox-list") && role === "button"
     && /^Open email in position [1-9][0-9]{0,8}$/u.test(label)) return "destructive";
   if (view === "reminders" && layer === "reminders-task-list" && role === "button"
@@ -394,7 +444,9 @@ function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
 function notesNeighborsChanged(shelf: Element, button: Element, record: MutationRecord): boolean {
   if (!shelf.contains(record.target) || button.contains(record.target)) return false;
   if (record.type === "attributes") return record.attributeName === controlMarker
-    && record.target instanceof HTMLButtonElement && record.target.hasAttribute("data-alpha-notes-row");
+    && ((record.target instanceof HTMLButtonElement && record.target.hasAttribute("data-alpha-notes-row"))
+      || ((record.target instanceof HTMLInputElement || record.target instanceof HTMLButtonElement)
+        && record.target.closest("[data-alpha-notes-search]") !== null));
   return record.type === "childList"
     && [...record.addedNodes, ...record.removedNodes].every((entry) =>
       !(entry instanceof Element) || (!entry.contains(button) && !entry.matches(notesScopeBoundary)
@@ -438,6 +490,28 @@ function retainedNavigation({ anchor, layer }: Displayed, handles: ReadonlyMap<s
   return { handle, unaffected: (record) => record.type === "childList" && anchor.contains(people) && people.contains(record.target) };
 }
 
+const publicTabSelections: ReadonlyMap<string, readonly string[]> = new Map([
+  ["browser-library", ["Bookmarks", "History"]],
+  ["clock-world", ["World"]],
+  ["clock-alarms", ["Alarms"]],
+  ["clock-timers", ["Timers"]],
+  ["clock-stopwatch", ["Stopwatch"]],
+  ["phone-tabs", ["Recents", "Keypad"]],
+  ["phone-keypad", ["Keypad"]],
+  ["photos-sections", ["Library", "Albums"]],
+  ["slack-sections", ["All", "Unread", "Mentions", "Channels", "DMs"]],
+  ["telegram-chat-filters", ["All", "Unread", "Personal", "Groups", "Channels"]],
+]);
+
+function selectedPublicTab({ layer, seen }: Displayed): SeenControl | undefined {
+  const labels = publicTabSelections.get(layer);
+  if (!labels || seen.partial) return undefined;
+  const [tab, second] = seen.controls.filter(({ control }) => control.role === "tab" && control.value === "selected");
+  if (!tab || second || tab.sharedLabel !== undefined || tab.control.disabled || tab.control.consequence !== undefined
+    || tab.element.getAttribute(controlMarker) !== "" || tab.element.hasAttribute("data-screen-value-withheld")) return undefined;
+  return labels.includes(tab.control.label) ? tab : undefined;
+}
+
 function buildSuiteRead(
   host: Window,
   wireView: string,
@@ -448,20 +522,25 @@ function buildSuiteRead(
   const handles = new Map<string, Target>();
   const review = new Map<string, ReviewTarget>();
   const messageComposer = isMessageComposer(wireView, displayed.layer);
+  const selectedTab = selectedPublicTab(displayed);
   const controls = displayed.controls.map((seen): OfferedControl => {
     const { role, disabled } = seen.control;
+    if (displayed.layer === "clock-timers" && role === "button"
+      && seen.element.matches("button[data-screen-observe-only][data-screen-label]")) {
+      return { role: "option", label: seen.control.label, ...(disabled ? { disabled } : {}) };
+    }
     const draftField = messageComposer && messageField(seen);
     const label = draftField ? "Message" : seen.control.label;
     const reviewed = draftField ? "destructive" : ownerReviewConsequence(wireView, displayed.layer, seen.control);
     const consequence = reviewed ?? seen.control.consequence;
-    const action = actionOf(seen, reviewed !== undefined);
+    const selected = seen === selectedTab || (wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected");
+    const action = selected ? undefined : actionOf(seen, reviewed !== undefined);
     const id = action ? host.crypto.randomUUID() : undefined;
     if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
     const binding = role === "button" && consequence === preparedConsequence(wireView, displayed.layer, label)
       && screenControlRun(seen.control, true) === "ControlRunsNow"
       ? reviews.get(seen.element) : undefined;
     if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
-    const selected = wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected";
     const repeat = action?.kind === "confirmation" ? workflowRepeatValue(wireView, displayed.layer, seen.control) : undefined;
     const value = selected ? "selected" : repeat;
     return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
@@ -608,11 +687,8 @@ export function exposeSuiteWebScreen(node: HTMLElement, view: View): (() => void
       if (action.kind === "cameraCapture" || action.kind === "cameraReturn") return "refused";
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[^\P{Cc}\t\n]|[\u2028\u2029]/u.test(value)) return "refused";
-        const hasLineFeedOrTab = /[\t\n]/u.test(value);
-        if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
-        const owned = prepareOwnedScreenFill(live.element, value);
-        if (owned === null || (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n")))) return "refused";
-        if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
+        const owned = prepareField(wireView, screen.layer, live, value, target.ownerReview);
+        if (owned === null) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {

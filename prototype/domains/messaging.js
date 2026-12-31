@@ -348,6 +348,26 @@ function createMessagingState() {
 
 // ─── SHARED MESSAGING COMPONENTS ────────────────────────────────────────────
 
+function renderMessagingUnreachable(S, app) {
+  const view = app.toLowerCase();
+  const prefix = app === "Telegram" ? "tg" : "sl";
+  const eligible = !P.nativeSuite && S.sys.privacy.shares[view] && S.retryOwner?.();
+  const title = app + " unreachable";
+  return `<div class="view-layer" data-proto-id="view-${view}-unreachable"${eligible ? ` data-native-title="${title}"` : " data-screen-withheld"}>
+    ${ui.header({ title: app, view: app, id: prefix + "-header-unreachable" })}
+    <div class="screen-scroll no-dock-pad"><div class="screen-pad">
+      ${ui.emptyState({
+        icon: "alertTriangle",
+        title,
+        detail: "Could not reach the Alpha agent. Start Alpha or try again.",
+        action: ui.button({ label: "Try again", variant: "secondary", act: "messaging-retry", id: prefix + "-unreach-retry",
+          attrs: { "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"', "data-quint": "screenStepAllowed" } }),
+        id: prefix + "-unreach-empty",
+      })}
+    </div></div>
+  </div>`;
+}
+
 function renderAuthStepFrame({ id, platform, title, subtitle, body, footer }) {
   return `<div class="screen-scroll no-dock-pad">
     <div class="auth-step-frame" data-alpha-sensitive="true" data-proto-id="${esc(id)}">
@@ -594,7 +614,7 @@ function renderTelegram(S) {
     </div>`;
   }
   if (phase === "absent") {
-    return `<div class="view-layer" data-proto-id="view-telegram-absent">
+    return `<div class="view-layer" data-proto-id="view-telegram-absent" data-screen-withheld>
       ${ui.header({ title: "Telegram", view: "Telegram", id: "tg-header-absent" })}
       <div class="screen-scroll no-dock-pad"><div class="screen-pad">
         ${ui.emptyState({
@@ -607,20 +627,7 @@ function renderTelegram(S) {
       </div></div>
     </div>`;
   }
-  if (phase === "unreachable") {
-    return `<div class="view-layer" data-proto-id="view-telegram-unreachable">
-      ${ui.header({ title: "Telegram", view: "Telegram", id: "tg-header-unreachable" })}
-      <div class="screen-scroll no-dock-pad"><div class="screen-pad">
-        ${ui.emptyState({
-          icon: "alertTriangle",
-          title: "Telegram unreachable",
-          detail: "Could not connect to your Telegram session. Check your connection and try again.",
-          action: ui.button({ label: "Try again", variant: "primary", size: "sm", act: "tg-retry-connect", id: "tg-unreach-retry" }),
-          id: "tg-unreach-empty",
-        })}
-      </div></div>
-    </div>`;
-  }
+  if (phase === "unreachable") return renderMessagingUnreachable(S, "Telegram");
   if (phase === "SignedOut" || phase === "SessionExpired") {
     return `<div class="view-layer" data-proto-id="view-telegram-auth">
       ${ui.header({ title: "Telegram", view: "Telegram", id: "tg-header-auth" })}
@@ -853,9 +860,9 @@ function renderTelegram(S) {
           <input class="search-input" type="search" aria-label="Search Telegram" placeholder="Search Telegram" value="${esc(tg.query)}" data-input="tg-query"${chats ? ' data-native-control="Search Telegram"' : ""} data-proto-id="tg-search-input" />
         </div>
 
-        <div class="chip-row" data-proto-id="tg-filters">
+        <div class="chip-row" data-proto-id="tg-filters" role="tablist" aria-label="Filter Telegram chats">
           ${(P.nativeSuite ? ["All", "Unread", "Archived"] : ["All", "Unread", "Personal", "Groups", "Channels", "Archived"]).map((f) =>
-            ui.chip({ label: f, active: tg.filter === f, act: "tg-set-filter", attrs: { "data-filter": f, ...ui.native(chats && tg.filter !== f && f) }, id: `tg-filter-${f.toLowerCase()}` })
+            ui.chip({ label: f, active: tg.filter === f, act: "tg-set-filter", attrs: { role: "tab", "data-filter": f, ...ui.native(chats && f) }, id: `tg-filter-${f.toLowerCase()}` })
           ).join("")}
         </div>
 
@@ -1153,20 +1160,7 @@ function renderSlack(S) {
       </div></div>
     </div>`;
   }
-  if (phase === "unreachable") {
-    return `<div class="view-layer" data-proto-id="view-slack-unreachable">
-      ${ui.header({ title: "Slack", view: "Slack", id: "sl-header-unreachable" })}
-      <div class="screen-scroll no-dock-pad"><div class="screen-pad">
-        ${ui.emptyState({
-          icon: "alertTriangle",
-          title: "Slack unreachable",
-          detail: "Could not reach your Slack workspace right now.",
-          action: ui.button({ label: "Retry", variant: "primary", size: "sm", act: "sl-retry", id: "sl-unreach-retry" }),
-          id: "sl-unreach-empty",
-        })}
-      </div></div>
-    </div>`;
-  }
+  if (phase === "unreachable") return renderMessagingUnreachable(S, "Slack");
   if (phase === "Connect" || phase === "WaitingOAuth") {
     const hasWs = sl.workspaces.length > 0 && S.scenario !== "signed-out";
     return `<div class="view-layer" data-proto-id="view-slack-connect">
@@ -1415,11 +1409,11 @@ function renderSlack(S) {
           ${channels && sl.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "sl-clear-search", attrs: ui.native("Clear search") }) : ""}
         </div>
 
-        <div class="chip-row" data-proto-id="sl-tabs">
+        <div class="chip-row" data-proto-id="sl-tabs" role="tablist" aria-label="Filter Slack conversations">
           ${["All", "Unread", "Mentions", "Channels", "DMs"].map(t => {
             const label = P.nativeSuite && t === "DMs" ? "Direct" : t;
             return ui.chip({ label, active: sl.tab === t, act: "sl-set-tab",
-              attrs: { "data-tab": t, ...ui.native(channels && sl.tab !== t && label) }, id: `sl-tab-${t.toLowerCase()}` });
+              attrs: { role: "tab", "data-tab": t, ...ui.native(channels && label) }, id: `sl-tab-${t.toLowerCase()}` });
           }).join("")}
         </div>
 
@@ -1881,6 +1875,12 @@ P.registerDomain("messaging", {
   },
 
   actions: {
+    "messaging-retry": (S) => {
+      const list = S.view === "Telegram" ? S.messaging.tg : S.view === "Slack" ? S.messaging.sl : null;
+      if (list?.phase !== "unreachable" || !S.retryOwner?.()) return false;
+      list.phase = "Ready";
+      syncMessagingBadges(S);
+    },
     // ── Telegram Auth ──
     "tg-retry-connect": (S) => { S.messaging.tg.phase = "Ready"; syncMessagingBadges(S); },
     "tg-send-code": (S) => {
@@ -2194,7 +2194,6 @@ P.registerDomain("messaging", {
     "tg-proposal-dismiss": (S) => { S.messaging.tg.proposal = null; },
 
     // ── Slack Auth & Workspace ──
-    "sl-retry": (S) => { S.messaging.sl.phase = "Ready"; syncMessagingBadges(S); },
     "sl-start-oauth": (S) => { S.messaging.sl.phase = "WaitingOAuth"; },
     "sl-cancel-connect": (S) => {
       const sl = S.messaging.sl;
@@ -2490,6 +2489,14 @@ P.registerDomain("messaging", {
   scenarios: {
     "*": (S) => {
       const M = S.messaging;
+      if (S.scenario === "list-recovery") {
+        const { tg, sl } = createMessagingState().messaging;
+        M.tg = { ...tg, phase: "unreachable", proposal: null };
+        M.sl = { ...sl, phase: "unreachable", drafts: [] };
+      } else {
+        if (M.tg.phase === "unreachable") M.tg.phase = "Ready";
+        if (M.sl.phase === "unreachable") M.sl.phase = "Ready";
+      }
       M.tg.menuOpen = false;
       M.tg.chatMenuOpen = false;
       M.tg.sheet = null;

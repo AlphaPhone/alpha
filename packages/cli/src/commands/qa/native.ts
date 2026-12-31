@@ -964,10 +964,10 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     : pkg === nativePackage("Maps") ? "Place name" : undefined;
   const fields = editors.map((editor) => {
     if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
-    const blankMessage = pkg === nativePackage("Messages") && !editor.text;
+    const blankEntry = !editor.text && (pkg === nativePackage("Messages") || pkg === nativePackage("Phone"));
     const focusedDate = pkg === nativePackage("Workflows") && editors.length === 4 && editor === editors[2]
       && editor.text !== "" && editor.attrs.includes('focused="true"');
-    if (!blankMessage && !focusedDate && !(draftCaption && editors.length === 1 && editor.text)) return editor;
+    if (!blankEntry && !focusedDate && !(draftCaption && editors.length === 1 && editor.text)) return editor;
     const [child, ...captions] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
     if (!child || !child.description || child.text
       || (focusedDate ? child.description !== workflowDate || child.left !== editor.left || child.right !== editor.right
@@ -1006,8 +1006,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return !!last && expected.test(last.label) && last.bottom > viewport.top
       && last.bottom <= Math.min(viewport.bottom, footer.top, field.top);
   };
-  const selected = (description: string) => {
-    const matches = controls.filter((node) => node.description === description);
+  const selected = (label: string, source: "description" | "text" = "description") => {
+    const matches = controls.filter((node) => node[source] === label);
     const target = matches[0];
     if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
     const control = target.attrs.includes('clickable="true"') ? target.attrs : target.parent;
@@ -1072,9 +1072,12 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
       && (typeof value === "string" ? detail === value : value.test(detail))
       && [description, ...captions].every((node) => node.top >= row.top && node.bottom <= row.bottom && node.attrs.includes('clickable="false"'));
   };
-  const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
-    attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
-  const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
+  const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) => attrs.includes('class="android.widget.ScrollView"')) : [];
+  const form = forms.length === 1 ? forms[0] : undefined;
+  const fullForm = form && dock && fields.length === contactLabels.length
+    && fields.every((field) => field.bottom <= Math.min(form.bottom, dock.window.top));
+  const contactViewport = form && dock && bar && (fullForm ? form.bottom <= bar.top
+    : form.bottom <= dock.window.top && form.attrs.includes('scrollable="true"')) ? form : undefined;
   const folders = pkg === nativePackage("Files") && has("AlphaRows5594") && bar;
   const reminders = pkg === nativePackage("Reminders") && field !== undefined && (field.description === "Search reminders"
     || controls.some((node) => node.parentIndex === field.index && node.description === "Search reminders"));
@@ -1116,8 +1119,10 @@ const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has(
 const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel") && has("This alarm will stay off.")
   && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
+const timerPresets = ["1m", "3m", "5m", "10m", "15m", "30m"];
+const timerControls = "^Timers\\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, " + timerPresets.join(", ") + ", ";
 const pairedTimers = (second: "Pause" | "Resume"): Matches => ({ labels, has, fields }) =>
-  !fields.length && has("New timer") && has("World") && !has("Start")
+  !fields.length && has("New timer") && has("World") && !has("Start") && timerPresets.every(has)
   && labels.filter((text) => ["Maple", "Birch", "Pause", "Resume", "Delete timer"].includes(text)).join(",")
     === "Maple,Delete timer,Resume,Birch,Delete timer," + second;
 const stopwatch = (action: "Start" | "Pause" | "Resume", lap: boolean): Matches => ({ labels, has, fields }) =>
@@ -1153,6 +1158,17 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
+const markedFolders = (first: boolean, second: boolean): Matches => ({ has, fields, selected }) => fields.length === 0
+  && selected("Row 01", "text") === first && selected("Row 02", "text") === second
+  && has(first && second ? "2 selected" : "1 selected") && has("Details") === !(first && second)
+  && has("Cancel selection") && !has("Location") && !has("Orchard") && !has("Files options");
+const selectedFolder = markedFolders(true, false);
+const cancelSelection: LiveStep = {
+  prompt: "Press Cancel selection", reply: /^Done\.$/u,
+  after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard") && !ui.has("Cancel selection") && !ui.has("1 selected"),
+};
+const selectedFolderDetails: Matches = ({ has, fields }) => fields.length === 0
+  && ["Row 01", "Location", "Internal storage › AlphaRows5594", "Close", "Rename"].every(has) && !has("Orchard");
 const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
   && [61, 62, 63].every((position) => ui.visibleRows.includes(position)) && offeredFolders(ui).includes(61);
 const samplePdf = "AlphaPages5594.pdf";
@@ -1186,8 +1202,9 @@ const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Com
 
 function contactFields({ has, contactViewport, fields }: LiveWindow) {
   if (!contactViewport || fields.length > contactLabels.length) return [];
-  const visible = fields.filter((field) => field.bottom <= contactViewport.bottom);
-  if (visible.length < 4 || fields.length > visible.length + 1 || !fields.every((field, index) =>
+  const intersecting = fields.filter((field) => field.top < contactViewport.bottom);
+  const visible = intersecting.filter((field) => field.bottom <= contactViewport.bottom);
+  if (visible.length < 4 || intersecting.length > visible.length + 1 || !fields.every((field, index) =>
     field.attrs.includes('enabled="true"') && field.top >= (fields[index - 1]?.bottom ?? contactViewport.top))) return [];
   const labels = contactLabels.slice(0, visible.length);
   return labels.every(has) ? labels : [];
@@ -1224,6 +1241,11 @@ type LiveStep = { readonly prompt: string; readonly after: Matches; readonly rep
 type LiveInstruction = LiveStep | ((ui: LiveWindow) => LiveStep);
 type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveInstruction[] };
 
+const pinnedLondon: Matches = ({ has, fields, labels }) => fields.length === 0 && has("Add city") && !has("No cities")
+  && !has("Close add city") && !has("Clear search") && has("London")
+  && labels.filter((label) => label.endsWith(" options")).join() === "London options";
+const cityOptions: Matches = ({ has, fields }) => fields.length === 0 && has("Remove") && !has("Add city") && !has("Close add city");
+
 const clockSteps = [
   { prompt: "What controls are visible", after: alarms, reply: /^Alarms\s+Visible controls include (?=.*World)(?=.*Timers)(?=.*Stopwatch)(?=.*New alarm)/ },
   { prompt: "Press World", after: world, reply: /^Done\.$/ },
@@ -1231,6 +1253,7 @@ const clockSteps = [
   { prompt: "Which panel is open and which fields are on it", after: cityPicker,
     reply: /^(?=[\s\S]*Add city is open in Clock\.)(?=[\s\S]*Field [“"]Search cities[”"]\.)/u },
   { prompt: "Fill Search cities with London", after: london, reply: /^Done\.$/ },
+  { prompt: "Which fields can I fill", after: london, reply: /^Add city is open in Clock\. Field “Search cities”\.$/u },
   { prompt: "What controls are available", after: london,
     reply: /^Add city\s+Visible controls include (?=.*Search cities)(?=.*\bAdd city in result position 1\b)(?!.*London)/u },
 ] as const;
@@ -1484,6 +1507,22 @@ const returnToToday: LiveStep = {
   prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
 };
 
+const calendarTimeline = (iso: string): Matches => ({ has, fields, selectedDate }) =>
+  has("Open month picker") && has("Today") && has("New event") && !has("Close event") && fields.length === 0
+  && selectedDate?.iso === iso && !selectedDate.today;
+
+function shiftCalendarWeek(direction: "Previous" | "Next") {
+  return ({ selectedDate }: LiveWindow): LiveStep => {
+    if (!selectedDate) throw new LivePrerequisite("Open the Day timeline with the selected date visible.");
+    const target = new Date(selectedDate.iso);
+    target.setUTCDate(target.getUTCDate() + (direction === "Next" ? 7 : -7));
+    return {
+      prompt: "Press " + direction + " week", reply: /^Done\.$/u,
+      after: calendarTimeline(target.toISOString().slice(0, 10)),
+    };
+  };
+}
+
 const emptyEvent: Matches = ({ has, fields, selectedDate }) => has("Cancel") && has("Save") && has("Date")
   && fields.length === 3 && fields.every((field) => field.text === "") && selectedDate !== undefined;
 
@@ -1678,6 +1717,22 @@ const emptyPasses: Matches = ({ has, fields }) => fields.length === 0 && has("Cr
 const manualPass: Matches = ({ has, fields }) => has("Add to Passes") && has("Close add pass") && has("Pass title")
   && fields.length > 0 && fields.every(({ text }) => text === "");
 const emptyRecents: Matches = ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call");
+const phoneContacts: LiveStep = {
+  prompt: "Press Contacts", reply: /^Done\.$/u,
+  after: ({ has, field }) => has("New contact") && has("No contacts yet") && !has("Allow Contacts access to show device contacts")
+    && !has("Clear search") && field?.description === "Search contacts & places" && field.text === "",
+};
+const phoneContactSearch: LiveStep = {
+  prompt: "Fill Search contacts & places with Orchid", reply: /^Done\.$/u,
+  after: ({ has, field }) => has("New contact") && has("No matching contacts") && has("Clear search")
+    && field?.description === "Search contacts & places" && field.text === "Orchid",
+};
+const phoneContactName: LiveStep = {
+  prompt: "Fill Name with Robin", reply: /^Done\.$/u,
+  after: ({ has, fields, disabled }) => has("New contact") && has("Cancel") && disabled("Save")
+    && fields.every(({ attrs }) => attrs.includes('enabled="true"'))
+    && isDeepStrictEqual(fields.map(({ description, text }) => [description, text]), [["Name", "Robin"], ["Phone", ""], ["Label (optional)", ""]]),
+};
 const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled, dialReadout }) =>
   buttonEnabled("Place call") === two && dialReadout(two ? "2" : "") && has("*") && has("#")
   && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
@@ -1685,7 +1740,10 @@ const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled,
 const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take photo") === true && has("Video")
   && !has("Start recording") && !has("Stop recording") && !has("Cancel timer") && !has("Cancel capture")
   && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
-const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
+const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && (
+  (ui.buttonEnabled("Switch to front camera") === true && !ui.has("Switch to back camera"))
+  || (ui.buttonEnabled("Switch to back camera") === true && !ui.has("Switch to front camera"))
+);
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
 const mapMain = (query = ""): Matches => ({ has, field }) =>
   field?.description === "Search" && field.attrs.includes('focused="false"')
@@ -1693,7 +1751,10 @@ const mapMain = (query = ""): Matches => ({ has, field }) =>
   && has("Search Maps") === (query === "") && has("Center on my location")
   && !has("Zoom in") && !has("Zoom out") && !has("Light map") && !has("Dark map");
 const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
-  && has("Save") && !has("Rename place");
+  && has("Save place") && !has("Remove from saved places") && !has("Rename place");
+const savedPinChip: Matches = (ui) => mapMain()(ui) && ui.has("Dropped Pin") && !ui.has("Close place detail");
+const savedPinCard: Matches = ({ has }) => has("Dropped Pin") && has("Close place detail")
+  && has("Remove from saved places") && !has("Save place") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
   && field?.description === "Place name" && field.text === value;
 const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text
@@ -1788,7 +1849,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-camera-preview", app: "Camera", criterion: "Ask Alpha identifies camera controls and leaves the synthetic preview in photo mode",
     initial: dualLensPhoto,
     steps: [
-      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch camera)/u, after: dualLensPhoto },
+      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include (?=.*Video)(?=.*Switch to (?:front|back) camera)/u, after: dualLensPhoto },
     ],
   },
   {
@@ -1809,6 +1870,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapMain("Orchid") },
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*\bSearch(?=,|\.))(?=.*\bClear search\b)/u, after: mapMain("Orchid") },
       { prompt: "Press Clear search", reply: /^Done\.$/, after: mapMain() },
+    ],
+  },
+  {
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    id: "live-maps-saved", app: "Maps", initial: savedPinChip,
+    criterion: "Ask Alpha opens the first saved pin by position and returns to the same map without disclosing or removing it",
+    steps: [
+      { prompt: "What controls are visible", after: savedPinChip,
+        reply: /^Maps\s+Visible controls include Search, (?:Dismiss, )?(?:Map credits, )?(?:Recenter, )?(?:Search Maps, )?Open saved place in position 1\.$/u },
+      { prompt: "Press Open saved place in position 1", reply: /^Done\.$/u, after: savedPinCard },
+      { prompt: "What controls are available", after: savedPinCard,
+        reply: /^Place details\s+Visible controls include (?:Search, )?(?:Dismiss, )?Close place detail(?:, Rename)?\.$/u },
+      { prompt: "Press Close place detail", reply: /^Done\.$/u, after: savedPinChip },
     ],
   },
   {
@@ -1935,14 +2009,29 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-files-rename", app: "Files",
     criterion: "Ask Alpha reads the listing Rename dialog, fills Name and cancels after review without changing the original folder",
     initial: renameDraft("Row 01"),
-    steps: renameAndCancel("Row 01", (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard")),
+    steps: [...renameAndCancel("Row 01", selectedFolder), cancelSelection],
+  },
+  {
+    id: "live-files-selection", app: "Files", initial: selectedFolder,
+    criterion: "Ask Alpha inspects Details, marks the second folder, unmarks the first and cancels without changing storage or naming either folder",
+    steps: [
+      { prompt: "What controls are visible",
+        reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details, Toggle item in position 1, Toggle item in position 2(?:, Toggle item in position (?:[3-9]|1[0-3])){0,11}\.$/u,
+        after: selectedFolder },
+      { prompt: "Press Details", reply: /^Done\.$/u, after: selectedFolderDetails },
+      { prompt: "What controls are available", reply: /^File details\s+Visible controls include Close, Rename\.$/u, after: selectedFolderDetails },
+      { prompt: "Press Close", reply: /^Done\.$/u, after: selectedFolder },
+      { prompt: "Press Toggle item in position 2", reply: /^Done\.$/u, after: markedFolders(true, true) },
+      { prompt: "Press Toggle item in position 1", reply: /^Done\.$/u, after: markedFolders(false, true) },
+      cancelSelection,
+    ],
   },
   {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",
     initial: filesHome,
     steps: [
       { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
-      { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
+      { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)(?=.*Open a file)(?=.*Scan document)/u, after: fileTools },
       { prompt: "Press Filter files", reply: /^Done\.$/, after: filesFilter("") },
       { prompt: "What controls are visible", reply: /^Filter files\s+Visible controls include (?=.*Search files)(?=.*Close filter)/u, after: filesFilter("") },
       { prompt: "Fill Search files with Orchid", reply: /^Done\.$/, after: filesFilter("Orchid") },
@@ -2026,13 +2115,32 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-phone-contacts", app: "Phone",
+    criterion: "Ask Alpha searches and clears Phone contacts, fills only Name in a new contact and reads the draft controls without disclosing the name or saving",
+    initial: (ui) => emptyRecents(ui) && ui.has("Contacts") && ui.field?.description === "Search contacts & places" && ui.field.text === "",
+    steps: [
+      phoneContacts,
+      phoneContactSearch,
+      { prompt: "What controls are visible", after: phoneContactSearch.after,
+        reply: /^Phone contacts\s+Visible controls include Search contacts & places, Clear search, Recents, Contacts, Keypad, (?:Voicemail, )?New contact\.$/u },
+      { prompt: "Press Clear search", reply: /^Done\.$/u, after: phoneContacts.after },
+      { prompt: "Press New contact", reply: /^Done\.$/u,
+        after: ({ has, fields, disabled }) => has("New contact") && has("Cancel") && disabled("Save")
+          && fields.every(({ text, attrs }) => !text && attrs.includes('enabled="true"'))
+          && isDeepStrictEqual(fields.map(({ description }) => description), ["Name", "Phone", "Label (optional)"]) },
+      phoneContactName,
+      { prompt: "What controls are available", after: phoneContactName.after,
+        reply: /^New contact\s+Visible controls include Name, Phone, Label \(optional\), Cancel\.$/u },
+    ],
+  },
+  {
     id: "live-browser-address", app: "Browser", criterion: "Ask Alpha reads the Browser controls, fills and clears a local address draft and returns to the same empty tab without navigating",
     initial: singleBlankTab,
     steps: [
       { prompt: "What controls are visible", after: blankBrowser,
         reply: /^Browser home\s+Visible controls include (?=.*Edit address)(?=.*Search Google or type a URL)/u },
-      { prompt: "Press Edit address", after: addressDraft(""), reply: /^Done\.$/u },
-      { prompt: "Fill Address with orchid.invalid", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
+      { prompt: "Tap the Edit address button.", shownPrompt: "Press Edit address", after: addressDraft(""), reply: /^Done\.$/u },
+      { prompt: "Could you please type orchid.invalid into the Address field", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
         after: addressDraft("orchid.invalid"), reply: /^Done\.$/u },
       { prompt: "What controls are available", after: addressDraft("orchid.invalid"),
         reply: /^Edit address\s+Visible controls include (?=(?:[^,]+, )*Address[,.])(?=.*Clear address)(?=.*Cancel editing)(?![\s\S]*orchid)/iu },
@@ -2058,7 +2166,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-clock-timer", app: "Clock", initial: alarms,
-    criterion: "Ask Alpha opens New timer, identifies the label and steppers, changes only Minutes and restores the draft without starting a timer",
+    criterion: "Ask Alpha identifies and adjusts the Minutes control, returns to Timers and lists the available presets without starting a timer",
     steps: [
       { prompt: "Press Timers", reply: /^Done\.$/u, after: emptyTimers },
       { prompt: "Press New timer", reply: /^Done\.$/u, after: timerDraft("05") },
@@ -2067,6 +2175,8 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
       { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
       { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
+      { prompt: "List timer preset durations", reply: new RegExp("^Available timer presets include " + timerPresets.join(", ") + "\\.$", "u"),
+        after: (screen) => emptyTimers(screen) && timerPresets.every(screen.has) },
     ],
   },
   {
@@ -2074,10 +2184,10 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha resumes the second of two paused test timers by row and pauses that same timer without changing the first",
     steps: [
       { prompt: "What controls are visible", after: pairedTimers("Resume"),
-        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume timer in row 1, Resume timer in row 2\.$/u },
+        reply: new RegExp(timerControls + "Resume timer in row 1, Resume timer in row 2\\.$", "u") },
       { prompt: "Press Resume timer in row 2", reply: /^Done\.$/u, after: pairedTimers("Pause") },
       { prompt: "What controls are available", after: pairedTimers("Pause"),
-        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume, Pause\.$/u },
+        reply: new RegExp(timerControls + "Resume, Pause\\.$", "u") },
       { prompt: "Press Pause", reply: /^Done\.$/u, after: pairedTimers("Resume") },
     ],
   },
@@ -2135,12 +2245,17 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
   {
     id: "live-clock-pin", app: "Clock", initial: alarms,
-    criterion: "Ask Alpha presses the first London result on an empty test clock and verifies the new World card",
+    criterion: "Ask Alpha pins London and opens its options by position without sharing the city or offering Remove",
     steps: [...clockSteps, {
       prompt: "Press Add city in result position 1", reply: /^Done\.$/,
-      after: ({ has, fields, labels }) => fields.length === 0 && has("Add city") && !has("No cities")
-        && !has("Close add city") && !has("Clear search") && has("London")
-        && labels.filter((label) => label.endsWith(" options")).join() === "London options",
+      after: pinnedLondon,
+    }, {
+      prompt: "List visible controls", after: pinnedLondon,
+      reply: /^(?![\s\S]*(?:London|Remove))(?=[\s\S]*\bCity options in position 1\b)/u,
+    }, {
+      prompt: "Press City options in position 1", after: cityOptions, reply: /^Done\.$/u,
+    }, {
+      prompt: "Which panel is open", after: cityOptions, reply: /^City options$/u,
     }],
   },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
@@ -2268,17 +2383,15 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-calendar-week", app: "Calendar", initial: calendarDay,
-    criterion: "Ask Alpha chooses a visible week date and returns to Today without opening an event",
+    criterion: "Ask Alpha picks a day, moves one week forward and back on the same weekday, then returns to Today without opening an event",
     steps: [
       ({ dates, selectedDate }) => {
-        const target = dates.find((date) => !date.selected && !date.today && date.month === selectedDate?.month);
-        if (!selectedDate?.today || !target) throw new LivePrerequisite("Start on Today with another day of this month in the week strip.");
-        return {
-          prompt: "Press Choose date " + target.iso, reply: /^Done\.$/,
-          after: ({ has, selectedDate: current }) => has("Open month picker") && has("Today") && has("New event")
-            && current?.iso === target.iso && !current.today,
-        };
+        const target = dates.find((date) => !date.selected && !date.today);
+        if (!selectedDate?.today || !target) throw new LivePrerequisite("Start on Today with another date visible in the week strip.");
+        return { prompt: "Press Choose date " + target.iso, reply: /^Done\.$/u, after: calendarTimeline(target.iso) };
       },
+      shiftCalendarWeek("Next"),
+      shiftCalendarWeek("Previous"),
       returnToToday,
     ],
   },

@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
@@ -31,13 +32,13 @@ final class AlphaOverlayAttachments {
     static final int MAX_ATTACHMENTS = 4;
     static final int MAX_IMAGE_DIM_PX = 2048;
     static final int IMAGE_INTAKE_MAX_BYTES = 20 * 1024 * 1024;
-    static final int IMAGE_BASE64_CAP = 5 * 1024 * 1024;
+    static final int IMAGE_BASE64_CAP = AlphaIpcContract.MAX_CHAT_IMAGE_BASE64_CHARS;
     static final int FILE_BASE64_CAP = 15 * 1024 * 1024;
     static final int BATCH_BASE64_CAP = 20 * 1024 * 1024;
     static final int MAX_NAME_CHARS = 255;
 
     private static final int DOC_RAW_MAX_BYTES = (FILE_BASE64_CAP / 4) * 3;
-    private static final int[] IMAGE_MAX_EDGES = { 2048, 1600, 1280, 1024 };
+    private static final int[] IMAGE_MAX_EDGES = { 2048, 1600, 1280, 1024, 768, 512 };
     private static final int[] JPEG_QUALITIES = { 85, 72, 60 };
 
     static final Set<String> SUPPORTED_IMAGE_MIMES = Set.of(

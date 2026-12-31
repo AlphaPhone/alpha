@@ -1,6 +1,8 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.ipc.BackgroundReading;
+import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemSettingsPages;
 import ai.eliza.plugins.system.SystemShade;
@@ -19,6 +21,10 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -41,19 +47,93 @@ public final class AlphaDevicePlugin extends Plugin {
   call.resolve(new JSObject().put("pending", PendingScreenshotHandoff.hasPending()));
  }
 
- @PluginMethod public void takePendingScreenshot(PluginCall call) {
-  android.app.Activity activity = getActivity();
-  if (activity == null) {
-   call.resolve(new JSObject().put("screenshot", org.json.JSONObject.NULL));
-   return;
+ private final ThreadPoolExecutor screenshotWorker = new ThreadPoolExecutor(
+     0, 1, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1));
+ private record ScreenshotAuthority(PendingScreenshotHandoff.Visit visit, String owner, String agent) {}
+ private ScreenshotAuthority verifiedScreenshotAuthority;
+
+ private boolean verifyScreenshotAuthority(Context app, ScreenshotAuthority authority) {
+  var visit = authority.visit();
+  var session = AlphaAgentService.servingSession(app);
+  if (session == null || session.epoch() != visit.epoch() || !session.ownerScope().equals(visit.scope())) return false;
+  if (authority.equals(verifiedScreenshotAuthority)) return true;
+  var pending = AlphaAgentService.requestChecked(AgentService.channel(), visit.epoch(), CallerKind.RENDERER,
+      "GET", "/api/client-devices/capabilities", null, java.util.Map.of());
+  try {
+   var response = pending.get(3, TimeUnit.SECONDS);
+   if (response.status() != 200 || response.body() == null || response.body().length > 262144) return false;
+   var identity = new org.json.JSONObject(new String(response.body(), java.nio.charset.StandardCharsets.UTF_8));
+   if (identity.optInt("protocol") != 1 || !authority.owner().equals(identity.opt("identityId"))
+       || !authority.agent().equals(identity.opt("agentId")) || !session.equals(AlphaAgentService.servingSession(app))) return false;
+   verifiedScreenshotAuthority = authority;
+   return true;
+  } catch (InterruptedException interrupted) {
+   Thread.currentThread().interrupt();
+   return false;
+  } catch (Exception unavailable) {
+   return false;
+  } finally {
+   pending.cancel(false);
   }
-  activity.runOnUiThread(() -> {
-   if (!shareForeground(activity)) {
-    call.resolve(new JSObject().put("screenshot", org.json.JSONObject.NULL));
+ }
+
+ private boolean screenshotForeground(MainActivity activity) {
+  return activity != null && activity == AlphaPage.launcher() && activity.getBridge() == getBridge()
+      && shareForeground(activity) && AlphaAssistActivity.unlocked(activity);
+ }
+
+ private static void screenshotReply(PluginCall call, JSObject screenshot) {
+  call.resolve(new JSObject().put("screenshot", screenshot == null ? org.json.JSONObject.NULL : screenshot));
+ }
+
+ @PluginMethod public void peekPendingScreenshot(PluginCall call) {
+  getActivity().runOnUiThread(() -> {
+   MainActivity activity = AlphaPage.launcher();
+   if (!screenshotForeground(activity) || !PendingScreenshotHandoff.hasPending()) {
+    screenshotReply(call, null);
     return;
    }
-   PendingScreenshotHandoff.StagedScreenshot staged = PendingScreenshotHandoff.take();
-   call.resolve(new JSObject().put("screenshot", staged == null ? org.json.JSONObject.NULL : staged.toJson()));
+   var visit = PendingScreenshotHandoff.Visit.current(activity);
+   var input = call.getData();
+   if (visit == null || visit.epoch() <= 0 || !(input.opt("epoch") instanceof Number epoch)
+       || epoch.doubleValue() != visit.epoch() || !(input.opt("owner") instanceof String owner) || owner.isBlank()
+       || !(input.opt("agent") instanceof String agent) || agent.isBlank()) {
+    screenshotReply(call, null);
+    return;
+   }
+   var window = activity.screenshotWindow();
+   var screenshot = PendingScreenshotHandoff.peek(visit, window, call.getString("draft"));
+   if (screenshot == null) {
+    screenshotReply(call, null);
+    return;
+   }
+   try {
+    screenshotWorker.execute(() -> {
+     JSObject payload;
+     try {
+      var authority = new ScreenshotAuthority(visit, owner, agent);
+      payload = verifyScreenshotAuthority(activity.getApplicationContext(), authority) ? screenshot.toJson() : null;
+     } catch (RuntimeException unavailable) {
+      payload = null;
+     }
+     JSObject result = payload;
+     activity.runOnUiThread(() -> screenshotReply(call,
+         result != null && screenshotForeground(activity) && window.equals(activity.screenshotWindow())
+         && visit.equals(PendingScreenshotHandoff.Visit.current(activity))
+         && PendingScreenshotHandoff.claim(screenshot, visit, window) ? result : null));
+    });
+   } catch (RejectedExecutionException unavailable) {
+    screenshotReply(call, null);
+   }
+  });
+ }
+
+ @PluginMethod public void acknowledgePendingScreenshot(PluginCall call) {
+  getActivity().runOnUiThread(() -> {
+   MainActivity activity = AlphaPage.launcher();
+   boolean removed = screenshotForeground(activity) && PendingScreenshotHandoff.acknowledge(
+       call.getString("id"), PendingScreenshotHandoff.Visit.current(activity), activity.screenshotWindow(), call.getBoolean("staged", false));
+   call.resolve(new JSObject().put("acknowledged", removed));
   });
  }
 
@@ -608,6 +688,7 @@ public final class AlphaDevicePlugin extends Plugin {
   getBridge().removeWebViewListener(updatePage);
   updatePage.closed();
   LauncherUpdateCoordinator.get(getContext()).retireBridge(updateClient);
+  screenshotWorker.shutdownNow();
   diagnosticsWorker.shutdown();
   super.handleOnDestroy();
  }

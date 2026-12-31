@@ -1186,6 +1186,7 @@ function renderContacts(S) {
   }
 
   const q = C.contactsFilter.trim().toLowerCase();
+  const showFilters = C.favoritesOnly || !isEmpty && !isLoading && !isOffline && C.contactsList.some(c => c.favorite);
   const directory = P.nativeSuite && C.favoritesOnly ? C.contactsList.filter(c => c.favorite) : C.contactsList;
   const list = isEmpty ? [] : directory.filter((c) => !q || c.name.toLowerCase().includes(q) || c.phones.some((p) => p.number.toLowerCase().includes(q)) || c.emails.some((e) => e.address.toLowerCase().includes(q)));
   const addAction = ui.iconBtn({ icon: "plus", ariaLabel: "New contact", act: "ct-new-open", attrs: C.contactsAccess === "granted" && ui.native("New contact"), id: "ct-add-btn" });
@@ -1236,10 +1237,10 @@ function renderContacts(S) {
         <input class="field" aria-label="Search contacts" placeholder="Search contacts" data-native-control="Search contacts" data-input="ct-filter-query" value="${esc(C.contactsFilter)}" data-proto-id="ct-directory-search">
         ${C.contactsFilter ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "ct-clear-filter", attrs: ui.native("Clear search") }) : ""}
       </div>
-      ${ui.tabs({
+      ${showFilters ? ui.tabs({
         items: ["All", "Favorites"].map(label => [label, label, "", ui.native(label)]),
         active: C.favoritesOnly ? "Favorites" : "All", act: "ct-directory-tab", ariaLabel: "Contact list", id: "ct-directory-tabs",
-      })}
+      }) : ""}
     </div>` : ""}
     <div class="screen-scroll no-dock-pad">${body}</div>
     ${P.nativeSuite ? "" : renderCommsBar(S, {

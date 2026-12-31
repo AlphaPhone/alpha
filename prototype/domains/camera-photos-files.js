@@ -325,7 +325,7 @@ function renderCamera(S, ctx) {
         ${C.focusPt ? `<span class="mw-camera-focus-box" style="left:${C.focusPt.x}%;top:${C.focusPt.y}%" role="status" aria-label="Camera focus applied" data-proto-id="camera-focus-box"></span>` : ""}
       </button>
       ${!C.recording && (!P.nativeSuite || hasFlash) ? `<div class="mw-camera-zoom-row" role="group" aria-label="Zoom" data-proto-id="camera-zoom-row">
-        ${zoomStops.filter(z => !P.nativeSuite || z.val <= 20).map((z) => `<button type="button" class="mw-camera-zoom-btn${C.zoom === z.val ? " active" : ""}" data-act="cam-set-zoom" data-zoom="${z.val}" aria-pressed="${C.zoom === z.val}" data-proto-id="camera-zoom-${z.val}"${live && C.zoom !== z.val ? ` data-native-control="${z.val / 10}x"` : ""}>${P.nativeSuite ? z.val / 10 + "x" : esc(z.label)}</button>`).join("")}
+        ${zoomStops.filter(z => !P.nativeSuite || z.val <= 20).map((z) => `<button type="button" class="mw-camera-zoom-btn${C.zoom === z.val ? " active" : ""}" data-act="cam-set-zoom" data-zoom="${z.val}" aria-pressed="${C.zoom === z.val}" data-proto-id="camera-zoom-${z.val}"${live ? ` data-native-control="${z.val / 10}x"` : ""}>${P.nativeSuite ? z.val / 10 + "x" : esc(z.label)}</button>`).join("")}
       </div>` : ""}
     </div>`;
   }
@@ -436,8 +436,8 @@ function showPhotosAccess(S, permission) {
   S.dockPill = true;
 }
 
-function nativePhotosReady(Ph) {
-  return P.nativeSuite && ["full", "limited"].includes(Ph.permission) && Ph.loadState === "ready" &&
+function photosReady(Ph) {
+  return ["full", "limited"].includes(Ph.permission) && Ph.loadState === "ready" &&
     !Ph.selecting && !Ph.agentReview && !Ph.albumDialog && !Ph.stillEdit && !Ph.clipEdit &&
     !Ph.memory.detailId && ["Library", "Albums", "Videos"].includes(Ph.tab) &&
     Ph.activeAlbumId !== "trash" && !Ph.viewerFromCamera;
@@ -458,6 +458,39 @@ function visiblePhotosFor(Ph) {
   return custom ? live.filter((i) => custom.photoIds.includes(i.id)) : live;
 }
 
+function photoDays(Ph, items) {
+  const groups = [];
+  for (const item of items.slice(0, Ph.pageLimit)) {
+    let g = groups.find((x) => x.day === item.day);
+    if (!g) { g = { day: item.day, items: [] }; groups.push(g); }
+    g.items.push(item);
+  }
+  return groups;
+}
+
+P.capturePhotoGrid = (S, page) => {
+  const Ph = S.photos;
+  if (!photosReady(Ph) || Ph.viewerId || Ph.toolsOpen || Ph.selectedIds.length || !page.matches('[data-proto-id="view-photos"]')) return;
+  const { tab, activeAlbumId, permission } = Ph;
+  if (!(tab === "Library" && !activeAlbumId || tab === "Albums" && activeAlbumId)) return;
+  const items = photoDays(Ph, visiblePhotosFor(Ph)).flatMap(group => group.items);
+  const buttons = [...page.querySelectorAll(".mw-photo-tile")];
+  if (buttons.length !== items.length || buttons.some((button, i) => button.dataset.id !== items[i].id)) return;
+  return (el, bounds) => {
+    const index = buttons.indexOf(el);
+    const item = items[index];
+    const heading = el.closest("section")?.querySelector(".mw-photos-day-heading");
+    if (!item || el.dataset.act !== "ph-open-viewer" || !heading || heading.getBoundingClientRect().bottom > bounds.top) return;
+    return {
+      label: "Open media in position " + (index + 1),
+      arrived: viewer => S.view === "Photos" && S.photos === Ph && photosReady(Ph) && Ph.permission === permission &&
+        Ph.tab === tab && Ph.activeAlbumId === activeAlbumId && Ph.viewerId === item.id && !Ph.videoPlaying &&
+        Ph.items.find(entry => entry.id === Ph.viewerId) === item && !item.trashed && !el.isConnected &&
+        viewer?.dataset.protoId === "photos-viewer" && viewer.querySelector('[data-act="ph-viewer-tap"] svg')?.getClientRects().length > 0,
+    };
+  };
+};
+
 function renderPhotosGrid(Ph, items, isTrash) {
   if (items.length === 0) {
     const filtered = !isTrash && P.nativeSuite && Ph.searchOpen && Ph.search.trim();
@@ -471,15 +504,9 @@ function renderPhotosGrid(Ph, items, isTrash) {
       id: isTrash ? "photos-trash-empty" : "photos-grid-empty",
     });
   }
-  const offerItems = nativePhotosReady(Ph) && !Ph.viewerId && !Ph.toolsOpen;
+  const offerItems = P.nativeSuite && photosReady(Ph) && !Ph.viewerId && !Ph.toolsOpen;
   let position = 0;
-  const paged = items.slice(0, Ph.pageLimit);
-  const groups = [];
-  for (const item of paged) {
-    let g = groups.find((x) => x.day === item.day);
-    if (!g) { g = { day: item.day, items: [] }; groups.push(g); }
-    g.items.push(item);
-  }
+  const groups = photoDays(Ph, items);
   const colsCls = Ph.density === 5 ? "cols-5" : Ph.density === 4 ? "cols-4" : "cols-3";
   return `${groups.map((g, gi) => `
     <section data-proto-id="photos-day-group-${gi}">
@@ -491,7 +518,8 @@ function renderPhotosGrid(Ph, items, isTrash) {
         ${g.items.map((item) => {
           const sel = Ph.selectedIds.includes(item.id);
           position++;
-          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}"${offerItems ? ` data-native-control="Open item in position ${position}" data-native-review="true"` : ""}>
+          return `<button type="button" class="mw-photo-tile${sel ? " selected" : ""}" data-act="${Ph.selecting ? "ph-toggle-select" : "ph-open-viewer"}" data-id="${esc(item.id)}" aria-label="${esc(item.title)}" data-proto-id="ph-tile-${esc(item.id)}"
+            ${Ph.selecting ? "" : `data-story='spec/app/photos/viewer.md, "Story: Look at a photo or video"' data-quint="openItem"`}${offerItems ? ` data-native-control="Open item in position ${position}" data-native-review="true"` : ""}>
             ${renderPhotoScene(item.scene, "mw-scene")}
             ${item.favorite && !isTrash ? `<span class="mw-photo-badge-fav" aria-hidden="true">${heartIcon(true, "ico-xs")}</span>` : ""}
             ${item.kind === "video" ? `<span class="mw-photo-badge-vid">${icon("play", "ico-xs")} ${esc(item.length || "0:15")}</span>` : ""}
@@ -613,12 +641,12 @@ function renderPhotosViewer(S, ctx) {
     </div>`;
   }
 
-  const viewer = nativePhotosReady(Ph) && idx >= 0 && !item.trashed && Ph.viewerChrome &&
+  const viewer = P.nativeSuite && photosReady(Ph) && idx >= 0 && !item.trashed && Ph.viewerChrome &&
     !Ph.viewerMenuOpen && !Ph.viewerOcrOpen && !Ph.toolsOpen;
   const viewing = viewer && !Ph.viewerInfoOpen;
   const mediaName = item.kind === "video" ? "Video" : "Photo";
   const infoLabel = mediaName + " info";
-  return `<div class="mw-full-overlay dark-surface" data-proto-id="photos-viewer"${viewing ? ` role="dialog" data-native-title="${mediaName} viewer"` : ""}>
+  return `<div class="mw-full-overlay dark-surface" data-proto-id="photos-viewer"${viewing || !P.nativeSuite ? ` role="dialog" aria-label="${mediaName} viewer" data-native-title="${mediaName} viewer"` : ""}>
     ${Ph.viewerChrome ? `<div class="mw-viewer-bar" data-proto-id="photos-viewer-header">
       ${ui.button({
         label: Ph.viewerFromCamera ? "Back to Camera" : "Back",
@@ -712,7 +740,7 @@ function renderPhotos(S, ctx) {
   }
   const isTrash = Ph.activeAlbumId === "trash";
   const currentItems = visiblePhotosFor(Ph);
-  const gallery = nativePhotosReady(Ph) && !Ph.viewerId;
+  const gallery = P.nativeSuite && photosReady(Ph) && !Ph.viewerId;
   const browsing = gallery && !Ph.toolsOpen;
   const galleryTitle = Ph.activeAlbumId ? "Album" : Ph.tab === "Library" ? "Photo library" : Ph.tab;
   const toolsSearch = Ph.searchOpen ? "Hide search" : "Search";
@@ -1009,7 +1037,7 @@ function renderPhotos(S, ctx) {
     subOverlay += renderPhotosViewer(S, ctx);
   }
 
-  return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos"${browsing ? ` data-native-title="${galleryTitle}"` : ""}>
+  return `<div class="view-layer" data-alpha-view="Photos" data-proto-id="view-photos"${browsing ? ` data-native-title="${galleryTitle}"` : !P.nativeSuite && Ph.activeAlbumId && !isTrash ? ' data-native-title="Photo album"' : ""}>
     ${ui.header({
       title: headerTitle,
       view: "Photos",
@@ -1028,7 +1056,7 @@ function renderPhotos(S, ctx) {
       ${ui.tabs({
         items: P.nativeSuite
           ? [["Library", "photos"], ["Albums", "layers"], ["Videos", "play"]].map(([tab, glyph]) =>
-              [tab, tab, glyph, ui.native(browsing && Ph.tab !== tab && tab)])
+              [tab, tab, glyph, ui.native(browsing && tab)])
           : [["Library", "Library", "photos"], ["Albums", "Albums", "layers"], ["Memory", "Memory", "sparkles"]],
         active: Ph.tab,
         act: "ph-set-tab",
@@ -1594,7 +1622,7 @@ function renderFiles(S, ctx) {
     const kindChoices = [["", "Any kind"], ["Image", "Images"], ["Video", "Videos"], ["Audio", "Audio"], ["Document", "Documents"], ["Pdf", "PDFs"]];
 
     bodyHtml = `
-      ${loc.kind === "Folder" ? `<nav class="mw-breadcrumbs" aria-label="Folder path" data-proto-id="files-breadcrumbs">
+      ${loc.kind === "Folder" ? `<nav class="mw-breadcrumbs" aria-label="Folder path" data-keep-scroll data-proto-id="files-breadcrumbs">
         ${loc.path.map((seg, i) => `
           ${i > 0 ? `<span aria-hidden="true">›</span>` : ""}
           ${i === loc.path.length - 1

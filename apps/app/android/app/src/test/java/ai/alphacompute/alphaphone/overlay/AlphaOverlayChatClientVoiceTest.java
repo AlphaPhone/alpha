@@ -18,6 +18,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
@@ -423,8 +424,78 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertTrue(fill.availableOn("browser-find"));
         assertFalse(fill.availableOn("browser-menu"));
         assertEquals("Fill Find in page", fill.summary());
+        var find = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Tap the Find in page button."));
+        assertNotNull(find);
+        assertTrue(find.availableOn("browser-menu"));
+        assertFalse(find.availableOn("browser-find"));
+        assertEquals("Press Find in page", find.summary());
+        var address = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Please fill the Address with tea  with roses."));
+        assertNotNull(address);
+        assertEquals("tea  with roses.", address.value());
+        assertTrue(address.availableOn("browser-address"));
+        assertFalse(address.availableOn("browser-home"));
+        assertEquals("Fill Address", address.summary());
+        assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Please fill the Address field with tea  with roses.")));
+        assertEquals(fill, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Fill Find in page FIELD with Exact  words")));
+        for (String prefix : List.of("my", "THIS")) {
+            assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(
+                AlphaOverlayChatClient.namedPhoneUse("Please fill " + prefix + " Address with tea  with roses.")));
+            assertEquals(fill, AlphaNativeScreen.BrowserCommand.parse(
+                AlphaOverlayChatClient.namedPhoneUse("Fill " + prefix + " Find in page with Exact  words")));
+        }
+        var search = AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Fill my Search Google or type a URL with tea"));
+        assertNotNull(search);
+        assertTrue(search.availableOn("browser-home"));
+        assertFalse(search.availableOn("browser-address"));
+        assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Fill my Search Google or type a URL field with tea")));
+        for (String request : List.of("Can you fill this Address with tea  with roses.",
+            "Could you please fill the Address field with tea  with roses.",
+            "Would you type tea  with roses. into my Address field", "Please enter tea  with roses. in Address")) {
+            assertNull(AlphaOverlayChatClient.namedPhoneUse(request));
+            assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+        }
+        for (String request : List.of("Enter Exact  words in Find in page", "Could you please type Exact  words into the Find in page field")) {
+            assertEquals(fill, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+        }
+        assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaNativeScreen.BrowserCommand.localRequest("Type tea into this Search Google or type a URL")));
+        String longest = "a".repeat(4_000);
+        var bounded = AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest("Type " + longest + " in Address"));
+        assertNotNull(bounded);
+        assertEquals(longest, bounded.value());
+        for (String request : List.of("Type " + longest + "x into Address", "Type private into Address and press Go",
+            "Type private into Address in Find in page", "Enter words in London into Address", "Type private into Address field field",
+            "Type private  into Address", "Type  private into Address", "Enter private into the\tAddress",
+            "Type \u00a0private into Address", "Enter private\u2028words in Find in page",
+            "Would you enter private\ntext in my Find in page", "Type \"private\" into Address", "Enter into Address")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+            assertTrue(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
+        }
+        for (String request : List.of("Please type something into Library", "Can you enter text into Addressbook",
+            "Would you press the Menu button", "Could you fill my Address without a prompt")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.localRequest(request));
+            assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
+        }
+        for (String request : List.of("Please fill my Address with: draft", "Fill THIS Find in page with key\nwords",
+            "Fill this Address field with", "Fill my Find in page field with  private",
+            "Fill my\tSearch Google or type a URL with words", "Fill this Address with")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
+            assertTrue(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
+        }
+        assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft("Fill my Address without a prompt"));
+        assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft("Fill my Address field without a prompt"));
+        assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft("Fill this Library with words"));
         for (String request : List.of("Tell me about Menu", "Find in page", "Press Delete", "Click History and open the first one",
-            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history")) {
+            "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history",
+            "Fill my Library with words", "Fill this my Address with tea", "Press this Find in page",
+            "Fill Address field field with tea", "Fill the Library field with tea", "Press Find in page field",
+            "Tap the Address button.", "Fill the Library with title", "Tap the Edit address tab.")) {
             assertNull(request, AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
         }
     }
@@ -544,7 +615,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aCoreScreenTurnDoesNotReopenItsDeadlineWhilePreparingAnAction() throws JSONException {
         var visible = new AtomicBoolean(true);
         var shown = new AtomicBoolean(false);
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", () -> true, visible::get,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title",
+            new AlphaNativeScreen.Description(new JSONObject(), "Photos", visible::get), () -> true, visible::get,
             ignored -> {}, (title, detail, callback) -> shown.set(true), () -> () -> {});
         ShadowSystemClock.advanceBy(Duration.ofMillis(127_600));
         assertTrue(turn.onScreen());
@@ -603,7 +675,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aNoteDraftReviewIsOnlyForTheExactOfferedEditAndCanRunOnce() throws JSONException {
         var choose = new AtomicReference<Consumer<Boolean>>();
         var results = new ArrayList<Boolean>();
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true, () -> true,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title",
+            new AlphaNativeScreen.Description(new JSONObject(), "Notes", () -> true), () -> true, () -> true,
             ignored -> {}, (title, detail, callback) -> choose.set(callback), () -> () -> {});
         var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
             .put("label", "Title").put("value", "First draft");
@@ -730,7 +803,14 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("Which fields can I fill?", visible, false,
+            "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("Which fields are visible?", visible, false,
+            "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("Which tab is selected?", visible, false,
+            "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("What tab is active here?", visible, true, "I can’t tell which tab is selected here.");
+        assertScreenReadReply("List the visible fields", visible, false,
             "Turn on See screen to describe the active app screen.");
         String followUp = "Scroll down — what else is on this screen?";
         assertScreenReadReply(followUp, visible, false, "I haven’t scrolled. Turn on See screen to describe the active app screen.");
@@ -741,7 +821,8 @@ public final class AlphaOverlayChatClientVoiceTest {
 
         var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
         for (String question : List.of("Describe the screen", "What else is on this screen?", followUp,
-            "Which fields are visible?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
+            "List the visible fields", "Please list visible buttons!", "List the visible controls",
+            "Which fields are visible?", "Which fields can I fill?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
             for (boolean currentOffer : new boolean[]{true, false}) {
                 RecordingListener listener = new RecordingListener();
                 try (var client = new AlphaOverlayChatClient(app, listener)) {
@@ -760,6 +841,81 @@ public final class AlphaOverlayChatClientVoiceTest {
             }
         }
 
+        String presets = "Name the available timer preset durations";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(presets + " and start a timer"));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls(presets, false));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse(presets));
+        var timers = clockOffer("""
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-timers","revision":3,"controls":[
+                {"role":"tab","label":"Timers","value":"selected"},
+                {"role":"tab","label":"Alarms","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                {"role":"option","label":"3m"},{"role":"option","label":"10m"},
+                {"role":"button","label":"New timer","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}]}
+            """);
+        var city = clockOffer("""
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-add-city","revision":3,"controls":[
+                {"role":"button","label":"Close add city","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                {"role":"field","label":"Search cities","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"},
+                {"role":"button","label":"Clear","id":"d1222868-ee84-4b79-8f3b-85504961a3b0"}]}
+            """);
+        var cityMetadata = AlphaNativeScreen.metadata(city, null, null, 0L);
+        var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
+        assertEquals("Timers", metadata.getJSONObject("screen").getString("tab"));
+        assertTrue(timers.summary().contains("Timers (selected)"));
+        var press = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "button").put("label", "Timers");
+        assertNull(timers.measured(AlphaNativeScreen.Operation.parse(press)));
+        assertNotNull(timers.measured(AlphaNativeScreen.Operation.parse(press.put("label", "Alarms"))));
+        var notes = new JSONObject().put("screen", new JSONObject().put("view", "notes"));
+        var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+            turn -> { throw new AssertionError("A screen question cannot perform an action"); }, () -> null,
+            () -> AlphaScreenContextActivity.Access.HIDDEN, "clock");
+        String tab = "Which tab is selected?";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead("What tab is active and press Alarms"));
+        String selected = "Clock has the “Timers” tab selected.";
+        String durations = "Available timer presets include 3m, 10m.";
+        String unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+        String panel = "Which panel is open, and what is the exact label of its text field";
+        String fields = "What screen is visible and what are the labels of its fields?";
+        String cityAnswer = "Add city is open in Clock. Field “Search cities”.";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(panel + " and press Clear"));
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead(fields + " Fill Search cities with London"));
+        record ClockRead(String prompt, AlphaNativeScreen.Offer offer, JSONObject metadata, boolean current, String answer) {}
+        for (var read : List.of(new ClockRead(presets, timers, metadata, true, durations),
+            new ClockRead("What timer presets are available?", timers, metadata, true, durations),
+            new ClockRead(presets, timers, metadata, false, unavailable), new ClockRead(presets, timers, notes, true, unavailable),
+            new ClockRead(tab, timers, metadata, true, selected), new ClockRead(tab, timers, metadata, false, unavailable),
+            new ClockRead(tab, timers, notes, true, unavailable),
+            new ClockRead("WHAT tab is currently active right now!", timers, metadata, true, selected),
+            new ClockRead(panel + "?", city, cityMetadata, true, cityAnswer),
+            new ClockRead(fields, city, cityMetadata, true, cityAnswer),
+            new ClockRead(fields, city, cityMetadata, false, unavailable))) {
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.setAiEngineConfiguredSupplierForTest(() -> false);
+                client.sendPrompt(read.prompt(), null, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(read.metadata(),
+                        read.offer().summary(AlphaIpcContract.screenRead(read.prompt()), "Clock"), () -> current.getAsBoolean() && read.current())),
+                    access, () -> false, null);
+                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(read.answer()), listener.assistantReplies);
+                assertTrue(listener.assistantErrors.isEmpty());
+            }
+        }
+
+        for (var view : List.of("notes", "assistant")) {
+            var other = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                access.run(), () -> null, access.access(), view);
+            var elsewhere = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, elsewhere)) {
+                client.setAiEngineConfiguredSupplierForTest(() -> false);
+                client.sendPrompt(presets, null, true, false, (current, reply) -> reply.accept(view.equals("assistant")
+                    ? null : new AlphaNativeScreen.Description(notes, "Notes", current)), other);
+                assertTrue(elsewhere.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR), elsewhere.assistantErrors);
+                assertTrue(elsewhere.assistantReplies.isEmpty());
+            }
+        }
+
         try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
             var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(
                 "com.example.calendar", "Calendar", null, false, false, "App: Calendar", 0);
@@ -769,6 +925,16 @@ public final class AlphaOverlayChatClientVoiceTest {
             String ordinaryChat = "Describe the screen door in the story";
             assertEquals(ordinaryChat, client.existingTurnPayload(ordinaryChat, hidden, true, false).getString("text"));
         }
+    }
+
+    private static AlphaNativeScreen.Offer clockOffer(String wire) {
+        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.SUITE_ACTIVITY);
+        var extras = new Bundle();
+        extras.putString(SuiteScreenObservation.OFFER, wire);
+        var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+        var offer = AlphaNativeScreen.Offer.parse(clock, List.of(host), 3);
+        assertNotNull(offer);
+        return offer;
     }
 
     private void assertScreenReadReply(String prompt, AlphaOverlayChatClient.ScreenSnapshot screen, boolean seeScreen,
@@ -3341,7 +3507,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
-    private static void assertSplitDockReport(AlphaFloatingOverlayController controller, boolean owner) {
+    private static String assertSplitDockReport(AlphaFloatingOverlayController controller, boolean owner) {
         var output = new java.io.StringWriter();
         controller.dumpState(new java.io.PrintWriter(output));
         String report = output.toString();
@@ -3349,6 +3515,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(report.contains(AlphaIpcContract.OS_OVERLAY_PACKAGE));
         assertFalse(report.contains("screenCurrent=true"));
         assertFalse(report.contains("screenControlTarget=true"));
+        return report;
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -3362,7 +3529,10 @@ public final class AlphaOverlayChatClientVoiceTest {
         ShadowSettings.setCanDrawOverlays(true);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
-        var controller = AlphaFloatingOverlayController.shared(app);
+        AlphaFloatingOverlayController previous =
+            ReflectionHelpers.getStaticField(AlphaFloatingOverlayController.class, "instance");
+        var controller = new AlphaFloatingOverlayController(app, null);
+        ReflectionHelpers.setStaticField(AlphaFloatingOverlayController.class, "instance", controller);
         try {
             var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
             var packages = Shadows.shadowOf(app.getPackageManager());
@@ -3376,13 +3546,15 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             assertTrue(controller.isSheetExpanded());
             assertFalse(controller.debugSheetWindowRoot().hasWindowFocus());
+            android.widget.EditText empty = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            assertEquals(0, empty.length());
             var split = new OverlayFixtureBar(22_025);
             split.report(registry, true);
             drainOverlayFrame();
             assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
-            assertSplitDockReport(controller, true);
+            String report = assertSplitDockReport(controller, true);
             assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
-            assertFalse(controller.isSheetExpanded());
+            assertFalse(report, controller.isSheetExpanded());
 
             controller.expandFromAssist("gesture", null, false);
             drainOverlayFrame();
@@ -3397,12 +3569,50 @@ public final class AlphaOverlayChatClientVoiceTest {
             controller.expandFromAssist("gesture", null, false);
             drainOverlayFrame();
             assertTrue(controller.isSheetExpanded());
+
+            var sheet = controller.debugSheetWindowRoot();
+            Object host = ReflectionHelpers.callInstanceMethod(sheet, "getViewRootImpl");
+            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
+            window.callWindowFocusChanged(true);
+            drainOverlayFrame();
+            assertTrue(sheet.hasWindowFocus());
+            window.callWindowFocusChanged(false);
+            drainOverlayFrame();
+            assertFalse(sheet.hasWindowFocus());
+            var laterSplit = new OverlayFixtureBar(22_025);
+            laterSplit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertTrue(controller.isSheetExpanded());
+            laterSplit.report(registry, false);
+            controller.collapseToPill();
+            drainOverlayFrame();
+
+            controller.expandFromAssist("gesture", null, false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertFalse(controller.debugSheetWindowRoot().hasWindowFocus());
+            android.widget.EditText input = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            input.setText("Unsent while opening");
+            var finalSplit = new OverlayFixtureBar(22_025);
+            finalSplit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertTrue(controller.isSheetExpanded());
+            assertEquals("Unsent while opening", input.getText().toString());
+            input.setText("");
+            finalSplit.report(registry, false);
+            drainOverlayFrame();
         } finally {
             ShadowBinder.reset();
             controller.collapseToPill();
             controller.detachFallbackService(app);
             registryHost.destroy();
             drainOverlayFrame();
+            ReflectionHelpers.setStaticField(AlphaFloatingOverlayController.class, "instance", previous);
+            AlphaAccessibilityService.setOverlayLifecycleListener(previous);
+            AlphaUiControlExecutor.setOverlayBridge(previous);
+            controller.chatClientForTest().close();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }

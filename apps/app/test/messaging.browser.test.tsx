@@ -1,13 +1,18 @@
 import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import type { TelegramChat, TelegramChatPhoto, TelegramMessage } from "@elizaos/plugin-telegram-client";
 import { afterEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { defaults } from "../gen/app__home__tiles.effect.vibe";
+import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { savedKey, written } from "../src/home/saved.vibe";
-import { button, closeAll, coverLifted, only, openOver } from "./alpha.tsx";
+import { button, closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { saveDefaultHomeRecord } from "./fakes/launcher.ts";
-import { scene } from "./fakes/scene.ts";
-import { fakeWorld } from "./fakes/world.vibe";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "view:Slack", "view:Settings");
@@ -17,7 +22,7 @@ afterEach(closeAll);
 async function openMessagingAlpha(options?: { readonly cleanDefaults?: boolean; readonly world?: ReturnType<typeof scene> }) {
   if (options?.cleanDefaults) localStorage.removeItem(savedKey);
   else localStorage.setItem(savedKey, written(defaults));
-  const opened = await openOver(fakeWorld(options?.world ?? scene()), messagingMounts);
+  const opened = await open(options?.world ?? scene(), messagingMounts);
   await coverLifted(opened.alpha);
   return opened;
 }
@@ -124,6 +129,7 @@ describe("Messaging E2E", () => {
   });
 
   // spec/app/home/tiles.md, "Story: Keep my apps on Home"; spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it("Home tiles and Privacy switches", async () => {
     // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles"
     await openMessagingAlpha({ cleanDefaults: true });
@@ -132,10 +138,12 @@ describe("Messaging E2E", () => {
 
     await page.getByRole("button", { name: "Telegram" }).click();
     await expect.element(page.getByText("Sign in to Telegram")).toBeVisible();
+    expect(seeScreen(document)).toBeUndefined();
     await page.getByRole("button", { name: "Back" }).click();
 
     await page.getByRole("button", { name: "Slack" }).click();
     await expect.element(page.getByText("Connect Slack")).toBeVisible();
+    expect(seeScreen(document)).toBeUndefined();
     await page.getByRole("button", { name: "Back" }).click();
 
     await page.getByRole("button", { name: "Settings" }).click();
@@ -158,6 +166,7 @@ describe("Messaging E2E", () => {
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/assistant/context.md, "Story: Let my agent see the Telegram or Slack chat I have open"
   it("Telegram and Slack real-app layout geometry", async () => {
     await page.viewport(412, 915);
     const { world, nowSec, tgMsg, tgChat, photo } = makeBrowserTelegramFixtures(new Date(2026, 11, 3, 14, 30, 0).getTime(), "Alex");
@@ -232,8 +241,44 @@ describe("Messaging E2E", () => {
       slackMsg(`${nowSec - 86_400}.000100`, "Yesterday's standup notes are pinned."),
     ]);
 
-    await openMessagingAlpha({ world });
+    world.image = true;
+    holdHomeRole(world);
+    world.telegram.unreachable = true;
+    world.slack.unreachable = true;
+    world.ask.metadata = [];
+    const operation = { type: "screen_press", label: "Try again" } as const;
+    const review = textReview(world.notes.owner, "recover-telegram", operation);
+    world.telephony.textReview = review;
+    const { alpha } = await openMessagingAlpha({ world });
+    await setAskFirst(alpha, false);
+    await until(alpha, alpha.runtime, Prefs.Machine, (state) => Prefs.allows(state, "TelegramContext") && Prefs.allows(state, "SlackContext"));
+    const recover = async (view: "Telegram" | "Slack") => {
+      const platform = view === "Telegram" ? "telegram" : "slack";
+      const operationId = `recover-${platform}`;
+      const retry = page.getByRole("button", { name: "Try again", exact: true });
+      await expect.element(retry).toBeEnabled();
+      await until(alpha, assistant.runtime(alpha), Conversation, ({ ready, observing, context }) =>
+        ready && observing && !context.sensitive && context.showing.tag === "App" && context.showing.view === view);
+      const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+      await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+      await dock.getByRole("textbox", { name: "Message Alpha" }).fill("Press Try again");
+      world.ask.nextReplyChunks = [`Retrying ${view}.`];
+      world.ask.nextActions = () => {
+        world[platform].unreachable = false;
+        return view === "Telegram" ? bindDirect(world, review) : proposeDirect(world, review, operationId, operation)();
+      };
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId, outcome: "applied" }));
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toMatchObject({ observation: { view: platform, sensitive: false }, screen: { view: platform,
+        controls: expect.arrayContaining([{ role: "button", label: "Try again" }]) as unknown } });
+      expect(metadata).not.toHaveProperty("messagingContext");
+      expect(JSON.stringify(metadata)).not.toMatch(/Alex Rivera|Alpha HQ|Ana Lima|#general/u);
+      await expect.element(retry).not.toBeInTheDocument();
+      await dock.getByRole("button", { name: "Minimize chat", exact: true }).click();
+    };
     await page.getByRole("button", { name: /^Telegram( \d+ unread)?$/ }).click();
+    await recover("Telegram");
     await expect.element(page.getByRole("button", { name: /^Alex Rivera/ })).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 
@@ -261,13 +306,40 @@ describe("Messaging E2E", () => {
     expect(composerBar.getBoundingClientRect().bottom).toBeGreaterThan(860);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 
+    const message = composerBar.querySelector("textarea");
+    if (!message) throw new Error("Missing Telegram composer");
+    await userEvent.type(message, "My unsent message");
+    await page.getByRole("button", { name: "Chat options" }).click();
+    await expect.element(page.getByRole("menuitem", { name: "Search in chat" })).toBeVisible();
+    await expect.poll(() => getComputedStyle(restingDock!).visibility).toBe("visible");
+    const behind = composerBar.getBoundingClientRect();
+    expect(composerBar.contains(document.elementFromPoint(behind.right - 40, behind.bottom - 55))).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => getComputedStyle(restingDock!).visibility).toBe("hidden");
+    expect(message.value).toBe("My unsent message");
+    await userEvent.clear(message);
     await page.getByRole("button", { name: "Ask Alpha" }).click();
     await expect.poll(() => {
       const sheet = document.querySelector<HTMLElement>('section[aria-label="Ask Alpha"][data-alpha-detent="sheet"]');
       return sheet ? getComputedStyle(sheet).visibility : null;
     }).toBe("visible");
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    const draft = { type: "screen_fill", label: "Message", value: "Lunch at noon?" } as const;
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Fill my Message with ${draft.value}`);
+    world.ask.nextReplyChunks = ["Review this draft."];
+    world.ask.nextActions = proposeDirect(world, review, "telegram-draft", draft);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    const approve = dock.getByRole("button", { name: "Approve", exact: true });
+    await expect.element(approve).toBeEnabled();
+    expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "telegram",
+      controls: expect.arrayContaining([{ role: "field", label: "Message", consequence: "destructive" }]) as unknown } });
+    expect(message.value).toBe("");
+    await approve.click();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "telegram-draft", outcome: "applied" }));
     await page.getByRole("button", { name: "Minimize chat" }).click();
     await expect.poll(() => document.querySelector('section[aria-label="Ask Alpha"][data-alpha-detent="bar"]') !== null).toBe(true);
+    expect(message.value).toBe(draft.value);
+    await userEvent.clear(message);
 
     await page.getByRole("button", { name: "Open Alex Rivera profile" }).click();
     await expect.element(page.getByRole("dialog", { name: "Alex Rivera" }).getByText("@alex_dev")).toBeVisible();
@@ -285,6 +357,7 @@ describe("Messaging E2E", () => {
     await page.getByRole("button", { name: "Back" }).click();
 
     await page.getByRole("button", { name: /^Slack( \d+ unread)?$/ }).click();
+    await recover("Slack");
     await expect.element(page.getByRole("button", { name: "Switch workspace, Alpha HQ" })).toBeVisible();
     await expect.poll(() => button(/^Ana Lima/)?.querySelector<HTMLImageElement>("img")?.naturalWidth ?? 0).toBe(16);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);

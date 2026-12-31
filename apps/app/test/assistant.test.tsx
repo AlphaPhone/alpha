@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { readPhoneStatus } from "@elizaos/agent";
+import { NOT_DISPATCHED, readPhoneStatus } from "@elizaos/agent";
 import { systemNoticeText } from "@elizaos/core";
 import { Effect } from "effect";
 import { act } from "react";
@@ -28,13 +28,15 @@ import { savedKey, written } from "../src/home/saved.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
 import { answerChoice } from "../src/assistant/assistant.vibe";
+import { screenReadCommand, screenReadCurrent, screenReadReply, screenShown, type ScreenOperation } from "../src/assistant/screen-control.vibe";
 import { openingReceipt, screenViewIds } from "../src/assistant/views.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
+import { MediaReview } from "../src/assistant/media-review.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { Agent, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
+import { Agent, forgetOwner, type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, typeInto, underAct, until } from "./alpha.tsx";
@@ -42,7 +44,7 @@ import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
-import { installSmsDefault, scene } from "./fakes/scene.ts";
+import { installSmsDefault, scene, services } from "./fakes/scene.ts";
 import { bindDirect } from "./review-support.tsx";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -752,7 +754,9 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   const world = { ...scene(), phone: true, image: true };
   const review = textReview(world.notes.owner, "press-notes", { type: "screen_press", label: "Notes" });
   world.telephony.textReview = review;
-  const { alpha } = await open(world, [...mounts, { at: "home", load: () => import("../src/home/index.tsx") }, { at: "view:Notes", load: () => import("../src/notes/index.tsx") }]);
+  const support = Promise.withResolvers<void>();
+  world.ask.beforeStatus = () => support.promise;
+  const { alpha } = await open(world, [...mounts, ...only("home", "view:Notes", "view:Clock")]);
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open");
   await until(alpha, runtime, Conversation, (s) => s.ready);
@@ -766,9 +770,23 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   world.ask.nextActions = proposeNotes;
   write("What is on Home?");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
-  await press("Send");
+  // spec/app/assistant/index.md, "The screen is told only to an agent that said, on this connection, that it takes it": support arrives after Send while the phone is preparing the first turn.
+  const capabilities = Promise.withResolvers<void>();
+  world.telephony.contactStatusGate = capabilities.promise;
+  try {
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.send.outcome === "Sent" && s.support.status === "Loading");
+    support.resolve();
+    await until(alpha, runtime, Conversation, (s) => s.observing);
+  } finally {
+    support.resolve();
+    capabilities.resolve();
+    delete world.ask.beforeStatus;
+    delete world.telephony.contactStatusGate;
+  }
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
   await vi.waitFor(() => expect(review.pendingReads).toBeGreaterThan(0));
+  expect(world.ask.said).toEqual(["What is on Home?"]);
   expect(review.receipts).toEqual([]);
   expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()))).trail).toEqual([]);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
@@ -784,31 +802,103 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
   await later(alpha, 150);
   // spec/app/assistant/reply.md, "Story: Know what my agent changed"
   await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
+  await drawn(() => vi.waitFor(() => {
+    expect(document.querySelector("[data-alpha-device-receipt]")?.textContent).toContain("Notes");
+    expect(lines()).not.toContain("Opening Notes.");
+  }));
   expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
 
-  Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
+  await drawn(() => vi.waitFor(() => expect(button("New note")).toBeDefined(), { timeout: 10_000 }));
+  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
+  await until(alpha, alpha.runtime, Shell, (s) => s.assistant !== "Bar" && s.assistant !== "Full");
+  await until(alpha, runtime, Conversation, (s) => s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Notes");
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": an answer from the Notes controls need not wait for Android's device action capabilities.
+  const contacts = Promise.withResolvers<void>();
+  world.telephony.contactStatusGate = contacts.promise;
+  try {
+    write("What buttons are available?");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 3 && s.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect([...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent).toContain("New note")));
+    expect(world.ask.said).toEqual(["What is on Home?", "Press Notes"]);
+  } finally {
+    contacts.resolve();
+    delete world.telephony.contactStatusGate;
+  }
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  // spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/index.md, "Story: Another owner never sees my notes"
+  const title = () => document.querySelector<HTMLInputElement>('[data-alpha-subview="notes-editor"] input[aria-label="Title"]');
+  button("New note")?.addEventListener("pointerdown", () => {
+    runtime.runSync(forgetOwner());
+    world.notes.authMeFailures = 1;
+  }, { once: true });
+  Object.assign(review.proposal, { id: "press-new-note-unavailable", state: "pending" });
   review.proposal.payload.operation = { type: "screen_press", label: "New note" };
+  world.ask.nextReplyChunks = ["Opening a new note."];
+  world.ask.nextActions = proposeNotes;
+  write("Press New note");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+  await press("Send");
+  await vi.waitFor(() => expect(review.claims).toContain("press-new-note-unavailable"));
+  await vi.waitFor(async () => {
+    await later(alpha, 50);
+    expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "press-new-note-unavailable", outcome: "failed", code: NOT_DISPATCHED }));
+  }, { timeout: 10_000 });
+  expect(world.notes.authMeFailures).toBe(0);
+  expect(title()).toBeNull();
+  await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
   world.ask.nextReplyChunks = ["Review it on your phone."];
   world.ask.nextActions = () => {
     review.proposal.payload.requestMessageId = undefined;
     return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
   };
-  await drawn(() => vi.waitFor(() => expect(button("New note")).toBeDefined(), { timeout: 10_000 }));
-  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
-  await until(alpha, alpha.runtime, Shell, (s) => s.assistant !== "Bar" && s.assistant !== "Full");
   write("Start a fresh one");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");
   // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": a press the owner's words did not name waits for its card, then runs where the card showed it.
   await vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 });
-  expect(review.receipts).toHaveLength(1);
+  expect(review.receipts).toHaveLength(2);
   await press("Approve");
   await vi.waitFor(async () => {
-    if (review.receipts.length < 2) await later(alpha, 50);
+    if (review.receipts.length < 3) await later(alpha, 50);
     expect(review.receipts).toEqual([
-      expect.objectContaining({ operationId: "press-notes" }), expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
+      expect.objectContaining({ operationId: "press-notes" }),
+      expect.objectContaining({ outcome: "failed", operationId: "press-new-note-unavailable" }),
+      expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
     ]);
+    expect(title()?.value).toBe("");
   }, { timeout: 10_000 });
+
+  // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Clock" }))));
+  await until(alpha, runtime, Conversation, (s) => s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Clock");
+  await drawn(() => vi.waitFor(() => {
+    const tab = [...document.querySelectorAll<HTMLElement>("[role=tab]")].find((item) => item.textContent === "Timers");
+    if (!tab) throw new Error("Missing the Timers tab");
+    tab.focus();
+    tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    tab.click();
+  }));
+  await drawn(() => vi.waitFor(() => expect(button("Start 5m timer")).toBeDefined()));
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  const stalled = Promise.withResolvers<void>();
+  world.telephony.contactStatusGate = stalled.promise;
+  try {
+    const question = "What timer presets are available?";
+    write(question);
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 6 && s.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect([...document.querySelectorAll("[role='log'] article")].at(-1)?.textContent).toContain("1m, 3m, 5m, 10m, 15m, 30m")));
+    expect(world.ask.said).not.toContain(question);
+  } finally {
+    stalled.resolve();
+    delete world.telephony.contactStatusGate;
+  }
 });
 
 it('Confirms the Home edit buttons from the landscape Ask sheet when Home performs their work (spec/app/home/index.md, "Story: What Alpha\'s agent may do on Home"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -941,6 +1031,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
       }
       if (lease !== "48f112b6-4c28-49a8-bdf6-d6074fb346fa") return Promise.resolve({ applied: false });
       if (role === "field" && label === "Search your notes" && value === "planning") return Promise.resolve({ applied: true });
+      if (role === "field" && value === "lost reply") return Promise.resolve({});
       return Promise.resolve({ applied: role === "button" && label === "Grid view" && value === undefined });
     },
     setTouchableRegions: () => Promise.resolve(),
@@ -949,7 +1040,11 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   const originalUrl = window.location.href;
   window.history.replaceState(null, "", "?surface=overlay");
   onTestFinished(() => window.history.replaceState(null, "", originalUrl));
-  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint } }), only("assistant"), { world, surface: { mode: "overlay" } });
+  const { agent } = services(world);
+  let receiptsOffline = true;
+  const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaOverlayHost: endpoint }, agent: (request) =>
+    receiptsOffline && request.url.endsWith("/receipt") ? Promise.resolve(new Response(null, { status: 503 })) : agent(request),
+  }), only("assistant"), { world, surface: { mode: "overlay" } });
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Conversation, (state) => state.ready && state.observing);
   // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
@@ -965,7 +1060,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden) await press("Type");
   world.ask.metadata = [];
 
-  const run = async (words: string, operation: { type: "screen_press"; label: string } | { type: "screen_fill"; label: string; value: string }, id: string) => {
+  const run = async (words: string, operation: ScreenOperation, id: string, outcome: "applied" | "unknown" = "applied") => {
     Object.assign(review.proposal, { id, state: "pending" });
     review.proposal.payload.operation = operation;
     world.ask.nextReplyChunks = ["I can do that."];
@@ -975,7 +1070,32 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
     await press("Send");
     await vi.waitFor(() => expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes" } }));
-    await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id }), { timeout: 10_000 });
+    // spec/app/assistant/reply.md, "A receipt that could not reach the agent keeps its result and says it is not synced yet, until it is uploaded"
+    if (receiptsOffline) {
+      await drawn(() => vi.waitFor(() => {
+        const text = document.querySelector("[data-alpha-device-receipt]")?.textContent;
+        expect(text).toContain(operation.label);
+        expect(text).toMatch(/not synced yet/iu);
+        expect(text).not.toContain(fillSearch.value);
+      }));
+      expect(review.journal.get(id)?.acknowledged).toBe(false);
+      receiptsOffline = false;
+      const activity = (await import("../src/settings/index.tsx")).default.runtime(alpha);
+      await drawn(() => activity.runPromise(MediaReview.use((media) => media.history(Effect.succeed(true)))));
+      expect(review.journal.get(id)?.acknowledged).toBe(true);
+      expect(review.claims).toEqual([id]);
+    }
+    await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id }), { timeout: 10_000 });
+    await drawn(() => vi.waitFor(() => {
+      const shown = [...document.querySelectorAll("[data-alpha-device-receipt]")];
+      expect(shown).toHaveLength(review.receipts.length);
+      const text = shown.at(-1)?.textContent;
+      expect(text).not.toMatch(/not synced yet/iu);
+      if (outcome === "applied") expect(text).toContain(operation.label);
+      else expect(text).toMatch(/couldn’t confirm/u);
+      if (operation.type === "screen_fill") expect(text).not.toContain(operation.value);
+      expect(lines()).not.toContain("I can do that.");
+    }));
   };
   await run("Fill Search your notes with planning", fillSearch, "native-notes-fill");
   await run("Press Grid view", { type: "screen_press", label: "Grid view" }, "native-notes-press");
@@ -987,6 +1107,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
     ]);
   }
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/48f112b6|prior query/);
+  await run("Fill Search your notes with lost reply", { ...fillSearch, value: "lost reply" }, "native-notes-unknown", "unknown");
 
   messages = true;
   const fillDraft = { type: "screen_fill", label: "Text message", value: "A revised draft, still unsent." } as const;
@@ -1005,7 +1126,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   expect(card?.textContent).toContain(fillDraft.value);
   expect(card?.textContent).not.toContain("Private stored draft");
   expect(messageDraft).toBe("Private stored draft");
-  expect(review.receipts).toHaveLength(2);
+  expect(review.receipts).toHaveLength(3);
   expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", [{ role: "field", label: "Text message", consequence: "destructive" }]);
   await press("Approve");
   await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: "native-message-draft" }), { timeout: 10_000 });
@@ -1039,6 +1160,9 @@ it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assista
   await openOptions();
   const firstMenu = menu();
   const revision = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).context.revision;
+  const noteMenu = screenReadCommand("Which menu is open?", screenShown("notes", revision, false, true, false));
+  if (!noteMenu) throw new Error("Expected a local Notes menu reading");
+  expect(screenReadReply(noteMenu, true)).toBe("Notes options is open.");
   world.ask.holdAfterTools = true;
   world.ask.nextReplyChunks = ["Opening the folder editor."];
   world.ask.nextActions = propose;
@@ -1051,6 +1175,8 @@ it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assista
   await vi.waitFor(() => expect(menu()).toBeUndefined());
   await openOptions();
   expect(menu()).not.toBe(firstMenu);
+  expect(screenReadCurrent(noteMenu)).toBe(false);
+  expect(screenReadReply(noteMenu, true)).not.toContain("Notes options");
   expect((await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).context.revision).toBe(revision);
   await drawn(() => { for (const resolve of world.ask.turns.values()) resolve(); });
   await until(alpha, runtime, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
@@ -2156,27 +2282,38 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(alpha, runtime, Conversation, (s) => !s.context.sensitive && s.context.selected);
     await vi.waitFor(() => expect(sheetHeader()?.textContent).toBe(""));
     world.ask.metadata = [];
-    write("Summarize this chat");
+    const question = "Summarize this chat about my notes";
+    if (phone) await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
+    write(question);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
-    expect(world.ask.metadata?.at(-1)).toMatchObject({
+    const shared = world.ask.metadata.at(-1);
+    expect(shared).toMatchObject({
       observation: { view: "telegram", sensitive: false },
       messagingContext: { platform: "telegram", accountLabel: "@owner", conversation: { id: "chat-1", title: "Alex" } },
     });
+    expect(shared).toHaveProperty("notesFolders", expect.any(Array));
+    expect(readPhoneStatus(shared)).toBeDefined();
+    if (phone) expect(locationIn(shared)).toMatchObject({ latitude: 43.73, longitude: 7.42 });
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));
     await until(alpha, runtime, Conversation, (s) => !s.context.selected);
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
-    write("Any update?");
+    write(question);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
-    expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { view: "telegram", sensitive: true } });
+    const withheld = world.ask.metadata.at(-1);
+    expect(withheld).toMatchObject({ observation: { view: "telegram", sensitive: true } });
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a sensitive screen sends no description.
-    expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen");
-    expect((world.ask.metadata?.at(-1) as Record<string, unknown> | undefined)?.messagingContext).toBeUndefined();
+    expect(withheld).not.toHaveProperty("screen");
+    expect(withheld).not.toHaveProperty("messagingContext");
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    expect(withheld).not.toHaveProperty("notesFolders");
+    expect(withheld).not.toHaveProperty("phoneStatus");
+    expect(withheld).not.toHaveProperty("observation.location");
   });
 
   // spec/app/assistant/index.md, "A sensitive screen is never sent, and no reply is awaited over one"

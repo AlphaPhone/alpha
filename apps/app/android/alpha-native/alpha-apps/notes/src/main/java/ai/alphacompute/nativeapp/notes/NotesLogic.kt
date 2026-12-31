@@ -864,13 +864,11 @@ class NotesStore(
         return id
     }
 
-    fun updateNoteTitle(noteId: String, title: String) {
+    fun updateNoteTitle(noteId: String, title: String): NotesUiState =
         mutateNote(noteId) { it.copy(title = title, editedLabel = "Edited just now") }
-    }
 
-    fun updateNoteBody(noteId: String, body: String) {
+    fun updateNoteBody(noteId: String, body: String): NotesUiState =
         mutateNote(noteId) { it.copy(body = body, editedLabel = "Edited just now") }
-    }
 
     fun setNoteTint(noteId: String, tint: NoteTint) {
         mutateNote(noteId) { it.copy(tint = tint) }
@@ -929,7 +927,7 @@ class NotesStore(
         }
     }
 
-    fun updateChecklistItemText(noteId: String, itemId: String, text: String) {
+    fun updateChecklistItemText(noteId: String, itemId: String, text: String): NotesUiState =
         mutateNote(noteId) { note ->
             note.copy(
                 checklist = note.checklist.map { item ->
@@ -938,7 +936,6 @@ class NotesStore(
                 editedLabel = "Edited just now",
             )
         }
-    }
 
     fun removeChecklistItem(noteId: String, itemId: String) {
         mutateNote(noteId) { note ->
@@ -1488,11 +1485,11 @@ class NotesStore(
         _uiState.update { it.copy(voiceStatusMessage = null) }
     }
 
-    private fun mutateNote(noteId: String, transform: (NoteEntry) -> NoteEntry) {
+    private fun mutateNote(noteId: String, transform: (NoteEntry) -> NoteEntry): NotesUiState {
         epochClock += 1L
         var updatedNote: NoteEntry? = null
         var fields = emptySet<NoteField>()
-        _uiState.update { state ->
+        val updated = _uiState.updateAndGet { state ->
             state.copy(
                 notes = state.notes.map { note ->
                     if (note.id == noteId) {
@@ -1517,6 +1514,7 @@ class NotesStore(
                 markDirty(note.id, immediate = false, fields = fields)
             }
         }
+        return updated
     }
 
     fun pendingDirtyNoteIds(): List<String> = synchronized(metaLock) { dirtyNoteIds.toList() }

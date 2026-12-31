@@ -1004,6 +1004,7 @@ class CalendarLogicTest {
         assertEquals(fixedToday, store.uiState.value.selectedDate)
     }
 
+    // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
     @Test
     fun intentParserDirectActionsContextAndAgentOpenWorkTogether() = runTest {
         val viewIntent = requireNotNull(
@@ -1098,6 +1099,35 @@ class CalendarLogicTest {
         assertTrue(store.uiState.value.events.isEmpty())
         val yearEnd = LocalDate.of(2026, 12, 31)
         val nextYear = yearEnd.plusDays(1)
+        val nextThursday = LocalDate.of(2027, 1, 7)
+        fun weekButtons() = offer().targets.map { it.label }.filter { it.endsWith(" week") }
+        for ((date, only) in listOf(LocalDate.of(1, 1, 1) to "Next week", LocalDate.of(9999, 12, 31) to "Previous week")) {
+            store.selectDate(date)
+            days = setOf(date)
+            mounted = rendered()
+            assertEquals(listOf(only), weekButtons())
+        }
+        store.selectDate(yearEnd)
+        days = setOf(nextYear)
+        mounted = rendered()
+        assertTrue(weekButtons().isEmpty())
+        days = setOf(yearEnd, nextYear)
+        mounted = rendered()
+        val staleWeek = offer().targets.single { it.label == "Next week" }.id
+        store.openMonthPicker()
+        store.closeCalendarPanel()
+        assertEquals(false, actions.perform(caller, mounted, staleWeek, ScreenInput.Press))
+        assertEquals(yearEnd, store.uiState.value.selectedDate)
+        mounted = rendered()
+        days = setOf(nextThursday)
+        assertEquals(true, press("Next week"))
+        assertEquals(nextThursday, store.uiState.value.selectedDate)
+        days = setOf(yearEnd)
+        assertEquals(true, press("Previous week"))
+        assertEquals(yearEnd, store.uiState.value.selectedDate)
+        days = emptySet()
+        assertNull(press("Next week"))
+        assertEquals(nextThursday, store.uiState.value.selectedDate)
         store.selectDate(yearEnd)
         days = setOf(yearEnd, nextYear, nextYear.plusWeeks(1))
         mounted = rendered()
@@ -1118,6 +1148,7 @@ class CalendarLogicTest {
         days = setOf(fixedToday, fixedToday.plusDays(1), fixedToday.withDayOfMonth(1).minusDays(1))
         assertEquals(true, press(OPEN_MONTH_PICKER_LABEL))
         assertEquals("calendar-month", offer().layer)
+        assertTrue(weekButtons().isEmpty())
         assertFalse(offer().targets.any { it.label == NEW_EVENT_LABEL })
         assertEquals(listOf("Choose day 9"), offer().targets.map { it.label }.filter { it.startsWith("Choose day ") })
         val hiddenDay = offer().targets.single { it.label == "Choose day 9" }.id

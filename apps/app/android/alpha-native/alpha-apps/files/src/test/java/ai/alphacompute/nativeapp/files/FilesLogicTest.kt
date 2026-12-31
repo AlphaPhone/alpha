@@ -560,6 +560,7 @@ class FilesLogicTest {
         read: (FileEntry) -> FileEntry? = { it },
         readText: (FileEntry) -> TextPreviewLoaded? = { null },
         render: (FileEntry) -> QuickPreviewState = { QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5) },
+        openDocument: () -> Boolean = { false },
         scan: () -> Boolean = { false },
     ) = FilesScreenHandlers(
         selectSection = ::selectSection,
@@ -580,11 +581,13 @@ class FilesLogicTest {
             true
         },
         scanDocument = scan,
+        openDocument = openDocument,
         reviewDelete = { openDeleteDialog(it) },
         newFolder = { if (uiState.value.atHome) openNewFolderFromHome() else openNewFolderDialog() },
     )
 
     // spec/app/files/index.md, "Story: Change my files"
+    // spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"
     @Test
     fun selectAllAndCancelStayOnTheOriginalMountedFolderWithoutOfferingItsNamesOrActions() = runTest {
         val folder = FilesUiState(
@@ -596,11 +599,18 @@ class FilesLogicTest {
         for (layout in FilesLayoutMode.entries) {
             val store = FilesStore(folder.copy(layoutMode = layout))
             val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
+            val first = "Toggle item in position 1"
+            val third = "Toggle item in position 3"
+            var visibleRows = emptySet<String>()
             fun frame(state: FilesUiState = store.uiState.value): FilesScreenFrame {
                 val shown = when {
+                    state.nameDraft != null -> setOf(FILES_RENAME_LABEL, FILES_NAME_LABEL, FILES_CANCEL_LABEL)
+                    state.selectedInfoEntry != null -> setOf(FILES_CLOSE_INFO_LABEL, FILES_PREVIEW_LABEL, FILES_RENAME_LABEL, FILES_DELETE_LABEL)
                     state.menu == FilesMenu.LIBRARY -> setOf(FILES_SELECT_LABEL)
                     state.selection == null -> setOf(FILES_OPTIONS_LABEL)
-                    else -> toolbar + setOf(FILES_DELETE_LABEL, FILES_SHARE_LABEL, FILES_RENAME_LABEL, "Open folder in position 1")
+                    else -> toolbar + visibleRows + setOf(
+                        FILES_DETAILS_LABEL, FILES_DELETE_LABEL, FILES_SHARE_LABEL, FILES_RENAME_LABEL, "Open folder in position 1",
+                    )
                 }
                 return FilesScreenFrame(state, shown, visit = requireNotNull(visit.value))
             }
@@ -612,18 +622,24 @@ class FilesLogicTest {
                     assertTrue(confirm(shown))
                     assertFalse(confirm(FilesScreenFrame(expected, shown.visible, visit = FilesVisit())))
                     assertFalse(confirm(FilesScreenFrame(expected, emptySet(), visit = from.visit)))
+                    if (from.state.selection?.isEmpty() == true && expected.selection?.size == 1) {
+                        assertFalse(confirm(FilesScreenFrame(expected, shown.visible - third, visit = from.visit)))
+                    }
+                    if (expected.selectedInfoEntry != null) {
+                        assertTrue(confirm(FilesScreenFrame(expected, setOf(FILES_RENAME_LABEL), visit = from.visit)))
+                    }
                     assertFalse(confirm(frame(expected.copy(entries = sampleEntries.reversed()))))
                     assertFalse(confirm(frame(expected.copy(currentDirectoryPath = folder.rootPath))))
                     if (replaceBeforeDraw) store.replaceEntries(sampleEntries.reversed())
                     store.confirmFilesFrame(from.visit, visit, expected, MutableStateFlow(shown), { shown }, confirm)
                 }
             }
-            suspend fun press(label: String, from: FilesScreenFrame = frame()): Boolean? {
+            suspend fun act(label: String, from: FilesScreenFrame = frame(), input: ScreenInput = ScreenInput.Press): Boolean? {
                 val offer = requireNotNull(actions.offer(caller, from))
                 val target = offer.targets.single { it.label == label }
-                return actions.perform(caller, from, target.id, ScreenInput.Press)
+                return actions.perform(caller, from, target.id, input)
             }
-            assertEquals(true, press(FILES_SELECT_LABEL))
+            assertEquals(true, act(FILES_SELECT_LABEL))
             val choosing = frame()
             assertTrue(choosing.state.controlGroup === FilesControlGroup.SELECTION)
             assertEquals(emptySet<FileEntry>(), choosing.state.selection)
@@ -632,26 +648,95 @@ class FilesLogicTest {
             assertEquals(toolbar, offer.targets.map { it.label }.toSet())
             assertNull(FilesTurnFrame.bind("ticket", owner(), choosing, 100))
             assertNull(FilesActionReview.prepare("ticket", owner(), choosing, null, null, 1, 100))
-            assertEquals(true, press(FILES_CANCEL_SELECTION_LABEL, choosing))
+            assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL, choosing))
             assertNull(store.uiState.value.selection)
             assertTrue(store.toggleSelection(sampleEntries.first()))
             assertEquals(setOf(sampleEntries.first()), store.uiState.value.selection)
             assertFalse(store.toggleSelection(sampleEntries.first().copy()))
             val single = frame()
+            val entry = sampleEntries.first()
+            fun labels(from: FilesScreenFrame = frame()): Set<String> {
+                val offered = requireNotNull(actions.offer(caller, from))
+                assertTrue(FilesContextBuilder.fromState(from.state).metadata.isEmpty())
+                assertFalse(offered.toString().contains(entry.name))
+                return offered.targets.map { it.label }.toSet()
+            }
+            assertEquals(toolbar + FILES_DETAILS_LABEL, labels(single))
+            assertEquals(toolbar, labels(FilesScreenFrame(single.state, toolbar, visit = single.visit)))
+            assertEquals(toolbar, labels(frame(single.state.copy(selection = setOf(entry.copy())))))
+            assertNull(actions.offer(caller, frame(single.state.copy(selectedInfoEntry = sampleEntries[1]))))
+            assertEquals(true, act(FILES_DETAILS_LABEL))
+            assertTrue(store.uiState.value.selectedInfoEntry === entry)
+            assertEquals(setOf(FILES_CLOSE_INFO_LABEL, FILES_RENAME_LABEL), labels())
+            assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+            assertEquals(single.state, store.uiState.value)
+            for (direct in listOf(false, true)) {
+                if (direct) store.openRenameDialog(entry) else {
+                    assertEquals(true, act(FILES_DETAILS_LABEL))
+                    assertEquals(true, act(FILES_RENAME_LABEL))
+                }
+                assertEquals(setOf(FILES_NAME_LABEL, FILES_CANCEL_LABEL), labels())
+                val draft = frame()
+                assertNull(actions.offer(caller, frame(draft.state.copy(selection = setOf(entry)))))
+                assertNull(actions.offer(caller, frame(draft.state.copy(entries = sampleEntries.toList()))))
+                assertNull(actions.offer(caller, frame(draft.state.copy(sortField = FileSortField.NAME))))
+                assertEquals(true, act(FILES_NAME_LABEL, input = ScreenInput.Fill("Private draft")))
+                assertEquals("Private draft", store.uiState.value.nameDraft?.name)
+                assertEquals(false, act(FILES_CANCEL_LABEL, draft))
+                assertEquals(true, act(FILES_CANCEL_LABEL))
+                assertTrue(store.uiState.value.selection === single.state.selection)
+                assertTrue(store.uiState.value.entries === single.state.entries)
+                assertEquals(single.state, store.uiState.value)
+            }
             assertTrue(store.toggleSelection(sampleEntries[1]))
-            assertEquals(false, press(FILES_SELECT_ALL_LABEL, single))
-            assertEquals(true, press(FILES_SELECT_ALL_LABEL))
+            assertEquals(false, act(FILES_DETAILS_LABEL, single))
+            assertEquals(false, act(FILES_SELECT_ALL_LABEL, single))
+            assertEquals(toolbar, labels())
+            assertEquals(true, act(FILES_SELECT_ALL_LABEL))
             val all = frame()
             assertEquals(sampleEntries.toSet(), all.state.selection)
             assertEquals(FilesContextBuilder.fromState(choosing.state), FilesContextBuilder.fromState(all.state))
             assertEquals(listOf(FILES_CANCEL_SELECTION_LABEL), requireNotNull(actions.offer(caller, all)).targets.map { it.label })
             assertFalse(store.selectAll())
-            assertEquals(true, press(FILES_CANCEL_SELECTION_LABEL, all))
+            assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL, all))
             assertEquals(folder.copy(menu = null, layoutMode = layout), store.uiState.value)
             assertTrue(store.uiState.value.entries === sampleEntries)
             store.setMenu(FilesMenu.LIBRARY)
+            visibleRows = setOf(third, first, "Toggle item in position 01", "Toggle item in position 5")
+            assertEquals(true, act(FILES_SELECT_LABEL))
+            val empty = frame()
+            val rows = requireNotNull(actions.offer(caller, empty))
+            assertEquals(
+                listOf(FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL, first, third).map { "button" to it },
+                rows.targets.map { it.role to it.label },
+            )
+            for (row in sampleEntries) assertFalse(rows.toString().contains(row.name))
+            val toggle = rows.targets.single { it.label == third }
+            assertEquals(false, actions.perform(caller, empty, toggle.id, ScreenInput.Fill("hidden")))
+            assertEquals(true, actions.perform(caller, empty, toggle.id, ScreenInput.Press))
+            assertEquals(false, actions.perform(caller, empty, toggle.id, ScreenInput.Press))
+            assertEquals(false, act(first, empty))
+            assertTrue(store.uiState.value.selection?.single() === sampleEntries.last())
+            assertEquals(true, act(FILES_DETAILS_LABEL))
+            assertTrue(store.uiState.value.selectedInfoEntry === sampleEntries.last())
+            assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+            val picked = store.uiState.value
+            for (foreign in listOf(entry.copy(path = "/elsewhere/Projects"), entry.copy(uriString = "content://other"))) {
+                assertEquals(toolbar, labels(frame(picked.copy(entries = listOf(foreign), selection = emptySet()))))
+            }
+            assertEquals(true, act(first))
+            assertEquals(setOf(entry, sampleEntries.last()), store.uiState.value.selection)
+            assertEquals(true, act(third))
+            assertEquals(setOf(entry), store.uiState.value.selection)
+            assertEquals(true, act(first))
+            assertEquals(emptySet<FileEntry>(), store.uiState.value.selection)
+            assertEquals(true, act(FILES_SELECT_ALL_LABEL))
+            assertEquals(true, act(first))
+            assertEquals(sampleEntries.toSet() - entry, store.uiState.value.selection)
+            assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL))
+            store.setMenu(FilesMenu.LIBRARY)
             replaceBeforeDraw = true
-            assertNull(press(FILES_SELECT_LABEL))
+            assertNull(act(FILES_SELECT_LABEL))
             assertNull(store.uiState.value.selection)
         }
     }
@@ -674,7 +759,10 @@ class FilesLogicTest {
                 val targets = when {
                     state.menu == FilesMenu.LIBRARY -> setOf(FILES_SELECT_LABEL)
                     state.selection == null -> setOf(FILES_OPTIONS_LABEL)
-                    else -> setOf(FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL, FILES_DELETE_LABEL, FILES_SHARE_LABEL)
+                    else -> setOf(
+                        FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL, FILES_DELETE_LABEL,
+                        FILES_SHARE_LABEL, "Toggle item in position 1",
+                    )
                 }
                 return FilesScreenFrame(state, targets, visit = requireNotNull(visit.value))
             }
@@ -731,7 +819,7 @@ class FilesLogicTest {
             section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
             isHomeScreen = false, hasAllFilesAccess = true, entries = sampleEntries,
         )
-        val targets = setOf(FILES_SELECT_LABEL, FILES_SELECT_ALL_LABEL, FILES_CANCEL_SELECTION_LABEL)
+        val targets = setOf(FILES_SELECT_LABEL, FILES_SELECT_ALL_LABEL, FILES_CANCEL_SELECTION_LABEL, "Toggle item in position 1")
         fun unavailable(state: FilesUiState) {
             val store = FilesStore(state)
             assertNull(store.filesScreenSurface(FilesScreenFrame(state, targets), store.screenHandlers()) { null })
@@ -1252,7 +1340,8 @@ class FilesLogicTest {
         assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
 
         var cameraAvailable = true
-        val handlers = store.screenHandlers {
+        var pickerAvailable = true
+        val handlers = store.screenHandlers(openDocument = { pickerAvailable }) {
             if (cameraAvailable) scanLaunchedCount++
             cameraAvailable
         }
@@ -1279,6 +1368,25 @@ class FilesLogicTest {
         assertFalse(FilesAgentOpenHandler.apply(store, retry, onLaunchDocumentScan = handlers.scanDocument))
         assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, scanError)
         assertEquals(2, scanLaunchedCount)
+
+        store.setMenu(FilesMenu.LIBRARY)
+        fun picker() = FilesScreenFrame(store.uiState.value, setOf(FILES_OPEN_DOCUMENT_LABEL))
+        val original = picker()
+        val stale = requireNotNull(actions.offer("caller", original)).targets.single()
+        assertEquals(false, actions.perform("caller", frame(), stale.id, ScreenInput.Press))
+        assertEquals(FilesMenu.LIBRARY, store.uiState.value.menu)
+        assertNull(actions.offer("caller", FilesScreenFrame(original.state.copy(isOpenDocumentMode = true), original.visible)))
+        for (available in listOf(true, false)) {
+            store.setMenu(FilesMenu.LIBRARY)
+            pickerAvailable = available
+            val showing = picker()
+            val open = requireNotNull(actions.offer("caller", showing)).targets.single()
+            assertEquals(FILES_OPEN_DOCUMENT_LABEL, open.label)
+            assertEquals(available, actions.perform("caller", showing, open.id, ScreenInput.Press))
+            assertNull(store.uiState.value.menu)
+            assertEquals(false, actions.perform("caller", showing, open.id, ScreenInput.Press))
+            assertNull(actions.offer("caller", picker()))
+        }
     }
 
     // spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"

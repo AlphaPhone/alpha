@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
 import workflows from "../src/workflows/index.tsx";
@@ -65,6 +66,67 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
     changes: [], created: [], run: false,
   });
 });
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask to go Back from a saved routine to the filtered Launcher list (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const operation = { type: "screen_press", label: "Back" } as const;
+  const operationId = "launcher-workflow-back";
+  const { alpha, world, review } = await openWorkflowControl(operationId, operation);
+  await setAskFirst(alpha, false);
+  const rows = page.getByRole("list", { name: "Workflows", exact: true });
+  const routine = rows.getByText("Monthly statement", { exact: true });
+  const search = page.getByRole("searchbox", { name: "Search workflows", exact: true });
+  await expect.element(routine).toBeVisible();
+  await search.fill("Monthly");
+  const visit = () => screenVisit(screenShown("workflows", 1, false, true, false), "Press Back");
+  const openRoutine = async () => {
+    await routine.click();
+    await expect.poll(() => screenRunNow(operation, false, visit())).toBe("ControlRunsNow");
+  };
+  await openRoutine();
+  const previous = visit();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await openRoutine();
+  expect(screenRunNow(operation, false, previous)).toBe("ControlNotRun");
+
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const askBack = async (id: string) => {
+    await expect.poll(() => screenRunNow(operation, false, visit())).toBe("ControlRunsNow");
+    await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Back");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Going back."];
+    world.ask.nextActions = id === operationId ? () => bindDirect(world, review) : proposeDirect(world, review, id, operation);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: id }) as unknown);
+    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
+      expect.objectContaining({ label: "Back", role: "button" }) as unknown,
+    ]) as unknown);
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await dock.getByRole("button", { name: "Minimize chat", exact: true }).click();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  };
+  await askBack(operationId);
+  await expect.element(search).toHaveValue("Monthly");
+  await expect.element(routine).toBeVisible();
+  const prompt = rows.getByText("Desk check", { exact: true });
+  await expect.element(prompt).not.toBeInTheDocument();
+  await search.fill("");
+  await prompt.click();
+  await askBack("prompt-back");
+  await expect.element(prompt).toBeVisible();
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  const digests = page.getByRole("button", { name: "Scheduled digest", exact: true });
+  await digests.click();
+  await expect.element(page.getByRole("heading", { name: "Scheduled digests", exact: true })).toBeVisible();
+  await askBack("digest-back");
+  await expect.element(digests).toBeVisible();
+  await askBack("add-back");
+  await expect.element(prompt).toBeVisible();
+  expect(world.workflows.changes).toEqual([]);
+}, 30_000);
 
 // spec/app/workflows/builder.md, "A step is removed from the end, so no step loses what it reads"
 it.each([
@@ -127,12 +189,14 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("button", { name: "More options", exact: true }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askChoice = async (field: string, id: string, choice?: string, outcome: "applied" | "failed" | "unavailable" = "applied") => {
+  const askChoice = async (field: string, id: string, choice?: string, outcome: "applied" | "failed" | "unavailable" = "applied", option?: string) => {
     const count = review.receipts.length;
     const trigger = page.getByRole("combobox", { name: field, exact: true });
     trigger.element().scrollIntoView({ block: "center" });
     await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
-    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(choice === undefined ? `Press ${field}` : `Fill ${field} with ${choice}`);
+    const message = dock.getByRole("textbox", { name: "Message Alpha" });
+    await message.fill(choice === undefined ? `Press ${field}` : `Fill ${field} with ${choice}`);
+    const composer = message.element();
     world.ask.nextReplyChunks = [choice === undefined ? `Opening ${field}.` : `Choosing ${choice}.`];
     world.ask.nextActions = id === review.proposal.id ? () => bindDirect(world, review)
       : proposeDirect(world, review, id, choice === undefined ? { type: "screen_press", label: field }
@@ -150,13 +214,52 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome, operationId: id, ...(outcome === "failed" ? { code: NOT_DISPATCHED } : {}) });
     }
-    if (outcome === "applied" && choice === undefined) await expect.element(page.getByRole("dialog", { name: field, exact: true })).toBeVisible();
+    if (outcome === "applied" && choice === undefined) {
+      const picker = page.getByRole("dialog", { name: field, exact: true });
+      await expect.element(picker).toBeVisible();
+      if (option !== undefined) {
+        const nested = picker.getByRole("region", { name: "Ask Alpha", exact: true });
+        const prompt = nested.getByRole("textbox", { name: "Message Alpha" });
+        const list = picker.getByRole("listbox", { name: field, exact: true });
+        await expect.element(list).toBeVisible();
+        await expect.element(prompt).toBeVisible();
+        expect(prompt.element()).toBe(composer);
+        const operationId = `${id}-option`;
+        await prompt.fill(`Press ${option}`);
+        if (option === "Calendar") {
+          const port = list.element();
+          if (!(port instanceof HTMLElement)) throw new Error("Step options need a scrollable list");
+          port.style.maxHeight = "65.75px";
+          const visible = () => seeScreen(document)?.controls.filter(({ control }) => control.role === "option").map(({ control }) => control.label);
+          expect(visible()).not.toContain(option);
+          list.getByRole("option", { name: option, exact: true }).element().scrollIntoView({ block: "nearest" });
+          await expect.poll(visible).toEqual([option]);
+        }
+        world.ask.nextReplyChunks = [`Choosing ${option}.`];
+        world.ask.nextActions = proposeDirect(world, review, operationId, { type: "screen_press", label: option });
+        await nested.getByRole("button", { name: "Send", exact: true }).click();
+        await deviceReceipts(alpha, review).toHaveLength(count + 2);
+        expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId });
+        expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "workflows", layer: field, controls: expect.arrayContaining([
+          expect.objectContaining({ role: "option", label: option }) as unknown,
+        ]) as unknown } });
+        await expect.element(picker).not.toBeInTheDocument();
+        await expect.element(trigger).toHaveTextContent(option);
+        expect(message.element()).toBe(composer);
+      }
+    }
     if (outcome === "applied" && choice !== undefined) await expect.element(trigger).toHaveTextContent(choice);
     if ((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).assistant !== "Bar") await alpha.back();
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
   };
   const requests = world.calendar.asked;
   await askChoice("Step", review.proposal.id, "Calendar");
+  await askChoice("Step", "open-workflow-step", undefined, "applied", "Supplied text");
+  await askChoice("Step", "restore-calendar-step", "Calendar");
+  await askChoice("Step", "reset-step", "Supplied text");
+  await askChoice("Step", "open-compact-step", undefined, "applied", "Calendar");
+  const step = page.getByRole("combobox", { name: "Step", exact: true });
+  await expect.element(step).toHaveTextContent("Calendar");
   expect([world.calendar.asked, world.calendar.eventReads]).toEqual([requests, []]);
   const range = page.getByRole("combobox", { name: label, exact: true });
   await page.getByRole("button", { name: "Allow calendar access", exact: true }).click();
@@ -175,7 +278,6 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("option", { name: value, exact: true }).click();
   const days = page.getByRole("spinbutton", { name: "Days", exact: true });
   await days.fill("4");
-  const step = page.getByRole("combobox", { name: "Step", exact: true });
   await step.click();
   await page.getByRole("option", { name: "Supplied text", exact: true }).click();
   await page.getByRole("textbox", { name: "Text", exact: true }).fill("First step");
@@ -189,6 +291,22 @@ it('Choose the date range in a launcher Calendar step (spec/app/workflows/builde
   await page.getByRole("option", { name: "Calendar", exact: true }).click();
   await expect.element(days).toHaveValue(4);
   await expect.element(prior).toHaveTextContent("Supplied text");
+  await days.fill("1");
+  await range.click();
+  await page.getByRole("option", { name: "Fixed dates", exact: true }).click();
+  await step.click();
+  await page.getByRole("option", { name: "Supplied text", exact: true }).click();
+  await page.getByRole("textbox", { name: "Text", exact: true }).fill("Second step");
+  await page.getByRole("button", { name: "Add step", exact: true }).click();
+  await expect.poll(() => prior.elements().length).toBe(2);
+  await askChoice("Step", "compose-workflow-step", "Compose text");
+  const input = page.getByRole("combobox", { name: "Input from", exact: true });
+  await expect.element(input).toHaveTextContent("Step 2");
+  await askChoice("Input from", "open-workflow-input", undefined, "applied", "Step 1");
+  await askChoice("Input from", "restore-workflow-input", "Step 2");
+  await expect.element(input).toHaveTextContent("Step 2");
+  await askChoice("Input from", "fill-workflow-input", "Step 1");
+  expect(prior.elements()).toHaveLength(2);
   expect([world.workflows.created, world.workflows.changes, world.workflows.run, world.calendar.eventReads]).toEqual([[], [], false, []]);
 }, 30_000);
 
@@ -919,6 +1037,7 @@ it('Open routine after cancelling and confirming a rename (spec/app/workflows/in
   expect(names).toEqual([proposal]);
 });
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it.each([
   { olderExecutions: 0, layer: "workflows-detail", running: false },
   { olderExecutions: 1, layer: "workflows-run-history", running: false },
@@ -943,6 +1062,42 @@ it.each([
   const { bridge, fields, handle, perform } = workflowScreen();
   const routine = list.getByText(original.name, { exact: true });
   await expect.element(routine).toBeVisible();
+  if (olderExecutions === 0) {
+    const label = "Search workflows";
+    const search = page.getByRole("searchbox", { name: label, exact: true });
+    const query = "Monthly";
+    await perform(label, query);
+    await expect.element(search).toHaveValue(query);
+    await expect.element(routine).toBeVisible();
+    await expect.element(list.getByText("Desk check", { exact: true })).not.toBeInTheDocument();
+    const filtered = fields();
+    expect(filtered?.layer).toBe("workflows-list");
+    expect(filtered?.controls.find((control) => control.label === label)).toEqual({ label, role: "field", id: expect.any(String) as unknown });
+    for (const secret of [query, original.name, id, versionId]) expect(JSON.stringify(filtered)).not.toContain(secret);
+    for (const target of [label, "Clear search", "Open routine in position 1"]) {
+      const stale = handle(target);
+      await search.fill(`${query} `);
+      await expect.element(search).toHaveValue(`${query} `);
+      await search.fill(query);
+      expect(bridge?.perform(stale, target === label ? "Retired search" : undefined)).toBe("refused");
+      await expect.element(search).toHaveValue(query);
+      await expect.element(routine).toBeVisible();
+    }
+    const missing = "Private unmatched workflow";
+    for (const clear of ["Clear search", "Clear search (2)"]) {
+      await perform(label, missing);
+      await expect.element(search).toHaveValue(missing);
+      await expect.element(list).not.toBeInTheDocument();
+      expect(seeScreen(document)?.controls.find(({ control }) => control.label === label)?.control).not.toHaveProperty("value");
+      const empty = fields();
+      expect(JSON.stringify(empty)).not.toContain(missing);
+      expect(empty?.controls.some((control) => control.label.startsWith("Open routine"))).toBe(false);
+      await perform(clear);
+      await expect.element(search).toHaveValue("");
+      await expect.element(routine).toBeVisible();
+      await expect.element(list.getByText("Desk check", { exact: true })).toBeVisible();
+    }
+  }
   routine.element().scrollIntoView({ block: "center" });
   const position = list.getByRole("listitem").elements().findIndex((item) => item.contains(routine.element())) + 1;
   const open = `Open routine in position ${position}`;

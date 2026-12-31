@@ -70,6 +70,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const alarmSoundControls = [{ role: "option", label: "Pulse" }, { role: "button", label: "Close Alarm sound" }] as const;
     const alarmSnoozeControls = [{ role: "option", label: "20m" }, { role: "button", label: "Close Snooze duration" }] as const;
     const exactScreenRequests = [
+      ...["Timer: Off", "Timer: 3s", "Timer: 10s"].map((label) => ({
+        text: `Press ${label}`, view: "camera", layer: "camera-photo",
+        controls: [
+          { role: "button", label: "Video", consequence: "outward" },
+          { role: "button", label: "Switch to front camera" }, { role: "button", label: "2x" },
+          { role: "option", label: "Flash off" }, { role: "option", label: "Flash auto", value: "selected" },
+          { role: "option", label: "Flash on" }, { role: "button", label },
+        ],
+        operation: { type: "screen_press", label },
+      } as const)),
       {
         text: "Press Smart bundles", view: "settings", layer: "settings-os-notifications",
         controls: [{ role: "button", label: "Back" }, { role: "toggle", label: "Smart bundles", value: "on" }],
@@ -248,6 +258,18 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Clear search" },
       },
       {
+        text: "Press Try again", view: "telegram", layer: "telegram-list-unreachable",
+        controls: [{ role: "button", label: "Try again" }], operation: { type: "screen_press", label: "Try again" },
+      },
+      {
+        text: "Press Try again", view: "slack", layer: "slack-list-unreachable",
+        controls: [{ role: "button", label: "Try again" }], operation: { type: "screen_press", label: "Try again" },
+      },
+      {
+        text: "Press Reconnect", view: "notes", layer: "notes-list-unavailable",
+        controls: [{ role: "button", label: "Reconnect" }], operation: { type: "screen_press", label: "Reconnect" },
+      },
+      {
         text: "Press Try again", view: "inbox", layer: "inbox-list-unreachable",
         controls: [{ role: "button", label: "Compose" }, { role: "button", label: "Try again" }],
         operation: { type: "screen_press", label: "Try again" },
@@ -367,11 +389,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         controls: [{ role: "button", label: "Cancel" }],
         operation: { type: "screen_press", label: "Cancel" },
       },
-      {
-        text: "Fill Name with Weekend plans", view: "files", layer: "files-destination-folder-draft",
+      ...["Fill the Name with Weekend plans", "Fill Name with Weekend plans", "Fill the Name field with Weekend plans"].map((text) => ({
+        text, view: "files", layer: "files-destination-folder-draft",
         controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
         operation: { type: "screen_fill", label: "Name", value: "Weekend plans" },
-      },
+      } as const)),
       {
         text: "Press Cancel", view: "files", layer: "files-destination-folder-draft",
         controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
@@ -1239,6 +1261,20 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Gmail connection error is open in Inbox. I can see Try again." },
         { view: "inbox", layer: "inbox-list-unreachable", title: "Private Gmail account error", button: "Try again",
           reply: "In Inbox, I can see Try again." },
+        { view: "slack", layer: "slack-list-unreachable", title: "Slack unreachable", button: "Try again",
+          reply: "The screen says “Slack unreachable”. I can see Try again." },
+        { view: "slack", layer: "slack-list-unreachable", title: "Private workspace", button: "Try again",
+          reply: "In Slack, I can see Try again." },
+        { view: "telegram", layer: "telegram-list-unreachable", title: "Telegram unreachable", button: "Try again",
+          reply: "The screen says “Telegram unreachable”. I can see Try again." },
+        { view: "telegram", layer: "telegram-list-unreachable", title: "Private Telegram error", button: "Try again",
+          reply: "In Telegram, I can see Try again." },
+        { view: "notes", layer: "notes-list-unavailable", title: "Notes unavailable", button: "Reconnect",
+          reply: "The screen says “Notes unavailable”. I can see Reconnect." },
+        { view: "notes", layer: "notes-list-unavailable", title: "Notes unavailable",
+          reply: "The screen says “Notes unavailable”." },
+        { view: "notes", layer: "notes-list-unavailable", title: "Private note",
+          reply: "The current view is Notes." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",

@@ -50,7 +50,7 @@ import { slackMentionOpensProfile, slackMentionReads, slackPinsToBottom } from "
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, screenControlVisit } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination, suiteScreenMenu, useChatSheet } from "../assistant/suite-web-screen.ts";
 import { useAttachmentTask } from "../messaging/attachments.ts";
-import { BackButton, CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
+import { BackButton, CopyToast, MessagingUnreachable, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
@@ -1011,7 +1011,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
             <MenuTrigger asChild>
               <Button {...options?.trigger} variant="ghost" size="icon" aria-label="Conversation options"><Ellipsis aria-hidden /></Button>
             </MenuTrigger>
-            <MenuContent {...options?.menu} sideOffset={8}>
+            <MenuContent {...options?.menu} sideOffset={8} overChat>
               <MenuItem onSelect={info.onOwnerOpen}>
                 <Info aria-hidden />
                 <span>{isChannel ? "Channel info" : "Conversation info"}</span>
@@ -1538,7 +1538,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
       className={launcherTop}
       data-alpha-slack-list
       data-alpha-suite-layer={standalone ? "slack-sections" : undefined}
-      data-alpha-slack-read={standalone && loaded ? screen.listTicket : undefined}
+      data-alpha-slack-read={loaded ? screen.listTicket : undefined}
       actions={(
         <div className="flex shrink-0 items-center">
           <Button variant="ghost" size="icon" aria-label="New message" disabled={account === undefined}
@@ -1705,10 +1705,13 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
     return (
       <Screen as="div" title="Slack" leading={backButton(onBack)} className={launcherTop}>
         {shown.unreachable ? (
-          <EmptyState title="Slack unreachable" icon={<Hash />}>
-            <p className="text-sm text-muted-foreground">Could not reach the Alpha agent. Start Alpha or try again.</p>
-            <Button variant="secondary" onClick={() => run(runtime, (d) => d.reload())}>Try again</Button>
-          </EmptyState>
+          <MessagingUnreachable app="Slack" failed={shown} current={desk.shown.get}
+            eligible={!shown.joining && shown.trouble === undefined && shown.screen.workspace === 0}
+            retry={(read) => run(runtime, (d) => d.reload(read))}
+            result={(anchor, latest) => latest.screen.channel === 0 && !latest.unreachable
+              && anchor.getAttribute("data-alpha-slack-read") === String(latest.screen.listTicket)
+              && anchor.querySelector("[data-alpha-slack-result]")?.checkVisibility()
+              ? slackListVisit(latest, desk.accountShown()) : undefined} />
         ) : (
           <div className="flex justify-center py-8"><Spinner label="Loading Slack" /></div>
         )}

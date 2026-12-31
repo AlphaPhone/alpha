@@ -2,7 +2,7 @@
 import { Alert, AppHeader, Button, Menu, MenuContent, MenuItem, MenuTrigger, Tabs, TabsContent, TabsList, TabsTrigger, cn, dockClearance } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime, Option, Schema } from "effect";
 import { AlarmClock, Ellipsis, Gauge, Globe, ListChecks, Plus, Timer, Trash2, type LucideIcon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { use, useMemo, useRef, useState } from "react";
 import { initial, type ClockView } from "../../gen/app__clock.ts";
 import { Machine as ClockViewMachine, type Tab, Schemas } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
@@ -12,6 +12,9 @@ import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
 import { Machine as WorldMachine } from "../../gen/app__clock__world.effect.vibe";
 import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
+import { screenFullyVisible } from "../assistant/screen-dom.ts";
+import { suiteScreenDestination, suiteScreenMenu } from "../assistant/suite-web-screen.ts";
+import { StandaloneView } from "../surface.ts";
 import type { Said } from "../notices/index.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
 import { AppBack, launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
@@ -52,6 +55,59 @@ const selectionTitles: Readonly<Record<Tab, string>> = {
   Stopwatch: "Select",
 };
 
+type Selection = { readonly tab: Tab; readonly ids: ReadonlyArray<number> };
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function useClockOptions(runtime: ClockProps["runtime"], clock: ClockView | undefined, ids: readonly number[], selection: Selection | undefined, deleting: boolean) {
+  const standalone = use(StandaloneView) === "Clock";
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const order = ids.join(",");
+  const visit = useMemo(() => standalone && clock?.sheet.tag === "NoSheet" && !clock.ringingAlarm && !clock.ringingTimer && order && !deleting
+    ? { clock, order } : undefined, [standalone, clock, order, deleting]);
+  const mountedRef = useRef(visit);
+  const bindTabs = (root: HTMLDivElement | null) => {
+    tabsRef.current = root;
+    mountedRef.current = root ? visit : undefined;
+  };
+  const tabLayer = clock && `clock-${clock.tab.toLowerCase()}`;
+  const current = (root: HTMLDivElement) => visit !== undefined && mountedRef.current === visit && tabsRef.current === root
+    && runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get())) === visit.clock;
+  const options = visit && !selection ? suiteScreenMenu({
+    layer: "clock-options", source: visit,
+    current: (trigger) => {
+      const root = tabsRef.current;
+      return !!root && root.contains(trigger) && current(root);
+    },
+  }) : undefined;
+  const select = (item: HTMLDivElement | null) => {
+    if (!item || !options) return;
+    return suiteScreenDestination(item, () => {
+      const root = tabsRef.current;
+      const menu = item.closest("[data-alpha-suite-layer='clock-options']");
+      const opener = root?.querySelector("button[data-alpha-suite-control='clock-options'][aria-expanded='true']");
+      if (!root || !current(root) || !menu?.id || opener?.getAttribute("aria-controls") !== menu.id || !screenFullyVisible(item)) return undefined;
+      return (header) => current(root) && !item.isConnected && root.contains(header)
+        && !!header.querySelector("button[data-alpha-suite-control]:enabled");
+    }, visit);
+  };
+  const empty = useMemo(() => visit && selection?.ids.length === 0 ? { visit, selection } : undefined, [visit, selection]);
+  const done = (button: HTMLButtonElement | null) => {
+    if (!button || !empty) return;
+    return suiteScreenDestination(button, () => {
+      const root = tabsRef.current;
+      if (!root || !current(root) || !root.contains(button) || !screenFullyVisible(button)) return undefined;
+      return (anchor) => anchor === root && current(root) && !button.isConnected
+        && !!root.querySelector("button[data-alpha-suite-control='clock-options'][aria-expanded='false']:enabled");
+    }, empty);
+  };
+  return {
+    tabsRef, bindTabs, layer: standalone && selection ? undefined : tabLayer, options,
+    select: options && { ref: select, "data-alpha-suite-control": "clock-selection-empty" },
+    header: standalone ? { "data-alpha-suite-layer": empty ? "clock-selection-empty" : "clock-selection", "data-alpha-suite-describe": "" } : undefined,
+    done: empty ? { ref: done, "data-alpha-suite-control": tabLayer } : undefined,
+  };
+}
+
 /**
  * Alpha's Clock screen: World Clock, Alarms, Timers, and Stopwatch tabs, alarm and city sheets over them, and the
  * New timer page in their place.
@@ -64,12 +120,11 @@ export function Clock({ runtime, alpha }: ClockProps) {
   const timers = useTimers(runtime);
   const state = view.state;
   const delivery = useClockDelivery(runtime);
-  const tabsRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLElement>(null);
   const cityOpeningRef = useRef<CityPickerOpening | undefined>(undefined);
   const alarmOpeningRef = useRef<AlarmEditorOpening | undefined>(undefined);
   const addCity = useAddCityTrigger(runtime, worldRef, cityOpeningRef);
-  const [selection, setSelection] = useState<{ readonly tab: Tab; readonly ids: ReadonlyArray<number> } | undefined>(undefined);
+  const [selection, setSelection] = useState<Selection>();
   const [deleting, setDeleting] = useState(false);
 
   const activeTab = state?.tab ?? initial.tab;
@@ -96,6 +151,7 @@ export function Clock({ runtime, alpha }: ClockProps) {
   );
   const selecting = activeSelection !== undefined;
   const selectedCount = selectedIds.size;
+  const controls = useClockOptions(runtime, state, liveIds, activeSelection, deleting);
 
   if (!state) {
     return (
@@ -134,9 +190,6 @@ export function Clock({ runtime, alpha }: ClockProps) {
     if (!hasSelectableItems) return;
     setSelection({ tab: state.tab, ids: [] });
   };
-  const exitSelection = () => {
-    setSelection(undefined);
-  };
   const toggleSelect = (id: number) => {
     setSelection((current) => {
       if (current === undefined || current.tab !== state.tab) return current;
@@ -169,12 +222,13 @@ export function Clock({ runtime, alpha }: ClockProps) {
 
   return (
     <div
-      ref={tabsRef}
-      data-alpha-suite-layer={`clock-${state.tab.toLowerCase()}`}
+      ref={controls.bindTabs}
+      data-alpha-suite-layer={controls.layer}
       className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", launcherTop)}
     >
       {selecting ? (
-        <AppHeader detail className={launcherInnerHeader} title={selectedCount === 0 ? selectionTitles[state.tab] : `${selectedCount} selected`}>
+        <AppHeader key="selection" {...controls.header} detail className={launcherInnerHeader}
+          title={selectedCount === 0 ? selectionTitles[state.tab] : `${selectedCount} selected`}>
           <Button
             size="icon"
             variant="ghost"
@@ -188,7 +242,8 @@ export function Clock({ runtime, alpha }: ClockProps) {
             variant="ghost"
             className="h-11 px-3 font-semibold"
             disabled={deleting}
-            onClick={exitSelection}
+            {...controls.done}
+            onClick={() => setSelection(undefined)}
           >
             Done
           </Button>
@@ -235,12 +290,12 @@ export function Clock({ runtime, alpha }: ClockProps) {
           {hasSelectableItems && (
             <Menu>
               <MenuTrigger asChild>
-                <Button size="icon" variant="ghost" aria-label="Clock options">
+                <Button {...controls.options?.trigger} size="icon" variant="ghost" aria-label="Clock options">
                   <Ellipsis aria-hidden />
                 </Button>
               </MenuTrigger>
-              <MenuContent align="end" sideOffset={4} alignOffset={2} className="min-w-44">
-                <MenuItem onSelect={enterSelection}>
+              <MenuContent {...controls.options?.menu} align="end" sideOffset={4} alignOffset={2} className="min-w-44">
+                <MenuItem {...controls.select} onSelect={enterSelection}>
                   <ListChecks aria-hidden className="size-4.5" />
                   Select
                 </MenuItem>
@@ -311,7 +366,7 @@ export function Clock({ runtime, alpha }: ClockProps) {
         )}
         {state.sheet.tag === "EditAlarm" && (
           <AlarmEditorSheet key={`edit-${state.sheet.alarmId}`} runtime={runtime} alarmId={state.sheet.alarmId}
-            onClose={closeSheet} returnTabs={tabsRef} opening={alarmOpeningRef} />
+            onClose={closeSheet} returnTabs={controls.tabsRef} opening={alarmOpeningRef} />
         )}
       </div>
     </div>

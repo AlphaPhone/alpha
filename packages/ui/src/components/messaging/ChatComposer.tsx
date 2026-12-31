@@ -155,7 +155,7 @@ export function ChatComposer({
       className={cn(
         "flex shrink-0 flex-col gap-2 bg-background",
         floatingDock
-          ? "mx-auto w-full max-w-(--breakpoint-md) px-[3.9%] pt-1.5 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-covered]:pb-2 in-data-[alpha-native-keyboard=true]:pb-2 in-data-[alpha-surface=app]:pb-2"
+          ? "in-data-[alpha-menu-over-chat]:invisible mx-auto w-full max-w-(--breakpoint-md) px-[3.9%] pt-1.5 pb-[max(clamp(1.25rem,5.5vw,1.5rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))+0.625rem))] in-data-[alpha-covered]:pb-2 in-data-[alpha-native-keyboard=true]:pb-2 in-data-[alpha-surface=app]:pb-2"
           : "border-t border-border/60 px-3 py-2",
         className,
       )}
@@ -266,6 +266,7 @@ export function ChatComposer({
         <Textarea
           ref={fieldRef}
           data-alpha-suite-control={offersDraft ? "" : undefined}
+          data-consequence={offersDraft ? "destructive" : undefined}
           aria-label={fieldLabel}
           placeholder={placeholder}
           rows={1}

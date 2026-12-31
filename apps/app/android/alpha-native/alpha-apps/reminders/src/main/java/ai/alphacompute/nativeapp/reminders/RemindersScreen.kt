@@ -306,7 +306,8 @@ internal fun RemindersScreen(
     openAccountLists: (() -> Unit)? = null,
     onBackToLists: () -> Unit = {},
     reportControl: (String, LayoutCoordinates, () -> Boolean) -> Unit,
-    reportRow: (ReminderRow, LayoutCoordinates, () -> Boolean) -> Unit,
+    reportRow: (ReminderScreenRow, LayoutCoordinates, () -> Boolean) -> Unit,
+    onNoticePlaced: (LayoutCoordinates) -> Unit,
     onEditorViewportPlaced: (LayoutCoordinates) -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
@@ -583,7 +584,8 @@ internal fun RemindersScreen(
                             }
                         }
 
-                        trackedItem("my-lists-group", reportControl) { placed ->
+                        val listGroup = "my-lists-group"
+                        trackedItem(listGroup, reportControl) { placed ->
                             val defaultList = uiState.defaultListControl()
                             ListGroup(palette = palette) {
                                 uiState.lists.forEachIndexed { idx, list ->
@@ -604,7 +606,9 @@ internal fun RemindersScreen(
                                         onCoverChanged = onCoverChanged,
                                         modifier = if (list === defaultList) {
                                             Modifier.onRemindersControlPlaced(DEFAULT_REMINDER_LIST_NAME, placed)
-                                        } else Modifier,
+                                        } else Modifier.onGloballyPositioned {
+                                            reportRow(ReminderListRow(idx + 1, list), it) { listState.showsGroup(listGroup) }
+                                        },
                                     )
                                 }
                             }
@@ -752,7 +756,8 @@ internal fun RemindersScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = DockClearanceBottom),
+                    .padding(bottom = DockClearanceBottom)
+                    .onGloballyPositioned(onNoticePlaced),
                 shape = RoundedCornerShape(24.dp),
                 color = if (palette.isDark) Color(0xFF222222) else Color(0xFF141414),
                 shadowElevation = 6.dp,

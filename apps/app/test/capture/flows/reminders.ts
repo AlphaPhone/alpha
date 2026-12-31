@@ -70,7 +70,19 @@ async function refreshedFromChat(capture: Capture, words = "What is on my list t
 async function openReminders({ page, open }: Capture) {
   await addToHome(page, ["Reminders"]);
   await open("Reminders");
-  await page.getByRole("region", { name: "Smart lists" }).waitFor();
+  await page.getByRole("button", { name: "New list", exact: true }).waitFor();
+}
+
+const smartViews = ["Today", "Scheduled", "All", "Overdue", "Completed"] as const;
+
+async function openSmart(page: Page, view: (typeof smartViews)[number]) {
+  const app = page.getByRole("region", { name: "Reminders", exact: true });
+  const heading = app.getByRole("heading", { name: view, exact: true, level: 1 });
+  if (!(await heading.isVisible())) {
+    const lists = app.getByRole("region", { name: "Smart lists", exact: true });
+    await lists.getByRole("button", { name: new RegExp(`^${view}\\s*\\d+$`, "u") }).click();
+  }
+  await heading.waitFor();
 }
 
 const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first().click();
@@ -79,6 +91,22 @@ const row = (page: Page, title: string) => page.getByRole("button", { name: new 
 const editor = (page: Page) => page.getByRole("group", { name: /^(New|Edit) reminder$/ });
 const undo = (page: Page) => page.getByRole("button", { name: "Undo", exact: true });
 const banner = (page: Page) => page.getByRole("alertdialog", { name: /^Due reminder:/ });
+
+async function nextDue(page: Page, pending: Set<string>) {
+  const name = await banner(page).getAttribute("aria-label", { timeout: 30_000 });
+  const title = name?.slice("Due reminder: ".length);
+  if (!name || !title || !pending.delete(title)) throw new Error("An unexpected reminder rang");
+  const dialog = page.getByRole("alertdialog", { name, exact: true });
+  return {
+    dialog,
+    title,
+    async press(action: "Complete" | "1h" | "Tomorrow" | "10m" | "Dismiss reminder alert") {
+      await dialog.getByRole("button", { name: action, exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+    },
+  };
+}
+
 /** The Sort and filter menu opened, and its item named `name` picked. */
 async function sortBy(page: Page, name: string) {
   await tap(page, "Sort and filter");
@@ -113,9 +141,10 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot, press } = capture;
         await openReminders(capture);
+        await page.getByRole("region", { name: "Smart lists", exact: true }).waitFor();
         await shot("the overview: smart views with counts and my lists");
-        for (const view of ["Today", "Scheduled", "All", "Overdue", "Completed"]) {
-          await tap(page, new RegExp(`${view}$`));
+        for (const view of smartViews) {
+          await openSmart(page, view);
           await shot(`the ${view} view`);
           if (view === "All") {
             await sortBy(page, "Sort by Title");
@@ -130,6 +159,7 @@ export const reminders: AreaFlows = {
             await sortBy(page, "Sort by Due date");
           }
           await tap(page, "Back");
+          await page.getByRole("region", { name: "Smart lists", exact: true }).waitFor();
         }
         await tap(page, /^Work/);
         await shot("the Work list");
@@ -161,7 +191,7 @@ export const reminders: AreaFlows = {
         await shot("deleting a list that holds reminders");
         await tap(page, "Move reminders to Reminders");
         await shot("the list gone, its reminders moved");
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await tap(page, "Complete Water the plants");
         await undo(page).waitFor();
         await tap(page, "Back");
@@ -175,7 +205,7 @@ export const reminders: AreaFlows = {
         await shot("deleting Work: move its reminders or delete them too");
         await tap(page, "Delete list and reminders");
         await shot("Work and its reminders deleted");
-        await tap(page, /Completed$/);
+        await openSmart(page, "Completed");
         await sortBy(page, "Clear completed");
         await shot("clear completed asks first");
         await tap(page, "Clear");
@@ -231,14 +261,14 @@ export const reminders: AreaFlows = {
         await undo(page).waitFor({ state: "detached", timeout: 15_000 });
         await shot("the five seconds passed: completion kept");
         await tap(page, "Back");
-        await tap(page, /All$/);
+        await openSmart(page, "All");
         await tap(page, "Complete Oat milk");
         await undo(page).waitFor();
         await tap(page, "Complete Sourdough bread from the bakery on the corner of the long street");
         await shot("a second completion settles the first: Undo for the second only");
         await undo(page).waitFor({ state: "detached", timeout: 15_000 });
         await tap(page, "Back");
-        await tap(page, /Completed$/);
+        await openSmart(page, "Completed");
         await shot("both completions kept in Completed");
         await tap(page, "Reopen Oat milk");
         await shot("Oat milk reopened from Completed");
@@ -274,7 +304,7 @@ export const reminders: AreaFlows = {
         await form.getByRole("button", { name: "Save" }).click();
         await page.getByRole("region", { name: "Smart lists" }).waitFor();
         await shot("saved on the overview");
-        await tap(page, /Scheduled$/);
+        await openSmart(page, "Scheduled");
         await row(page, "Pack for the trip");
         await form.getByLabel("Title").fill("Pack for the trip: warm clothes");
         await shot("an unsaved edit");
@@ -307,21 +337,27 @@ export const reminders: AreaFlows = {
         held(world, "a-later", "Book a table for Friday", { dueDate: day(0), dueMinute: minuteFromNow(30), alertMinutes: 0 });
       },
       async run(capture) {
-        const { page, shot, open } = capture;
-        await banner(page).waitFor({ timeout: 30_000 });
+        const { page, shot, open, world } = capture;
+        const pending = new Set(world.reminders.items.filter((item) => item.id !== "a-later").map((item) => item.title));
+        const first = await nextDue(page, pending);
         await shot("a due reminder's banner over Home");
         await open("Notes");
+        await first.dialog.waitFor();
         await shot("the banner stays over another app");
-        await tap(page, "Complete");
+        await first.press("Complete");
+        const second = await nextDue(page, pending);
         await shot("completed: the next due reminder rings");
-        await tap(page, "10m");
+        await second.press("10m");
+        const third = await nextDue(page, pending);
         await shot("snoozed ten minutes: the next one rings");
-        await banner(page).getByRole("button").first().click();
+        await third.dialog.getByRole("button", { name: third.title, exact: true }).click();
+        await editor(page).waitFor();
         await shot("the banner's title opens the reminder");
         await capture.press("back");
-        await tap(page, "Dismiss reminder alert");
+        await third.press("Dismiss reminder alert");
+        await banner(page).waitFor({ state: "detached" });
         await shot("dismissed: nothing rings early");
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await shot("Today: completed, snoozed and still-due reminders");
       },
     },
@@ -335,25 +371,27 @@ export const reminders: AreaFlows = {
         held(world, "s-oven", "Turn the oven off", { dueDate: day(0), dueMinute: minuteFromNow(-1), alertMinutes: 0 });
       },
       async run(capture) {
-        const { page, shot } = capture;
+        const { page, shot, world } = capture;
         await page.clock.install();
-        await banner(page).waitFor({ timeout: 30_000 });
+        const pending = new Set(world.reminders.items.map((item) => item.title));
+        const first = await nextDue(page, pending);
         await shot("three reminders due, the first rings");
-        await tap(page, "1h");
-        await banner(page).waitFor();
+        await first.press("1h");
+        const second = await nextDue(page, pending);
         await shot("snoozed an hour: the next one rings");
-        await tap(page, "Tomorrow");
-        await banner(page).waitFor();
+        await second.press("Tomorrow");
+        const third = await nextDue(page, pending);
         await shot("snoozed until tomorrow: the last one rings");
-        await tap(page, "10m");
+        await third.press("10m");
         await banner(page).waitFor({ state: "detached" });
         await shot("snoozed ten minutes: nothing rings");
         await page.reload();
         await openReminders(capture);
+        await page.getByRole("region", { name: "Smart lists", exact: true }).waitFor();
         if (await banner(page).isVisible()) throw new Error("A snoozed reminder rang early");
         await shot("after a restart Reminders opens without ringing early");
         await page.clock.fastForward("10:30");
-        await banner(page).waitFor({ timeout: 30_000 });
+        await third.dialog.waitFor({ timeout: 30_000 });
         await shot("ten minutes on, the snoozed reminder rings again");
       },
     },
@@ -370,7 +408,7 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await openReminders(capture);
-        await tap(page, /Scheduled$/);
+        await openSmart(page, "Scheduled");
         await shot("four repeating reminders before completing");
         for (const title of ["Pay rent (monthly, Jan 31)", "Leap day party (yearly, Feb 29)", "Timesheet (weekdays, a Friday)", "Lights off (daily, Dec 31)"]) {
           await tap(page, `Complete ${title}`);
@@ -399,14 +437,14 @@ export const reminders: AreaFlows = {
         await awayAndBack(page, 500);
         await offline.waitFor({ state: "hidden", timeout: 35_000 });
         await shot("reached again, a reminder from chat counted");
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await tap(page, "Complete Pick up the dry cleaning (from chat)");
         await undo(page).waitFor();
         await shot("the chat reminder completed, Undo held");
         await page.reload();
         await page.getByRole("region", { name: "Smart lists" }).waitFor({ timeout: 60_000 });
         await shot("after a restart Alpha reopens on Reminders");
-        await tap(page, /Completed$/);
+        await openSmart(page, "Completed");
         await shot("and the completion held over the restart settled");
         await press("back");
         held(world, "r-chat-2", "Return the library books (from chat)", { dueDate: day(0), agentTaskId: "task-chat-2" });
@@ -418,7 +456,7 @@ export const reminders: AreaFlows = {
         await shot("asked Alpha in chat over Reminders");
         await press("back");
         await page.getByRole("region", { name: "Smart lists" }).waitFor();
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await page.getByText("Return the library books (from chat)").first().waitFor({ timeout: 30_000 });
         await shot("Reminders refreshed with the reminder made in chat");
       },
@@ -445,7 +483,7 @@ export const reminders: AreaFlows = {
           await page.waitForTimeout(2000);
         };
         await openReminders(capture);
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await shot("today, as the agent holds it");
         await inChat(() => { world.reminders.items = world.reminders.items.filter((one) => one.id !== "r-plants"); }, "Forget the plants", "I removed Water the plants.");
         await shot("a reminder the agent no longer holds, forgotten here too");
@@ -470,7 +508,7 @@ export const reminders: AreaFlows = {
         for (const answer of answers.splice(0)) answer();
         await page.waitForTimeout(1500);
         await shot("the read answered");
-        await tap(page, /All$/);
+        await openSmart(page, "All");
         for (const title of ["Prepare standup notes", "Oat milk"]) {
           await row(page, title);
           await editor(page).getByRole("button", { name: "Delete" }).click();
@@ -499,7 +537,7 @@ export const reminders: AreaFlows = {
         await shot("restarted within the hold's five seconds, nothing yet sent: what is offered of its Undo");
         await page.clock.setFixedTime(completed + 6_000);
         await page.waitForTimeout(7_000);
-        await tap(page, /Completed$/);
+        await openSmart(page, "Completed");
         await page.getByText("Call the dentist").filter({ visible: true }).first().waitFor();
         await shot("the hold over after the restart: the completion kept");
       },
@@ -513,7 +551,7 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await openReminders(capture);
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await tap(page, "Complete Water the plants");
         await undo(page).waitFor();
         await shot("the first account's reminders, a completion held");
@@ -523,7 +561,7 @@ export const reminders: AreaFlows = {
         await page.getByRole("region", { name: "Smart lists" }).waitFor({ timeout: 60_000 });
         await page.waitForTimeout(1500);
         await shot("another account signed in: the first account's lists and counts are still here");
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await page.waitForTimeout(1000);
         await shot("another account signed in: the first account's reminders are still here");
       },
@@ -539,19 +577,22 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await openReminders(capture);
-        await page.getByText("Offline", { exact: true }).first().waitFor();
-        await tap(page, /^Reminders\s?\d+$/);
-        await page.getByText("Offline", { exact: true }).first().waitFor();
+        const offline = page.getByText("Offline", { exact: true }).first();
+        await offline.waitFor();
         await shot("the agent cannot be reached, Reminders reports Offline");
         await page.getByLabel("Quick add reminder").fill("Buy stamps");
         await page.getByLabel("Quick add reminder").press("Enter");
-        await page.getByText("Buy stamps", { exact: true }).first().waitFor();
-        await page.waitForTimeout(3_000);
-        await shot("Buy stamps added while offline, its write refused by the agent: what the banner says now");
+        const stamps = page.getByText("Buy stamps", { exact: true });
+        await stamps.waitFor();
+        await offline.waitFor();
+        await shot("Buy stamps added while offline, its write unconfirmed");
         world.reminders.failStatus = undefined;
         if (standalone(page, "Reminders")) await awayAndBack(page, 1500);
         else await refreshedFromChat(capture);
-        await shot("the agent read again: what is left of Buy stamps");
+        await offline.waitFor({ state: "hidden" });
+        await page.getByRole("region", { name: "Smart lists", exact: true }).waitFor();
+        await stamps.waitFor({ state: "hidden" });
+        await shot("the agent read again: Buy stamps is no longer on the list");
       },
     },
     {
@@ -563,7 +604,7 @@ export const reminders: AreaFlows = {
         const { page, shot } = capture;
         const items = "**/api/alpha/reminders/items/**";
         await openReminders(capture);
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await page.route(items, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "reminders_unavailable" }) }));
         await setPriority(capture, "Water the plants", "High");
         await page.waitForTimeout(3_000);
@@ -578,7 +619,7 @@ export const reminders: AreaFlows = {
         await page.unroute(items);
         if (standalone(page, "Reminders")) await awayAndBack(page, 1500);
         else await refreshedFromChat(capture);
-        if (await page.getByRole("region", { name: "Smart lists" }).isVisible()) await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await page.waitForTimeout(1_000);
         for (const id of ["r-plants", "r-standup"]) {
           if (capture.world.reminders.items.find((item) => item.id === id)?.priority !== "none") throw new Error("The agent accepted a refused change");
@@ -594,7 +635,7 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await openReminders(capture);
-        await tap(page, /All$/);
+        await openSmart(page, "All");
         const deleted = Date.now();
         await page.clock.setFixedTime(deleted);
         await row(page, "Oat milk");
@@ -605,7 +646,7 @@ export const reminders: AreaFlows = {
         await page.getByRole("region", { name: "Smart lists" }).waitFor({ timeout: 60_000 });
         await page.clock.setFixedTime(deleted + 2_000);
         await page.waitForTimeout(1_500);
-        await tap(page, /All$/);
+        await openSmart(page, "All");
         await page.waitForTimeout(800);
         await shot("restarted two seconds into the hold: whether Oat milk is back, gone or undoable");
         await page.clock.setFixedTime(deleted + 8_000);
@@ -622,7 +663,7 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await openReminders(capture);
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         const completed = Date.now();
         await page.clock.setFixedTime(completed);
         await tap(page, "Complete Water the plants");
@@ -633,7 +674,7 @@ export const reminders: AreaFlows = {
         Object.assign(plants, { title: "Water the plants and the herbs", revision: plants.revision + 1, updatedAtMs: Date.now() });
         world.reminders.version += 1;
         await refreshedFromChat(capture, "Rename the plants reminder", "I renamed it to Water the plants and the herbs.");
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         await page.waitForTimeout(800);
         await shot("the agent renamed it during the hold: what the held reminder shows, and Undo");
         await page.clock.setFixedTime(completed + 8_000);
@@ -678,7 +719,7 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await openReminders(capture);
-        await tap(page, /Today$/);
+        await openSmart(page, "Today");
         let writes = 0;
         await page.route("**/api/alpha/reminders/items/**", async (route) => {
           writes += 1;
@@ -690,14 +731,18 @@ export const reminders: AreaFlows = {
         await shot("a priority change sent, the agent not yet answering");
         const read = page.waitForResponse((one) => one.request().method() === "GET" && new URL(one.url()).pathname.endsWith("/api/alpha/reminders"), { timeout: 120_000 });
         await page.reload();
-        await page.getByRole("region", { name: "Smart lists" }).waitFor({ timeout: 60_000 });
-        await shot("after a restart Reminders reopens with no change in flight");
+        const draft = editor(page);
+        await draft.getByRole("button", { name: /^Priority\s+High$/u }).waitFor({ timeout: 60_000 });
+        if (await draft.getByRole("textbox", { name: "Title", exact: true }).inputValue() !== "Water the plants") throw new Error("The interrupted draft reopened on a different reminder");
+        await shot("after a restart the interrupted priority change is still a draft");
         const held = ((await (await read).json()) as { items: { id: string; priority: string }[] }).items.find((one) => one.id === "r-plants");
         const priority = () => world.reminders.items.find((one) => one.id === "r-plants")?.priority;
         if (held?.priority !== "none" || priority() !== "none") throw new Error("The agent took the interrupted edit");
         await page.waitForTimeout(4000);
         if (writes !== 1) throw new Error("The interrupted edit was sent again");
-        await tap(page, /Today$/);
+        await draft.getByRole("button", { name: "Back", exact: true }).click();
+        await draft.waitFor({ state: "detached" });
+        await openSmart(page, "Today");
         await shot("the original priority after a restart with no duplicate write");
         const saved = page.waitForResponse((reply) => reply.ok() && new URL(reply.url()).pathname.includes("/api/alpha/reminders/items/"));
         await setPriority(capture, "Water the plants", "High");

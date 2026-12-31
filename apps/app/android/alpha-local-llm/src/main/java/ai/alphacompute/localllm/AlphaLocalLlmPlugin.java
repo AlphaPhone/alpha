@@ -153,6 +153,9 @@ public final class AlphaLocalLlmPlugin extends Plugin {
             case "status" -> host.statusJson();
             case "download" -> {
                 String modelId = input.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
+                if (AlphaLocalLlmCatalog.companion(modelId) != null && (!host.isEngineAvailable() || !host.isVisionAvailable())) {
+                    throw new AlphaLocalModelManager.ModelRefusedException("VISION_UNAVAILABLE", "This phone cannot inspect images on device.");
+                }
                 boolean allowMetered = input.optBoolean("allowMetered", false);
                 AlphaLocalModelManager.DownloadProgress started = manager.startDownload(modelId, allowMetered, progressListener);
                 yield new JSONObject()
@@ -196,14 +199,7 @@ public final class AlphaLocalLlmPlugin extends Plugin {
                 }
                 yield reply;
             }
-            case "describeImage" -> {
-                String modelId = input.optString("modelId", manager.activeModelId());
-                String imageBase64 = input.optString("imageBase64", "");
-                String prompt = input.optString("prompt", "Describe this image.");
-                byte[] imageBytes = java.util.Base64.getDecoder().decode(imageBase64);
-                String description = host.describeImage(modelId, imageBytes, prompt);
-                yield new JSONObject().put("ok", true).put("modelId", modelId).put("text", description);
-            }
+            case "describeImage" -> host.describeImage(input);
             case "embed" -> {
                 String modelId = input.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID);
                 String text = input.optString("text", "");

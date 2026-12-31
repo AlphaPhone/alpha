@@ -39,7 +39,7 @@
     <string name="local_ai_weights_evicted">Weights evicted (%1$s)</string>
     <string name="local_ai_status_released">Released</string>
     <string name="local_ai_metered_confirm_title">Download %1$s over cellular?</string>
-    <string name="local_ai_metered_confirm_body">You are on a metered network. Downloading a multi-gigabyte model may use cellular data.</string>
+    <string name="local_ai_metered_confirm_body">The full download is %1$s. Your carrier may charge for data.</string>
     <string name="local_ai_action_use_cellular">Use cellular</string>
     <string name="local_ai_routing_mode_header">AI routing mode</string>
     <string name="local_ai_curated_models_header">Curated on-device models</string>

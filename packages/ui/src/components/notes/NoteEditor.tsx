@@ -105,7 +105,7 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
         <span className={box(done)}><Check aria-hidden className="size-3.75" /></span>
       </button>
       <input ref={itemFieldRef ? (field) => itemFieldRef(field, index, at) : undefined} aria-label="Item"
-        data-alpha-suite-control={itemFieldRef ? "" : undefined} data-screen-value-withheld=""
+        data-alpha-suite-control={itemFieldRef ? "" : undefined} data-screen-value-withheld="" data-screen-label={index === 0 ? "Item" : `Item (${index + 1})`}
         value={text} readOnly={locked} onChange={(event) => onItem?.(index, { ...at, text: event.currentTarget.value })} className={cn(launcherRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground", done && "text-muted-foreground line-through")} />
       <button type="button" aria-label={`Remove ${text}`} data-screen-withheld="" disabled={locked} onClick={() => onRemoveItem?.(index)} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full text-muted-foreground")}>
         <X aria-hidden className="size-4.5" />
@@ -118,7 +118,7 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
 export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, itemFieldRef, itemToggle, onNext, nextInputProps, onAddItem, onClearCompleted, addButtonProps }: NoteChecklistProps) {
   const hasCompleted = items.some((item) => item.done);
   return (
-    <div className={cn(dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y overflow-y-auto px-3 pt-2")}>
+    <div data-screen-scrollport="rows" className={cn(dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y overflow-y-auto px-3 pt-2")}>
       {items.map((item, index) => (
         <ChecklistRow key={item.key} id={item.key} index={index} text={item.text} done={item.done} locked={locked} onItem={onItem}
           onRemoveItem={onRemoveItem} itemFieldRef={itemFieldRef} itemToggle={itemToggle} />

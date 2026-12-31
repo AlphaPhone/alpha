@@ -708,6 +708,7 @@
 }
 
 .mw-maps-sheet {
+  --sheet-room: calc(100% - max(104px, var(--alpha-safe-top, 0px) + 5.5rem));
   position: absolute;
   inset-inline: 0;
   bottom: 0;
@@ -723,9 +724,9 @@
   transition: height var(--duration-base) var(--ease-standard);
 }
 
-.mw-maps-sheet.height-peek { height: 15.75rem; }
-.mw-maps-sheet.height-half { height: 56%; }
-.mw-maps-sheet.height-full { height: calc(100% - var(--alpha-safe-top) - 4.75rem); }
+.mw-maps-sheet.height-peek { height: min(250px, var(--sheet-room) / 2); }
+.mw-maps-sheet.height-half { height: min(520px, var(--sheet-room) * 3 / 4); }
+.mw-maps-sheet.height-full { height: var(--sheet-room); }
 
 .mw-maps-sheet-handle-row {
   display: flex;

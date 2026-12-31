@@ -81,6 +81,7 @@ export interface TelephonyScene {
   journal: Map<string, Record<string, unknown>>;
   contacts: boolean;
   contactPermissionRequests: number;
+  contactStatusGate?: Promise<void>;
   contactSaveGate?: Promise<void>;
   /** Whether the phone lets Alpha write contacts, beside reading them. */
   editable: boolean;
@@ -511,7 +512,7 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
     const status = () => ({ available: true, readable: world.contacts, writable: world.contacts && world.editable });
     const find = (id: string) => world.people.find((one) => one.id === id);
     return {
-      status: () => Promise.resolve(status()),
+      status: () => world.contactStatusGate === undefined ? Promise.resolve(status()) : world.contactStatusGate.then(status),
       requestPermissions: () => {
         world.contactPermissionRequests += 1;
         world.contacts = true;

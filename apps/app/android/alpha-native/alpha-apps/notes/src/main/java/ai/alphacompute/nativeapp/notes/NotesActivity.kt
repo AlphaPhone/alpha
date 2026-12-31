@@ -245,7 +245,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         listSnackbar = null
         coverPlacements.clear()
         currentScreen()
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         voicePlayer.release()
         if (!detach) {
             voiceRecorder.release()
@@ -264,7 +264,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
 
-            PublishScreenContext(contextPublisher, isActivityResumed && dictation == null, contextSnapshot) {
+            PublishScreenContext(
+                contextPublisher,
+                isActivityResumed && dictation == null,
+                contextSnapshot,
+                source = session to uiState.takeIf { contextSnapshot.selectedObject != null },
+                selectionMatches = { frame ->
+                    frame.state === uiState && NotesScreenControl.BACK in frame.visible
+                },
+            ) {
                 session != null && session === transport.ownerSession.value
             }
 
@@ -341,6 +349,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 },
                 onCloseEditor = ::closeEditorSafely,
                 onEditorMenuChange = store::setEditorMenuOpen,
+                onEditorDrawn = {
+                    if (displayedNotes !== uiState && this@NotesActivity.store.uiState.value === uiState) {
+                        displayedNotes = uiState
+                        currentScreen()
+                    }
+                },
                 onControlPlaced = ::controlPlaced,
                 onListPlaced = { coordinates ->
                     listViewport = coordinates
@@ -419,7 +433,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             dictation?.let { NoteBodyDialog(it) }
             SideEffect {
                 dictation?.checkVisit()
-                displayedNotes = uiState
+                if (uiState.editor == null) displayedNotes = uiState
                 currentScreen()
             }
         }
@@ -486,7 +500,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             voicePlayer.stop()
             store.updateVoicePlayback(VoicePlaybackUiState())
         }
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         super.onPause()
     }
 
@@ -547,9 +561,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             placed.visit === state.editor?.visit && placed.coordinates.isAttached && placed.current() && when (control) {
                 is NotesScreenControl.SavedCard ->
                     viewport != null && placed.coordinates.drawnInside(viewport, rowBottom, listObstructions)
+                NotesScreenControl.TITLE, NotesScreenControl.BODY ->
+                    placed.coordinates.visibleWindowBounds()?.let { it.top < rowBottom } == true
                 is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle,
                 is NotesScreenControl.FolderChip, NotesScreenControl.CLEAR_FOLDER, NotesScreenControl.SHOW_ALL,
-                NotesScreenControl.MOVE_CHIP, NotesScreenControl.MOVE_MENU, NotesScreenControl.CLOSE_MOVE,
+                NotesScreenControl.PIN, NotesScreenControl.MOVE_CHIP, NotesScreenControl.MOVE_MENU, NotesScreenControl.CLOSE_MOVE,
                 NotesScreenControl.PAUSE_RECORDING, NotesScreenControl.RESUME_RECORDING, NotesScreenControl.CLOSE_TRASH ->
                     placed.coordinates.fullyDrawnBounds()?.let { it.bottom <= rowBottom } == true
                 else -> if (placed.visit == null) {
@@ -583,7 +599,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 AlphaCrossAppIntents.isUnlocked(this)
         }
         if (!current()) return
-        contextPublisher.clear()
+        clearScreenContext(contextPublisher)
         dictation = NoteBodyDictation(
             input = { CoreNoteInput(this, it) },
             current = current,

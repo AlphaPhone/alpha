@@ -163,7 +163,7 @@ const ThumbnailLine = memo(function ThumbnailLine({ line, members, index, observ
     {present ? line.map((tile, offset) =>
       <Tile key={tile.number} number={tile.number} row={tile.row} image={images?.get(tile.number)} selected={selection?.has(tile.number)} trashed={trashed} captureTime={tile.captureTime}
         daysLeft={now !== undefined && tile.row.kind === "phone" ? trashDaysLeft(tile.row.item.expiresAt, now) : undefined} interactive={interactive} focus={focus}
-        privateLabels={screen !== undefined} position={index + offset + 1} screen={screen?.(tile, index + offset)} />)
+        position={index + offset + 1} screen={screen?.(tile, index + offset)} />)
       : <span aria-hidden className="aspect-square" />}
   </div>;
 });
@@ -178,7 +178,6 @@ type TileProps = {
   readonly captureTime?: string;
   readonly interactive: boolean;
   readonly focus: (button: HTMLButtonElement | null) => void;
-  readonly privateLabels: boolean;
   readonly position: number;
   readonly screen?: ReturnType<MediaGridScreen>;
 };
@@ -203,20 +202,22 @@ export function trashDaysLabel(days: number): string {
   return `${days} ${days === 1 ? "day" : "days"} left`;
 }
 
-const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLeft, captureTime, interactive, focus, privateLabels, position, screen }: TileProps) {
+const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLeft, captureTime, interactive, focus, position, screen }: TileProps) {
   const video = row.kind === "phone" ? row.item.kind === "video" : row.item.mimeType.startsWith("video/");
   const kind = video ? "Video" : "Photo";
   const name = row.item.name?.trim() || (captureTime === undefined ? kind : `${kind}, ${captureTime}`);
   const starred = !trashed && row.item.favorite === true;
-  return (
-    <button ref={screen ? (button) => { focus(button); return screen.bind(button); } : focus} type="button"
-      data-alpha-media-key={number} data-alpha-media-position={screen ? position : undefined} aria-label={name} aria-pressed={selected}
-      data-screen-label={screen?.label} data-alpha-suite-control={screen?.destination}
-      data-screen-press-receipt={screen ? "" : undefined} data-screen-fully-visible={screen ? "" : undefined}
-      data-screen-withheld={privateLabels && !screen ? "" : undefined}
-      aria-description={daysLeft === undefined ? undefined : trashDaysLabel(daysLeft)}
-      disabled={!interactive}
-      className={cn(focusRing, "relative grid aspect-square min-h-0 min-w-0 touch-pan-y place-items-center overflow-hidden bg-secondary focus-visible:z-10 focus-visible:-outline-offset-2")}>
+  const tile = {
+    type: "button",
+    "data-alpha-media-key": number,
+    "aria-label": name,
+    "aria-pressed": selected,
+    "aria-description": daysLeft === undefined ? undefined : trashDaysLabel(daysLeft),
+    disabled: !interactive,
+    className: cn(focusRing, "relative grid aspect-square min-h-0 min-w-0 touch-pan-y place-items-center overflow-hidden bg-secondary focus-visible:z-10 focus-visible:-outline-offset-2"),
+  } as const;
+  const content = (
+    <>
       {image ? <img src={image} loading="lazy" decoding="async" alt="" className={cn("absolute inset-0 size-full object-cover transition-transform duration-fast", selected && "scale-88 rounded-box")} /> : <Image aria-hidden className="size-6 text-muted-foreground" />}
       {starred && <span aria-label="Favorite"
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": favorites on an image keep the dark contrast surface in either theme
@@ -224,14 +225,20 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
       {daysLeft !== undefined && <span aria-hidden
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the expiry badge stays readable on a photo in either theme
         className="dark absolute bottom-1 left-1.5 rounded-sm bg-background/60 px-0.5 text-caption font-bold text-foreground">{daysLeft}d</span>}
-      {video && <span data-screen-withheld={privateLabels ? "" : undefined}
+      {video && <span data-screen-withheld=""
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": video length stays white on a dark plate over any frame
         className="dark absolute right-1.5 bottom-1.25 flex items-center gap-0.75 rounded-lg bg-background/70 px-1 py-0.5 text-badge font-semibold text-foreground tabular-nums"><Play aria-hidden className="size-2.75 fill-current" />{timing(row.item.duration ?? 0)}</span>}
       {selected !== undefined && <span aria-hidden
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": selection mark keeps a white ring over any frame
         className={cn("dark absolute top-1.5 right-1.5 grid size-5.5 place-items-center rounded-full text-foreground", selected ? "bg-alpha ring-2 ring-foreground" : "bg-background/35 inset-ring-2 inset-ring-foreground")}>{selected && <Check className="size-3.5" />}</span>}
-    </button>
+    </>
   );
+  return screen ? (
+    <button {...tile} ref={(button) => { focus(button); return screen.bind(button); }}
+      data-story='spec/app/photos/viewer.md, "Story: Look at a photo or video"' data-quint="openItem"
+      data-alpha-media-position={position} data-screen-label={screen.label} data-alpha-suite-control={screen.destination}
+      data-screen-press-receipt="" data-screen-fully-visible="">{content}</button>
+  ) : <button {...tile} ref={focus} data-screen-withheld="">{content}</button>;
 });
 
 const sizes = {
@@ -414,7 +421,7 @@ export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, den
       onTouchStart={startPinch} onTouchMove={movePinch} onTouchEnd={endPinch} onTouchCancel={letGoPinch}>
       {groups.map(({ label, items, lines }, index) => (
         <section key={label} ref={index === 0 ? placeAnchor : undefined} aria-label={label || "Photos"}>
-          {label && <header className="sticky top-0 z-10 -mx-3 flex items-baseline justify-between gap-2 bg-background px-4 pt-2.5 pb-2"><h2 className="text-base font-semibold">{label}</h2><span className="text-xs text-muted-foreground tabular-nums">{items.length}</span></header>}
+          {label && <header data-screen-sticky="" className="sticky top-0 z-10 -mx-3 flex items-baseline justify-between gap-2 bg-background px-4 pt-2.5 pb-2"><h2 className="text-base font-semibold">{label}</h2><span className="text-xs text-muted-foreground tabular-nums">{items.length}</span></header>}
           {lines.map(({ line, members, index }) => {
             const first = line[0]?.number ?? 0;
             const present = (visibleLines === undefined ? index < thumbnailBatch : visibleLines === null || visibleLines.has(first))

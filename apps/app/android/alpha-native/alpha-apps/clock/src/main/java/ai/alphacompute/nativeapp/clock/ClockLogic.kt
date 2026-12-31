@@ -212,6 +212,7 @@ data class ClockUiState(
     val agentLive: Boolean = false,
     val isSyncing: Boolean = false,
     internal val screenRevision: Long = 0,
+    internal val cityOptionsIndex: Int? = null,
     internal val selectedAlarm: RingingAlert.Occurrence? = null,
     internal val selectedTimer: RingingAlert.Occurrence? = null,
 ) {
@@ -952,16 +953,20 @@ class ClockStore(
         }
     }
 
+    private fun ClockUiState.nextScreen(cityOptionsIndex: Int? = null) =
+        copy(screenRevision = screenRevision + 1, cityOptionsIndex = cityOptionsIndex)
+
     private inline fun changeRows(change: (ClockUiState) -> ClockUiState) {
         _uiState.update { before ->
             val after = change(before)
             val changed = when (before.selectedTab) {
                 ClockTab.ALARMS -> before.alarms != after.alarms
-                ClockTab.WORLD -> before.worldCities != after.worldCities
+                ClockTab.WORLD -> before.worldCities != after.worldCities ||
+                    (before.cityOptionsIndex != null && after.ringingAlert != null)
                 ClockTab.TIMER -> before.timers.map { it.stable } != after.timers.map { it.stable }
                 ClockTab.STOPWATCH -> false
             }
-            if (changed) after.copy(screenRevision = before.screenRevision + 1) else after
+            if (changed) after.nextScreen() else after
         }
     }
 
@@ -1011,7 +1016,7 @@ class ClockStore(
     }
 
     private inline fun changeScreen(change: (ClockUiState) -> ClockUiState) {
-        _uiState.update { before -> change(before).copy(screenRevision = before.screenRevision + 1) }
+        _uiState.update { before -> change(before).nextScreen() }
     }
 
     fun selectTab(tab: ClockTab) {
@@ -1039,8 +1044,7 @@ class ClockStore(
         val next = selected.copy(
             selectedTab = if (state.hasOpenEditor) state.selectedTab else selected.selectedTab,
             statusBanner = null,
-            screenRevision = state.screenRevision + 1,
-        )
+        ).nextScreen()
         if (!_uiState.compareAndSet(state, next)) return false
         persistSelectedTab(next.selectedTab)
         return true
@@ -1752,6 +1756,16 @@ class ClockStore(
         }
         markStopwatchMutated(reset, now, startedWall = null)
         queueEdit(ClockSyncEvent.SyncStopwatch)
+    }
+
+    internal fun openCityOptions(row: CityRow): Boolean {
+        val before = _uiState.value
+        if (before.screenPage() != row.page || row.index !in row.page.cities.indices) return false
+        return _uiState.compareAndSet(before, before.nextScreen(cityOptionsIndex = row.index))
+    }
+
+    internal fun closeCityOptions(menu: ClockScreenPage.CityOptions) {
+        _uiState.update { before -> if (before.cityOptions == menu) before.nextScreen() else before }
     }
 
     fun openAddCitySheet(): Long {

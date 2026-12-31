@@ -1,5 +1,5 @@
 // spec/app/maps/index.md, "Story: Move between the screen's modes"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/maps/index.md, "Story: Look at a place"; spec/app/maps/index.md, "Story: Get directions"; spec/app/maps/index.md, "Story: Navigate"; spec/app/maps/index.md, "Story: Use my location"; spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/maps/credits.md, "Story: See the map for what I am looking at"
-import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, type MapViewProps, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
+import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, mapsSheetLimit, MapsStatusCard, type MapStyle, MapView, type MapViewProps, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
 import { type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -42,8 +42,14 @@ const kindsOfPlace = [
   { label: "Pharmacy", query: "pharmacy", icon: SquarePlus }, { label: "Groceries", query: "groceries", icon: ShoppingCart }, { label: "Gym", query: "gym", icon: Dumbbell },
 ] as const satisfies ReadonlyArray<{ label: string; query: string; icon: LucideIcon }>;
 
-/** How tall the sheet stands at each of its heights: raised, it stops under the search field. */
-const sheetHeights: Record<Sheet, number | string> = { Peek: 250, Half: 520, Full: "calc(100% - var(--alpha-safe-top) - 5.5rem)" };
+const peekHeight = 250;
+const searchHalfHeight = 520;
+const sheetLimits: Record<Sheet, string> = {
+  Peek: `min(${peekHeight}px, ${mapsSheetLimit} / 2)`,
+  Half: `calc(${mapsSheetLimit} * 3 / 4)`,
+  Full: mapsSheetLimit,
+};
+const searchHeights = { ...sheetLimits, Half: `min(${searchHalfHeight}px, ${sheetLimits.Half})` };
 const sheetOrder: readonly Sheet[] = ["Peek", "Half", "Full"];
 /** The highest the floating Recenter and map credits rise: clear of the status bar, search bar and chips beneath it. */
 const floatCeiling = "calc(100% - var(--alpha-safe-top, 0px) - 176px)";
@@ -345,11 +351,11 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
 
 function mapsFloatLayout(now: ReturnType<typeof mode>, state: State, spot: Spot | undefined, alternativeCount: number) {
   const cardHeight = now === "Place"
-    ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : (spot?.phone === undefined ? 400 : 452))
+    ? (state.sheet === "Full" ? mapsSheetLimit : state.sheet === "Peek" ? peekHeight : (spot?.phone === undefined ? 400 : 452))
     : now === "Directions"
-      ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : 300 + 50 * alternativeCount)
+      ? (state.sheet === "Full" ? mapsSheetLimit : state.sheet === "Peek" ? peekHeight : 300 + 50 * alternativeCount)
       : 0;
-  const numericFloat = now === "Search" ? (state.sheet === "Peek" ? 250 : 520) : typeof cardHeight === "number" && cardHeight > 0 ? cardHeight : 110;
+  const numericFloat = now === "Search" ? (state.sheet === "Peek" ? peekHeight : searchHalfHeight) : typeof cardHeight === "number" && cardHeight > 0 ? cardHeight : 110;
   return { cardHeight, numericFloat, floatBottom: numericFloat + 14 };
 }
 
@@ -602,7 +608,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
 
       {state.copyNotice !== "Uncopied" && <ToastRegion><Toast>{copies[state.copyNotice]}</Toast></ToastRegion>}
 
-      {now === "Search" && <SearchSheet screen={screen} state={state} seen={seen} store={store} saved={saved} height={sheetHeights[state.sheet]}
+      {now === "Search" && <SearchSheet screen={screen} state={state} seen={seen} store={store} saved={saved} height={searchHeights[state.sheet]}
         onRecent={setTyped} typed={typed} runtime={searchRuntime} standalone={standalone} />}
       {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`}
         screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)}
@@ -1136,7 +1142,7 @@ function bindPlaceNavigation(button: HTMLButtonElement | null, source: "maps-pla
       && anchor.getAttribute("data-alpha-maps-place-visit") === visit
       && (destination !== "maps-place" || (root !== null && anchor instanceof HTMLElement
         && sheetAtRest(root, anchor) && visiblePlaceClose(anchor)));
-  }, JSON.stringify([source, visit]));
+  }, JSON.stringify([source, visit]), destination === "maps-place" ? "layout" : undefined);
 }
 
 const cardVisit = (state: State) => JSON.stringify([placeResizeVisit(state), state.link.session, state.searching, state.search.ticket]);
@@ -1212,7 +1218,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const resizeFrame: SheetResizeFrame | undefined = thinRuntime !== undefined && placeReady !== ""
     ? { layer: "maps-place", runtime: thinRuntime, state } : undefined;
   return (
-    <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
+    <MapsSheet aria-label="Place details" height={height} growTo={editingName ? mapsSheetLimit : sheetLimits[state.sheet]} className="z-sheet"
       data-alpha-suite-layer={placeLayer} data-alpha-suite-ready={placeLayer === undefined ? undefined : placeReady}
       data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={sharingPlace || state.renaming ? undefined : visit}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" resizeFrame={resizeFrame} />
@@ -1417,11 +1423,14 @@ function bindSheetResize(button: HTMLButtonElement | null, frame: SheetResizeFra
     };
     const before = currentSheetResize(frame);
     const size = pane.style[dimension];
+    const height = pane.getBoundingClientRect().height;
     if (before === undefined || visitOf(before) !== visit || !canResize(before, target)
       || pane.getAttribute("data-alpha-suite-ready") !== before.sheet || size === "" || !laidOut()) return undefined;
     const expected = visitOf(resizeState(before, target));
     return (latest) => {
       const after = currentSheetResize(frame);
+      const drawn = pane.getBoundingClientRect().height;
+      if (!(target === "Peek" ? drawn < height : drawn > height)) return false;
       return latest === anchor && pane.contains(button) && after !== undefined && visitOf(after) === expected
         && pane.getAttribute("data-alpha-suite-ready") === target && pane.style[dimension] !== "" && pane.style[dimension] !== size && laidOut();
     };
@@ -1439,7 +1448,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height, onSc
   const thin = settledRoute && thinRuntime !== undefined && ordinaryDirections(state)
     ? { runtime: thinRuntime, state, store, routes: alternatives } : undefined;
   return (
-    <MapsSheet aria-label="Directions" height={height} grows className="z-sheet" data-alpha-suite-ready={thin === undefined ? undefined : state.sheet}>
+    <MapsSheet aria-label="Directions" height={height} growTo={sheetLimits[state.sheet]} className="z-sheet" data-alpha-suite-ready={thin === undefined ? undefined : state.sheet}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet"
         resizeFrame={thin === undefined ? undefined : { layer: "maps-directions", mount: thin }} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>

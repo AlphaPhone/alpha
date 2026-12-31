@@ -417,6 +417,7 @@ describe("Alpha Phone Google Drive app", () => {
     const { alpha, rt } = await openDriveWorld();
     const store = rt.runSync(DriveStore);
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     const browse = driveScreen();
     expect(browse?.description.tab).toBe("Home · Suggested");
     expect(browse?.description.controls.some(({ label }) => label === "Home" || label === "Suggested")).toBe(false);
@@ -434,10 +435,14 @@ describe("Alpha Phone Google Drive app", () => {
     expect(screenRunNow({ type: "screen_fill", label: openSearch.label, value: "Budget" }, true, searchVisit)).toBe("ControlNotRun");
     expect(search?.description.controls.some((control) => control.label === "Files")).toBe(false);
     expect(search?.description.tab).toBeUndefined();
-    for (const name of ["Type", "People", "Modified"]) {
+    const filters = ["Type", "People", "Modified"];
+    const checkFilter = async (name: string) => {
       const open = { type: "screen_press", label: name } as const;
-      expect(screenRunNow(open, false, screenVisit(driveScreen(), "Press " + name))).toBe("ControlRunsNow");
-      await clickByText(name);
+      const current = screenVisit(driveScreen(), "Press " + name);
+      expect(screenRunNow(open, false, current)).toBe("ControlRunsNow");
+      const opener = current?.place.kind === "dom" && [...current.place.exposed].find(([, { control }]) => control.label === name)?.[0];
+      if (!opener) throw new Error(`No Drive filter button for ${name}`);
+      await drawn(() => opener.click());
       const sheet = driveScreen();
       const close = { type: "screen_press", label: `Close ${name} filter` } as const;
       const visit = screenVisit(sheet, "Press " + close.label);
@@ -446,12 +451,19 @@ describe("Alpha Phone Google Drive app", () => {
       expect(screenRunNow(back, false, searchVisit)).toBe("ControlNotRun");
       await clickDialogButton(close.label);
       expect(screenRunNow(close, false, visit)).toBe("ControlNotRun");
-    }
+    };
+    for (const name of filters) await checkFilter(name);
 
+    await clickByText("People");
+    await clickByText("Alex Owner", document.querySelector("[role=dialog]") ?? document);
+    await until(alpha, rt, Drive, (d) => d.filters.person > 0);
+    await afterDraw(() => expect(store.snapshot().personFilterEmail).toBe("owner@alpha.test"));
+    const beforeApply = screenVisit(driveScreen(), "Press Type");
+    const selected = { typeFilter: "FilterSheets", person: store.personNumber("owner@alpha.test"), modified: "Last30Days" } as const;
     await rt.runPromise(Effect.flatMap(Drive, (m) => m.send({
       type: "updateSearch",
       query: "Budget",
-      filters: { typeFilter: "FilterSheets", person: store.personNumber("owner@alpha.test"), modified: "Last30Days" },
+      filters: selected,
       now: untimed,
     }, From.owner)));
     await later(alpha, 350);
@@ -462,6 +474,13 @@ describe("Alpha Phone Google Drive app", () => {
     });
 
     expect(JSON.stringify(driveScreen()?.description)).not.toContain("Budget");
+    expect(driveScreen()?.description).toEqual(search?.description);
+    for (const label of ["Type", "Modified"]) {
+      expect(screenRunNow({ type: "screen_press", label }, false, beforeApply)).toBe("ControlNotRun");
+    }
+    for (const name of filters) await checkFilter(name);
+    expect(await rt.runPromise(Drive.use((m) => m.get()))).toMatchObject({ query: "Budget", filters: selected });
+    expect(store.snapshot().personFilterEmail).toBe("owner@alpha.test");
     await clickByText(back.label);
     await until(alpha, rt, Drive, (d) => !d.searching);
     expect(screenRunNow(back, false, searchVisit)).toBe("ControlNotRun");

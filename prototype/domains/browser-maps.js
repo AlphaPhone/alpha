@@ -527,8 +527,24 @@ function sensitiveBrowserDraft(value) {
     /\p{Nd}{13,}/u.test(text.replace(/[\s\p{Pd}.]/gu, ""));
 }
 
-P.acceptBrowserFill = (label, value) => [HOME_SEARCH, "Address", "Find in page"].includes(label) &&
-  typeof value === "string" && value.length <= 4000 && !!value.trim() && !/[\r\n]/.test(value) && !sensitiveBrowserDraft(value);
+const browserFields = [HOME_SEARCH, "Address", "Find in page"];
+const destination = "(?:(?:the|my|this) )?(" + browserFields.join("|") + ")(?: field)?";
+const browserFill = new RegExp("^fill " + destination + " with (\\S.*)$", "iu");
+const browserType = new RegExp("^(?:type|enter) (\\S(?:.*?\\S)?) in(?:to)? " + destination + "$", "iu");
+const draftTarget = new RegExp("^(?:fill " + destination + " with(?!\\p{L})|(?:type|enter).*? in(?:to)? " + destination + "(?!\\p{L}))", "iu");
+P.acceptBrowserFill = (label, value) => browserFields.includes(label) &&
+  typeof value === "string" && value.length <= 4000 && !!value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && !sensitiveBrowserDraft(value);
+
+P.browserDraft = text => {
+  const command = words => words.trimStart().replace(/^(?:(?:can|could|would) you (?:please )?|please,? )/iu, "");
+  if (!draftTarget.test(command(text.replace(/["'“”‘’]/gu, "").replace(/[\p{Z}\p{Cc}]+/gu, " ")))) return;
+  const fill = browserFill.exec(command(text));
+  const typed = fill ? undefined : browserType.exec(command(text));
+  if (typed && /["“”]| in(?:to)? |\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\b/iu.test(typed[1])) return null;
+  const label = browserFields.find(field => field.toLowerCase() === (fill?.[1] ?? typed?.[2])?.toLowerCase());
+  const value = fill?.[2] ?? typed?.[1];
+  return P.acceptBrowserFill(label, value) ? { label, value } : null;
+};
 
 function nativePageAllowed(tab, page) {
   if (tab.status !== "shown" || tab.history[tab.historyIdx] !== tab.url || !page?.https || page.sensitive || page.isLogin) return false;
@@ -1363,7 +1379,7 @@ function renderMaps(S, ctx) {
           : ""}
         ${P.nativeSuite ? ui.iconBtn({ icon: "search", ariaLabel: "Submit search", act: "maps-search-submit", id: "maps-submit", disabled: !M.searchQuery.trim() }) : ""}
       </div>
-      ${M.mode === "Browse" && (P.nativeSuite || M.fromEvent || savedPlaces.length > 0) ? `<div class="mw-maps-chips" data-proto-id="maps-browse-chips">
+      ${M.mode === "Browse" && (P.nativeSuite || M.fromEvent || savedPlaces.length > 0) ? `<div class="mw-maps-chips" data-keep-scroll data-proto-id="maps-browse-chips">
         ${P.nativeSuite ? ui.chip({ label: "Saved places", icon: "bookmark", act: "maps-saved", id: "maps-saved" }) : ""}
         ${M.fromEvent ? `<button type="button" class="mw-maps-chip active" data-act="maps-back-event" data-proto-id="maps-back-event">${icon("calendar", "ico-xs")} Back to event</button>` : ""}
         ${savedPlaces.map((p) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-id="${esc(p.id)}" data-proto-id="maps-saved-chip-${esc(p.id)}">${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("")}
@@ -1699,7 +1715,8 @@ function renderMaps(S, ctx) {
       title: "Map credits",
       description: "Map data © OpenFreeMap / OpenStreetMap contributors and Alpha Cloud Maps provider when signed in.",
       scrimAct: "maps-credits-close",
-      actions: ui.button({ label: "Close", variant: "secondary", act: "maps-credits-close", id: "maps-credits-close-btn" }),
+      actions: ui.button({ label: "Close", variant: "secondary", act: "maps-credits-close", id: "maps-credits-close-btn",
+        attrs: P.nativeSuite ? { ...ui.native("Close map credits"), "data-native-title": "Map credits", "aria-label": "Close map credits" } : {} }),
     });
   }
 
@@ -1712,7 +1729,7 @@ function renderMaps(S, ctx) {
       ${renderMapsStatusCard(M)}
 
       ${showFloating ? `
-        <button type="button" class="mw-maps-credits-pill ${floatCls}" data-act="maps-credits-open" data-proto-id="maps-credits-btn">
+        <button type="button" class="mw-maps-credits-pill ${floatCls}" data-act="maps-credits-open" data-proto-id="maps-credits-btn"${title && M.mode === "Browse" ? ' data-native-control="Map credits"' : ""}>
           ${icon("info", "ico-xs")} Map credits
         </button>
         <div class="mw-maps-float-controls ${floatCls}" data-proto-id="maps-float-controls">

@@ -1,6 +1,6 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import type { ScreenControl, ScreenDescription } from "@elizaos/agent";
-import { prepareNamedChoice } from "@repo/ui";
+import { closedChoice, prepareNamedChoice } from "@repo/ui";
 
 /** A control the view in front draws, with the element a press or fill reaches and whether it lies in the visible part of the screen. */
 export interface SeenControl {
@@ -16,6 +16,7 @@ export interface SeenScreen {
   readonly root?: Element;
   readonly tab?: string;
   readonly layer?: string;
+  readonly panelTitle?: string;
   readonly heading?: string;
   readonly controls: readonly SeenControl[];
   readonly text: string;
@@ -72,6 +73,7 @@ const headings = "h1,h2,h3,[role='heading']";
 const groups = "form,fieldset,[role='group'],[role='row'],[role='listitem'],li,article,section,[role='dialog'],[role='alertdialog']";
 const rows = "li,[role='row'],[role='listitem']";
 const leaves = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+const textEditor = "[contenteditable]:not([contenteditable='false']),[role='textbox'],[role='searchbox'],[role='combobox'],[role='spinbutton']";
 const labelUnits = 120;
 const valueUnits = 200;
 const textUnits = 2000;
@@ -79,23 +81,28 @@ const controlsMost = 80;
 const screenBytes = 8192;
 const elementsMost = 6000;
 const besideMost = 6;
-const layerVisits = new WeakMap<Element, () => number>();
+type VisitScope = "layer" | "mount";
+const layerVisits = new WeakMap<Element, (scope: VisitScope) => number>();
 
 /** The lifetime of a portal layer, including close and reopen that reuse its node. @throws {never} */
-export function layerVisit(root: Element): number | undefined {
+export function layerVisit(root: Element, scope: VisitScope = "layer"): number | undefined {
   if (root.getAttribute("data-state") === "closed" || root.hasAttribute("hidden")) return undefined;
   const earlier = layerVisits.get(root);
-  if (earlier !== undefined) return earlier();
+  if (earlier !== undefined) return earlier(scope);
   const Observer = root.ownerDocument.defaultView?.MutationObserver;
   if (Observer === undefined) return undefined;
-  let visit = 0;
-  const observer = new Observer((changes) => { visit += changes.length; });
+  const visits = { layer: 0, mount: 0 };
+  const record = (changes: MutationRecord[]) => {
+    visits.layer += changes.length;
+    for (const change of changes) if (change.attributeName !== "data-alpha-suite-layer") visits.mount++;
+  };
+  const observer = new Observer(record);
   const attributeFilter = ["data-state", "hidden", "data-alpha-suite-layer", "data-screen-observe-only"];
   if (root.hasAttribute("data-alpha-subview")) attributeFilter.push("data-alpha-subview", "inert", "aria-hidden");
   observer.observe(root, { attributes: true, attributeFilter });
-  const current = () => { visit += observer.takeRecords().length; return visit; };
+  const current = (which: VisitScope) => { record(observer.takeRecords()); return visits[which]; };
   layerVisits.set(root, current);
-  return current();
+  return current(scope);
 }
 
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */
@@ -106,7 +113,7 @@ export function frontDocument(): Document | undefined {
 /** The mounted, visible subviews inside a screen root and the visits in which they were shown. @throws {never} */
 export function screenSubviews(root: Element): ReadonlyMap<Element, number | undefined> {
   return new Map([...root.querySelectorAll("[data-alpha-subview]")]
-    .filter((element) => element.closest(`${unseen},[data-secret]`) === null && rendered(element))
+    .filter((element) => element.closest(`${unseen},[data-secret]`) === null && rendered(element, "mounted"))
     .map((element) => [element, layerVisit(element)]));
 }
 
@@ -116,6 +123,12 @@ export function cameraSettingOf(element: HTMLElement): string | null {
 }
 function frontShellPage(doc: Document): Element | undefined {
   return doc.querySelector("[data-alpha-shell-page]") ?? undefined;
+}
+
+/** Whether the foreground page has marked its visible contents private. @throws {never} */
+export function privateScreenMounted(): boolean {
+  const doc = frontDocument();
+  return doc !== undefined && Boolean(frontShellPage(doc)?.querySelector(withheldView));
 }
 
 /** Whether `view` is one Alpha never describes or acts on for the agent. @throws {never} */
@@ -135,15 +148,27 @@ function contents(element: Element): boolean {
   return element.ownerDocument.defaultView?.getComputedStyle(element).display === "contents";
 }
 
-function rendered(element: Element): boolean {
+function entering(element: Element): boolean {
+  return element.getAnimations?.().some((motion) => {
+    if (motion.playState !== "running" || !(motion.effect instanceof KeyframeEffect)) return false;
+    const timing = motion.effect.getTiming();
+    if (timing.delay !== 0 || timing.iterations !== 1 || timing.direction !== "normal" || motion.playbackRate <= 0) return false;
+    const frames = motion.effect.getKeyframes();
+    return frames[0]?.opacity === "0" && frames.at(-1)?.opacity === "1";
+  }) ?? false;
+}
+
+function rendered(element: Element, scope: "visible" | "mounted" = "visible"): boolean {
+  const checkOpacity = scope === "visible";
   if (typeof element.checkVisibility === "function") {
-    if (element.checkVisibility({ checkVisibilityCSS: true })) return true;
-    if (!contents(element)) return false;
+    if (element.checkVisibility({ checkVisibilityCSS: true, checkOpacity })) return true;
+    if ((!checkOpacity || !element.checkVisibility({ checkVisibilityCSS: true })) && !contents(element)) return false;
   }
   const view = element.ownerDocument.defaultView;
   for (let at: Element | null = element; at !== null; at = at.parentElement) {
     const style = view?.getComputedStyle(at);
-    if (style?.display === "none" || (style?.display !== "contents" && style?.contentVisibility === "hidden")) return false;
+    if (style?.display === "none") return false;
+    if (style?.display !== "contents" && (style?.contentVisibility === "hidden" || (checkOpacity && style?.opacity === "0" && !entering(at)))) return false;
     if (at === element && (style?.visibility === "hidden" || style?.visibility === "collapse")) return false;
   }
   return true;
@@ -163,21 +188,35 @@ function inViewport(element: Element, complete = false): boolean {
   const view = element.ownerDocument.defaultView;
   const box = element.getBoundingClientRect();
   if (view === null || (box.width === 0 && box.height === 0)) return !complete;
-  const scroll = element.closest("[data-screen-scrollport]")?.getBoundingClientRect();
+  const viewport = view.visualViewport;
+  let left = viewport?.offsetLeft ?? 0;
+  let top = viewport?.offsetTop ?? 0;
+  let right = left + (viewport?.width ?? view.innerWidth);
+  let bottom = top + (viewport?.height ?? view.innerHeight);
   if (complete) {
-    const viewport = view.visualViewport;
-    const left = viewport?.offsetLeft ?? 0;
-    const top = viewport?.offsetTop ?? 0;
-    const right = left + (viewport?.width ?? view.innerWidth);
-    const bottom = top + (viewport?.height ?? view.innerHeight);
-    if (scroll && (box.top < scroll.top || box.left < scroll.left || box.bottom > scroll.bottom || box.right > scroll.right)) return false;
-    return box.width > 0 && box.height > 0
-      && box.top >= top - viewportRoundingStep(top) && box.left >= left - viewportRoundingStep(left)
-      && box.bottom <= bottom + viewportRoundingStep(bottom)
-      && box.right <= right + viewportRoundingStep(right);
+    left -= viewportRoundingStep(left);
+    top -= viewportRoundingStep(top);
+    right += viewportRoundingStep(right);
+    bottom += viewportRoundingStep(bottom);
   }
-  if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
-  return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
+  const port = "[data-screen-scrollport]";
+  let scroll = element.closest(port);
+  if (complete && scroll) {
+    const heading = element.closest("section")?.firstElementChild;
+    if (heading?.hasAttribute("data-screen-sticky")) top = Math.max(top, heading.getBoundingClientRect().bottom);
+  }
+  while (scroll) {
+    const clip = scroll.getBoundingClientRect();
+    left = Math.max(left, clip.left);
+    top = Math.max(top, clip.top);
+    right = Math.min(right, clip.right);
+    bottom = Math.min(bottom, clip.bottom);
+    scroll = scroll.parentElement?.closest(port) ?? null;
+  }
+  if (right <= left || bottom <= top) return false;
+  return complete
+    ? box.width > 0 && box.height > 0 && box.top >= top && box.left >= left && box.bottom <= bottom && box.right <= right
+    : box.bottom > top && box.right > left && box.top < bottom && box.left < right;
 }
 
 /** Whether the entire drawn element fits inside its scrollport and the window. @throws {never} */
@@ -229,27 +268,28 @@ function visibleSurface(root: Element) {
       || (element.hasAttribute("data-screen-fully-visible") && !screenFullyVisible(element));
   }
 
-  function collect(node: Node, selected?: Element): string {
+  function collect(node: Node, source?: "option" | "field"): string {
     if (node.nodeType === 3) return node.nodeValue ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as Element;
-    if (omitted(element) || leaves.has(element.tagName) || (element !== selected && !rendered(element))) return "";
-    if (element === selected) {
-      const style = selected.ownerDocument.defaultView?.getComputedStyle(selected);
+    if (omitted(element) || leaves.has(element.tagName) || (source !== "field" && element.matches(textEditor))
+      || (source !== "option" && !rendered(element))) return "";
+    if (source === "option") {
+      const style = element.ownerDocument.defaultView?.getComputedStyle(element);
       if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return "";
-      if (selected.hasAttribute("label")) return selected.getAttribute("label") ?? "";
+      if (element.hasAttribute("label")) return element.getAttribute("label") ?? "";
     }
     if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
     const parts = Array.from(element.childNodes, (child) => ({ text: collect(child), joined: child.nodeType === 3 && child.previousSibling?.nodeType === 3 }));
     return parts.map(({ text, joined }, at) => (at === 0 || joined ? text : ` ${text}`)).join("");
   }
 
-  function words(element: Element | null | undefined, selectedOption = false): string {
+  function words(element: Element | null | undefined, source?: "option" | "field"): string {
     if (!element || !root.contains(element)) return "";
     for (let at = element; at !== root && at.parentElement; at = at.parentElement) {
-      if (omitted(at.parentElement)) return "";
+      if (omitted(at.parentElement) || at.parentElement.matches(textEditor)) return "";
     }
-    return collect(element, selectedOption ? element : undefined);
+    return collect(element, source);
   }
 
   function referenced(element: Element): string {
@@ -317,7 +357,7 @@ function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
 
 function labelOf(element: Element, role: Role, surface: VisibleSurface): string {
   const labelledPublicly = element instanceof HTMLButtonElement
-    || (element instanceof HTMLTextAreaElement && element.hasAttribute("data-screen-value-withheld"));
+    || ((element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) && element.hasAttribute("data-screen-value-withheld"));
   const publicLabel = labelledPublicly ? plain(element.dataset.screenLabel ?? "") : "";
   const stated = publicLabel || surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
   if (stated !== "") return cut(stated, labelUnits);
@@ -339,6 +379,7 @@ function chosen(element: Element): boolean {
 
 function valueOf(element: Element, role: Role, surface: VisibleSurface): string | undefined {
   if (role === "toggle") {
+    if (element.hasAttribute("aria-pressed") && element.hasAttribute("data-screen-value-withheld")) return undefined;
     const stated = element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed");
     if (stated === "mixed") return "mixed";
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
@@ -355,10 +396,10 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
   if (role !== "field") return undefined;
   if (element instanceof HTMLSelectElement) {
     const selected = element.selectedOptions[0];
-    return cut(plain(surface.words(selected, true)), valueUnits);
+    return cut(plain(surface.words(selected, "option")), valueUnits);
   }
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) return cut(plain(element.value), valueUnits);
-  return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element)), valueUnits);
+  return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element, "field")), valueUnits);
 }
 
 /** Whether `element` takes no tap only because Ask Alpha stands at full height over the whole page it is on, which a press or fill lowers first; a page Talk covers beside Home stays out of reach. @throws {never} */
@@ -415,7 +456,9 @@ interface Reading {
   readonly lines: string[];
   line: string;
   heading?: string;
-  left: number;
+  textLeft: number;
+  controlsOnlyLeft: number;
+  partial?: true;
 }
 
 function breakLine(reading: Reading): void {
@@ -425,7 +468,7 @@ function breakLine(reading: Reading): void {
 }
 
 function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): void {
-  if (quiet || frame.matches(`${away},${withheld}`) || secret(frame) || !rendered(frame)) return;
+  if (quiet || reading.textLeft === 0 || frame.matches(`${away},${withheld}`) || secret(frame) || !rendered(frame)) return;
   let body: HTMLElement | null | undefined;
   try {
     body = frame.contentDocument?.body;
@@ -434,46 +477,75 @@ function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): 
   }
   if (body === null || body === undefined) return;
   breakLine(reading);
-  const inside: Reading = { lines: reading.lines, line: "", left: reading.left };
+  const inside: Reading = { lines: reading.lines, line: "", textLeft: reading.textLeft, controlsOnlyLeft: 0 };
   read(body, visibleSurface(body), inside, false);
   breakLine(inside);
-  reading.left = inside.left;
+  reading.textLeft = inside.textLeft;
+}
+
+/** The intersecting children of a long vertical list whose rows supply their own public control names. */
+function visibleRows(element: Element): Element[] | undefined {
+  if (element.getAttribute("data-screen-scrollport") !== "rows" || element.childElementCount <= controlsMost) return undefined;
+  const box = element.getBoundingClientRect();
+  if (box.height <= 0) return undefined;
+  const children = element.children;
+  let start = 0;
+  let end = children.length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    if (children[middle].getBoundingClientRect().bottom <= box.top) start = middle + 1;
+    else end = middle;
+  }
+  const visible: Element[] = [];
+  for (let i = start; i < children.length && visible.length < controlsMost; i++) {
+    const child = children[i];
+    if (child.getBoundingClientRect().top >= box.bottom) break;
+    visible.push(child);
+  }
+  return visible;
 }
 
 function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: boolean): void {
+  const controlsOnly = reading.textLeft === 0;
   if (node.nodeType === 3) {
-    if (!quiet) reading.line += ` ${node.nodeValue ?? ""}`;
+    if (!quiet && !controlsOnly) reading.line += ` ${node.nodeValue ?? ""}`;
     return;
   }
-  if (node.nodeType !== 1 || reading.left <= 0) return;
-  reading.left -= 1;
+  if (node.nodeType !== 1) return;
+  if (controlsOnly) reading.controlsOnlyLeft -= 1;
+  else reading.textLeft -= 1;
   const element = node as Element;
   if (element.tagName === "IFRAME" && element !== surface.root) return readFrame(element as HTMLIFrameElement, reading, quiet);
-  if ((element !== surface.root && surface.omitted(element)) || secret(element) || !boxed(element)) return;
-  const block = blocks.has(element.tagName);
-  if (block && !quiet) breakLine(reading);
+  if ((element === surface.root ? secret(element) : surface.omitted(element)) || !boxed(element)) return;
+  const block = !controlsOnly && !quiet && blocks.has(element.tagName);
+  if (block) breakLine(reading);
   const control = reading.controls === undefined ? undefined : controlOf(element, surface, reading.asks === true);
   if (control !== undefined) reading.controls?.push(control);
-  const silent = quiet || control !== undefined || !rendered(element);
+  const silent = controlsOnly || quiet || control !== undefined || !rendered(element);
   if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(surface.words(element)), labelUnits);
   if (element.tagName === "IMG" && !silent) reading.line += ` ${element.getAttribute("alt") ?? ""} `;
-  const leaf = leaves.has(element.tagName) || control?.control.role === "field";
-  if (!leaf) for (const child of element.childNodes) read(child, surface, reading, silent);
-  if (block && !quiet) breakLine(reading);
+  const leaf = leaves.has(element.tagName) || control?.control.role === "field" || element.matches(textEditor);
+  const windowed = leaf ? undefined : visibleRows(element);
+  if (windowed) reading.partial = true;
+  if (!leaf) for (const child of windowed ?? element.childNodes) {
+    if (reading.textLeft === 0 && (reading.controlsOnlyLeft === 0 || reading.controls?.length === elementsMost)) break;
+    read(child, surface, reading, silent);
+  }
+  if (block) breakLine(reading);
 }
 
 function menuTriggerLabel(layer: Element): string {
   const id = layer.getAttribute("aria-labelledby")?.trim();
   if (!id || layer.id === "") return "";
   const trigger = layer.ownerDocument.getElementById(id);
+  const inert = layer.hasAttribute("data-alpha-menu-modal") ? "[inert]:not([data-alpha-shell-page][data-alpha-menu-background])" : "[inert]";
   if (!(trigger instanceof HTMLButtonElement) || !trigger.matches(":is([aria-haspopup='menu'],[aria-haspopup='dialog'])[aria-expanded='true']")
-    || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],[inert]`) !== null
+    || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],${inert}`) !== null
     || !rendered(trigger)) return "";
   return plain(trigger.getAttribute("aria-label") ?? "");
 }
 
-function layerName(surface: VisibleSurface): string {
-  const layer = surface.root;
+function layerName(layer: Element, surface: VisibleSurface): string {
   const stated = surface.referenced(layer) || plain(layer.getAttribute("aria-label") ?? "");
   if (layer.getAttribute("role") === "menu" || layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
   return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || "Dialog", labelUnits);
@@ -593,12 +665,12 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   if (page === undefined || page.querySelector(withheldView) !== null) return undefined;
   const floating = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
-      && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer));
+      && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer, "mounted"));
   const overlay = floating.findLast((layer) => !page.contains(layer))
     ?? floating.findLast((layer) => layer.matches(`[data-state],[aria-modal='true'],[data-screen-asks],${driveCover}`));
   const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-local-preview],[data-alpha-suite-layer="files-preview-audio"],[data-alpha-suite-layer="files-preview-video"])');
-  const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
-  if (front !== undefined && secret(front)) return { controls: [], text: "" };
+  const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview, "mounted") ? filePreview : undefined);
+  if ((front !== undefined && secret(front)) || !rendered(front ?? page)) return { controls: [], text: "" };
   const drive = page.querySelector("[data-alpha-drive]");
   if (drive !== null) return driveScreen(drive, front);
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
@@ -607,23 +679,24 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   if (contact !== null) return contactsCardScreen(contact);
   const credits = front === undefined ? page.querySelector(`[data-alpha-suite-layer="${mapsCreditsLayer}"]`) : null;
   if (credits !== null) return mapsCreditsScreen(credits);
-  const root = front ?? page;
+  const root = front?.parentElement?.hasAttribute("data-screen-backdrop") ? front.parentElement : front ?? page;
   const asks = front !== undefined && front.hasAttribute("data-screen-asks");
   const rawControls: SeenControl[] = [];
-  const reading: Reading = { controls: rawControls, asks, lines: [], line: "", left: elementsMost };
+  const reading: Reading = { controls: rawControls, asks, lines: [], line: "", textLeft: elementsMost, controlsOnlyLeft: elementsMost };
   const surface = visibleSurface(root);
   read(root, surface, reading, false);
   breakLine(reading);
   const controls = toldApart(rawControls);
   const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
+  const panelTitle = front === undefined ? undefined : layerName(front, surface);
   return {
     root,
     ...(tab === undefined ? {} : { tab }),
-    ...(front === undefined ? {} : { layer: layerName(surface) }),
+    ...(panelTitle === undefined ? {} : { layer: panelTitle, panelTitle }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
     controls,
     text: reading.lines.join("\n"),
-    ...(reading.left <= 0 ? { partial: true as const } : {}),
+    ...(reading.textLeft === 0 || reading.partial ? { partial: true as const } : {}),
   };
 }
 
@@ -666,9 +739,7 @@ function toldApart(controls: readonly SeenControl[]): SeenControl[] {
   });
 }
 
-function bytes(description: ScreenDescription): number {
-  return new TextEncoder().encode(JSON.stringify(description)).byteLength;
-}
+const encoder = new TextEncoder();
 
 /** The bounded description of `seen`, retaining the control the owner named and preferring controls in the viewport when space is limited. @throws {never} */
 export function describeScreen(seen: SeenScreen, view: string, revision: number, requested?: SeenControl): ScreenDescription {
@@ -688,12 +759,13 @@ export function describeScreen(seen: SeenScreen, view: string, revision: number,
   let controls = inScreenOrder(controlsMost);
   let text = whole.length <= textUnits ? whole : `${whole.slice(0, textUnits - 6).trimEnd()} [...]`;
   let description = fitted(controls, text, seen.partial === true || controls.length < seen.controls.length || text !== whole);
-  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > 1)) {
+  while (encoder.encode(JSON.stringify(description)).byteLength > screenBytes) {
     if (text.length > 200) text = `${text.slice(0, Math.floor(text.length / 2)).trimEnd()} [...]`;
-    else controls = inScreenOrder(Math.floor(controls.length * 3 / 4));
+    else if (controls.length > 1) controls = inScreenOrder(Math.floor(controls.length * 3 / 4));
+    else return fitted([], "", true);
     description = fitted(controls, text, true);
   }
-  return bytes(description) <= screenBytes ? description : fitted([], "", true);
+  return description;
 }
 
 function pointer(element: HTMLElement, type: string): void {
@@ -776,31 +848,39 @@ export interface OwnedScreenFill {
 }
 
 type PrepareScreenFill = (value: string) => OwnedScreenFill | undefined;
-const ownedFills = new WeakMap<HTMLElement, PrepareScreenFill>();
+type PrepareScreenChoice = () => ReturnType<typeof closedChoice>;
+const ownedFills = new WeakMap<HTMLElement, { prepare: PrepareScreenFill; prepareOpen?: PrepareScreenChoice }>();
 
-/** Registers the mounted field's own input and readback. @throws {never} */
-export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill): () => void {
-  ownedFills.set(element, prepare);
-  return () => { if (ownedFills.get(element) === prepare) ownedFills.delete(element); };
+/** Registers the mounted field's input, readback and optional picker opener. @throws {never} */
+export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill, prepareOpen?: PrepareScreenChoice): () => void {
+  const binding = { prepare, prepareOpen };
+  ownedFills.set(element, binding);
+  return () => { if (ownedFills.get(element) === binding) ownedFills.delete(element); };
+}
+
+/** Only the mounted field can authorize opening its picker. @throws {never} */
+export function closedScreenChoice(element: HTMLElement) {
+  const binding = ownedFills.get(element);
+  return binding === undefined ? closedChoice(element) : binding.prepareOpen?.();
 }
 
 /** Prepares a fill. Undefined selects the HTML path, and null records the mounted field's refusal. @throws {never} */
 export function prepareOwnedScreenFill(element: HTMLElement, value: string): OwnedScreenFill | null | undefined {
-  const prepare = ownedFills.get(element);
-  return prepare === undefined ? prepareNamedChoice(element, value) : prepare(value) ?? null;
+  const binding = ownedFills.get(element);
+  return binding === undefined ? prepareNamedChoice(element, value) : binding.prepare(value) ?? null;
+}
+
+function namedOption(select: HTMLSelectElement, value: string): HTMLOptionElement | undefined {
+  if (select.multiple || disabledOf(select, "field") || !plain(value)) return undefined;
+  const surface = visibleSurface(select);
+  const options = Array.from(select.options);
+  const [option, duplicate] = options.filter((entry) => sameWords(surface.words(entry, "option"), value));
+  if (!option || duplicate || disabledOf(option, "option") || option.closest("optgroup[disabled]")) return undefined;
+  return options.some((entry) => entry !== option && entry.value === option.value) ? undefined : option;
 }
 
 function fieldValue(element: HTMLElement, value: string): string | undefined {
   if (readOnlyField(element)) return undefined;
-  if (element instanceof HTMLSelectElement) {
-    if (element.multiple) return undefined;
-    const options = Array.from(element.options);
-    const choices = options.filter((option) => !option.disabled && option.closest("optgroup[disabled]") === null);
-    const exact = choices.filter((option) => option.value === value);
-    const matching = exact.length > 0 ? exact : choices.filter((option) => sameWords(option.textContent ?? "", value));
-    const option = matching.length === 1 ? matching[0] : undefined;
-    return option !== undefined && options.find((entry) => entry.value === option.value) === option ? option.value : undefined;
-  }
   if (element instanceof HTMLInputElement) {
     if (secret(element) || (!typed.has(element.type) && element.type !== "range")) return undefined;
     if (textInputs.has(element.type) && element.maxLength >= 0 && value.length > element.maxLength) return undefined;
@@ -817,21 +897,25 @@ function fieldValue(element: HTMLElement, value: string): string | undefined {
 /** Resolves the field value before typing and checks what the same input retains. @throws {never} */
 export function prepareHtmlScreenFill(element: HTMLElement, value: string): OwnedScreenFill | undefined {
   const view = element.ownerDocument.defaultView;
-  const next = fieldValue(element, value);
+  const select = element instanceof HTMLSelectElement ? element : undefined;
+  const option = select && namedOption(select, value);
+  const next = select ? option?.value : fieldValue(element, value);
   if (view === null || next === undefined) return undefined;
   if (element instanceof HTMLSelectElement || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     const proto = element instanceof HTMLSelectElement ? view.HTMLSelectElement.prototype
       : element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
     const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
     if (!descriptor?.set) return undefined;
+    const current = () => !select || (option?.value === next && namedOption(select, value) === option);
     return {
       apply: () => {
         element.focus({ preventScroll: true });
+        if (!current()) return;
         descriptor.set?.call(element, next);
         element.dispatchEvent(new Event("input", { bubbles: true }));
         element.dispatchEvent(new Event("change", { bubbles: true }));
       },
-      confirmed: () => element.value === next,
+      confirmed: () => element.value === next && (!select || (select.selectedOptions[0] === option && current())),
     };
   }
   return {

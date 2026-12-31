@@ -399,8 +399,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
             <div className="px-4 pb-2">
-              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={canClear ? () => void send(clearEvent) : undefined} clearLabel={`Clear filter ${query}`} clearConsequence="none"
-                clearButtonProps={clearVisit === undefined ? undefined : {
+              <Chip data-screen-label="Current filter" className="min-w-0 [&>button:first-child]:min-w-0" onClear={canClear ? () => void send(clearEvent) : undefined} clearLabel={`Clear filter ${query}`} clearConsequence="none"
+                clearButtonProps={clearVisit === undefined ? { "data-screen-label": "Clear filter" } : {
                   ref: clearFilterRef, "data-screen-label": "Clear filter", "data-consequence": "none",
                   "data-alpha-suite-control": "contacts-list", "data-alpha-suite-ready": clearVisit,
                 }}>

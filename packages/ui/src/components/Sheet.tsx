@@ -2,7 +2,7 @@ import { type ComponentProps, type ReactNode, use } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
-import { LayerCompanionContext, useLayerSurface } from "../lib/layers.tsx";
+import { LayerCompanionContext, LayerContents, useLayerSurface } from "../lib/layers.tsx";
 import { aboveDock, aboveDockFootPadding, sheetHandle, sheetKeyboard, sheetPanel, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 import { DialogOverlay } from "./Dialog.tsx";
@@ -85,8 +85,8 @@ export function SheetContent({ title, description, actions, container, overlayCl
           ) : null}
         </div>
         {description ? <DialogPrimitive.Description className={cn(surfaceDescription, "shrink-0")}>{description}</DialogPrimitive.Description> : null}
-        {children ? <div data-screen-scrollport="" className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2">{children}</div> : null}
-        {actions ? <div className={cn("flex shrink-0 gap-2.5 *:h-13.5 *:flex-1 *:text-md", children ? "border-t border-border/50 pt-3" : "mt-2")}>{actions}</div> : null}
+        {children ? <div data-screen-scrollport="" className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2"><LayerContents>{children}</LayerContents></div> : null}
+        {actions ? <div className={cn("flex shrink-0 gap-2.5 *:h-13.5 *:flex-1 *:text-md", children ? "border-t border-border/50 pt-3" : "mt-2")}><LayerContents>{actions}</LayerContents></div> : null}
         {companion ? <div ref={attach} className="min-w-0 shrink-0" /> : null}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>

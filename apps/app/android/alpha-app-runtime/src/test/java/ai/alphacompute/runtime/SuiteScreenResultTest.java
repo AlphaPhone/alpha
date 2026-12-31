@@ -3,6 +3,7 @@ package ai.alphacompute.runtime;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -145,7 +146,7 @@ public final class SuiteScreenResultTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    @Test public void backFromMailResultsWaitsForTheMailboxWithoutRepeatingThePress() {
+    @Test public void waitsForInboxNavigationAndReviewedEditsWithoutRepeatingTheAction() {
         var inbox = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), SuiteScreenObservation.APP_ACTION);
         var offer = SuiteScreenObservation.offer(inbox, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-search","revision":1,
@@ -154,14 +155,101 @@ public final class SuiteScreenResultTest {
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clear search"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"button","label":"Open email in position 4","consequence":"destructive"}]}
             """);
-        for (var button : List.of(offer.controls().getFirst(), offer.controls().get(2), offer.controls().getLast())) {
-            var pending = new WebViewBoundary();
-            pending.start(AlphaBaseActivity.screenReadbackDuration(inbox, offer, button, false, button.consequence() != null));
-            pending.respond(0, "\"pending\"");
-            while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
-            pending.respond(pending.calls.size() - 1, "\"applied\"");
-            assertEquals(List.of("applied"), pending.replies);
-            assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+        var reader = SuiteScreenObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message","revision":2,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c8","role":"button","label":"Back to the list"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c9","role":"button","label":"More actions"}]}
+            """);
+        var actions = SuiteScreenObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message-actions","revision":3,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63ca","role":"button","label":"Reply"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63cb","role":"button","label":"Reply all"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63cc","role":"button","label":"Forward"}]}
+            """);
+        var forward = SuiteScreenObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-forward","revision":4,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","role":"field","label":"Subject","consequence":"destructive"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7","role":"field","label":"Message","consequence":"destructive"}]}
+            """);
+        for (var screen : List.of(offer, reader, actions, forward)) {
+            for (var control : screen.controls()) {
+                long duration = AlphaBaseActivity.screenReadbackDuration(inbox, screen, control, false, control.consequence() != null);
+                if ("Search mail".equals(control.label()) || "Back to the list".equals(control.label())) {
+                    assertEquals(DEADLINE, duration);
+                    continue;
+                }
+                var pending = new WebViewBoundary();
+                pending.start(duration);
+                pending.respond(0, "\"pending\"");
+                while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+                pending.respond(pending.calls.size() - 1, "\"applied\"");
+                assertEquals(List.of("applied"), pending.replies);
+                assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+            }
+        }
+    }
+
+    @Test public void waitsForTheOriginalScreenWithoutRepeatingThePress() {
+        record Press(String view, String layer, String role, String label, long budget) {}
+        long extended = SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS;
+        var policy = AlphaSuitePolicy.defaults();
+        for (var press : List.of(
+            new Press("Slack", "slack-list-unreachable", "button", "Try again", extended),
+            new Press("Telegram", "telegram-list-unreachable", "button", "Try again", extended),
+            new Press("Notes", "notes-list-unavailable", "button", "Reconnect", extended),
+            new Press("Calendar", "calendar-day", "button", "Schedule view", extended),
+            new Press("Calendar", "calendar-day", "button", "Day view", extended),
+            new Press("Calendar", "calendar-date", "button", "Today", extended),
+            new Press("Calendar", "calendar-date", "button", "Search events", extended),
+            new Press("Calendar", "calendar-date", "button", "Refresh calendar", extended),
+            new Press("Calendar", "calendar-date", "toggle", "Schedule", extended),
+            new Press("Calendar", "calendar-date", "toggle", "Day", extended),
+            new Press("Calendar", "calendar-day", "button", "Today", DEADLINE),
+            new Press("Calendar", "calendar-search", "field", "Search events", DEADLINE),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Today", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Tomorrow", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Next week", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Morning (9 AM)", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Afternoon (1 PM)", extended),
+            new Press("Reminders", "reminders-task-draft", "toggle", "Evening (6 PM)", extended),
+            new Press("Reminders", "reminders-task-draft", "field", "Title", DEADLINE)
+        )) {
+            var app = policy.ruleForView(press.view());
+            boolean notes = "Notes".equals(press.view());
+            var profile = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.ACTION : SuiteScreenObservation.APP_ACTION);
+            var other = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.APP_ACTION : SuiteScreenObservation.ACTION);
+            var offer = SuiteScreenObservation.offer(profile, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":1,
+                 "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"%s","label":"%s"}]}
+                """.formatted(app.id(), press.layer(), press.role(), press.label()));
+            assertNotNull(press.toString(), offer);
+            var control = offer.controls().getFirst();
+            assertNotNull(control.id());
+            assertNull(SuiteScreenObservation.ownerReviewConsequence(profile, offer.layer(), control.role(), control.label()));
+            assertFalse(SuiteScreenObservation.needsActionFocus(profile, offer.layer(), control.role(), control.label()));
+            long expiry = AlphaBaseActivity.screenReadbackDuration(profile, offer, control, false, false);
+            assertEquals(press.toString(), press.budget(), expiry);
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, control, false, false));
+            if (expiry == DEADLINE) continue;
+            var otherPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example." + app.id(),
+                app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
+            var mislabeled = new SuiteScreenObservation.Profile(otherPackage, profile.carrier());
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(mislabeled, offer, control, false, false));
+            for (boolean sameVisit : List.of(true, false)) {
+                var pending = new WebViewBoundary();
+                pending.start(expiry);
+                pending.respond(0, "\"pending\"");
+                while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+                pending.current = sameVisit;
+                pending.respond(pending.calls.size() - 1, "\"applied\"");
+                assertEquals(List.of(sameVisit ? "applied" : "uncertain"), pending.replies);
+                assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+            }
+            var late = new WebViewBoundary();
+            late.start(expiry);
+            late.now = expiry;
+            late.respond(0, "\"applied\"");
+            assertEquals(List.of("uncertain"), late.replies);
         }
     }
 
@@ -205,21 +293,25 @@ public final class SuiteScreenResultTest {
     }
 
     // spec/app/clock/world.md, "Story: Track times around the world"
-    @Test public void waitsForTheOriginalAddCitySheetWithoutRepeatingThePress() {
+    @Test public void waitsForTheOriginalClockPanelWithoutRepeatingThePress() {
         var clock = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Clock"), SuiteScreenObservation.APP_ACTION);
         var offer = SuiteScreenObservation.offer(clock, """
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-world","revision":1,
              "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Add city"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clock options"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"City options in position 1"}]}
             """);
         var add = offer.controls().getFirst();
+        var options = offer.controls().get(1);
         long expiry = AlphaBaseActivity.screenReadbackDuration(clock, offer, add, false, false);
         assertEquals(SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
+        assertEquals(expiry, AlphaBaseActivity.screenReadbackDuration(clock, offer, options, false, false));
         assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(clock, offer, offer.controls().getLast(), false, false));
         var otherCarrier = new SuiteScreenObservation.Profile(clock.app(), SuiteScreenObservation.ACTION);
         var otherApp = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Browser"), clock.carrier());
         for (var other : List.of(otherCarrier, otherApp)) {
             assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, add, false, false));
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, options, false, false));
         }
         assertFalse(SuiteScreenObservation.opensClockCityPicker(clock, "clock-add-city", "button", "Add city"));
         assertFalse(SuiteScreenObservation.opensClockCityPicker(clock, "clock-world", "field", "Add city"));
@@ -248,6 +340,7 @@ public final class SuiteScreenResultTest {
         for (var sheet : List.of(
             new Sheet("maps-place", "Resize place sheet", "Close place"),
             new Sheet("maps-directions", "Resize directions sheet", "Steps"),
+            new Sheet("maps-directions", "Back to place", "Steps"),
             new Sheet("maps-search", "Raise the search", "Clear search"),
             new Sheet("maps-search", "Gas", "Back"),
             new Sheet("maps-browse", "Recenter", "Map credits"),

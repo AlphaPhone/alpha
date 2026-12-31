@@ -2,7 +2,7 @@
 import { Button, EmptyState, Input, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { AlertCircle, Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Search, Sparkles, Sun, Workflow, X } from "lucide-react";
-import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
 import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, closePlace, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
@@ -17,11 +17,11 @@ import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
 import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
 import type { Machine as ApprovalsMachine } from "../../gen/app__workflows__approvals.effect.vibe";
 import { useMachine as useApprovals } from "../../gen/app__workflows__approvals.react.ts";
-import type { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
+import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { Authoring } from "./Authoring.tsx";
 import { type DraftWords, savedDraftOnly } from "./authoring.vibe";
-import type { Machine as AutomationsMachine } from "../../gen/app__workflows__automations.effect.vibe";
+import { Machine as AutomationsMachine } from "../../gen/app__workflows__automations.effect.vibe";
 import { useMachine as useAutomations } from "../../gen/app__workflows__automations.react.ts";
 import { Automation, AutomationPower, automationSource } from "./Automation.tsx";
 import { RecapMessages } from "./Recap.tsx";
@@ -32,7 +32,7 @@ import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.ef
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { AlarmLabel, clockAvailable } from "./clock.vibe";
-import { workflowsClockLayer } from "../assistant/screen-dom.ts";
+import { screenControlVisit, seeScreen, workflowsClockLayer } from "../assistant/screen-dom.ts";
 import { ClockPage } from "./Clock.tsx";
 import { newPhoneReminder } from "./handoffs.vibe";
 import { Machine as DigestMachine } from "../../gen/app__digests__schedules.effect.vibe";
@@ -40,14 +40,14 @@ import { useMachine as useDigestSchedules } from "../../gen/app__digests__schedu
 import { Digests, digestDraftLayer, digestListLayer, readyDigest } from "./Digests.tsx";
 import type { DigestWords } from "./digests.vibe";
 import { ApprovalWords } from "./approvals.vibe";
-import { suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
+import { suiteListSearch, suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { Filters, kinds, statuses } from "./Filters.tsx";
 import { History, WorkflowPower } from "./History.tsx";
 import { HistoryWordsPort } from "./history.vibe";
-import { DefinitionWords, toggleListRow } from "./lifecycle.vibe";
+import { type DefinitionSnapshot, DefinitionWords, toggleListRow } from "./lifecycle.vibe";
 import { Rows, type RefreshSource, type Snapshot, type WorkflowRow, listReadVisit, refresh, shownUnder } from "./list.vibe";
 
 const remoteConnection = "Agent disconnected";
@@ -111,7 +111,7 @@ interface PendingListRead {
 }
 
 /** What the list reads of the automations: whether one is being edited, and whether a prompt's switch may file a change. */
-const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, files: canFile(a.change) });
+const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, reviewing: a.review.showing, files: canFile(a.change) });
 /** Whether a routine's switch may file a change. */
 const selectWorkflowFiles = (w: WorkflowState | undefined) => w !== undefined && canFile(w.change);
 /** Whether the builder is open. */
@@ -414,11 +414,72 @@ function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }:
   };
   return {
     panelRef: digestRef,
+    backVisit: digestLayer === digestListLayer ? digest : undefined,
+    backCurrent: () => digestLayer === digestListLayer && readDigest() === digest,
     layer: digestLayer,
     ticket: digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined,
     backRef: digestLayer === digestListLayer ? bindDigestBack : undefined,
     open: mayOpenDigest ? { ref: bindDigestOpen, ticket: String(digest.schedules.ticket + 1) } : undefined,
   };
+}
+
+// spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function useWorkflowBack({
+  runtime, state, source, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot,
+}: {
+  readonly runtime: WorkflowsProps["runtime"];
+  readonly state: Listing | undefined;
+  readonly source: HTMLElement | string | ReturnType<typeof useDigestNavigation>["backVisit"] | null;
+  readonly standalone: boolean;
+  readonly screenRef: RefObject<HTMLDivElement | null>;
+  readonly addRef: RefObject<HTMLDivElement | null>;
+  readonly digest: ReturnType<typeof useDigestNavigation>;
+  readonly readListing: () => Listing;
+  readonly rowsSnapshot: Snapshot;
+  readonly definitionSnapshot: DefinitionSnapshot;
+}) {
+  const openAddRef = useRef<HTMLButtonElement>(null);
+  const backVisit = useMemo(() => source && state ? { state, source, rowsSnapshot, definitionSnapshot } : undefined,
+    [source, state, rowsSnapshot, definitionSnapshot]);
+  const captureBack = (button: HTMLButtonElement) => {
+    const frame = screenRef.current;
+    if (!backVisit || !frame) return undefined;
+    const { state, source } = backVisit;
+    const digests = state.place.tag === "ListingDigests";
+    const pane = source instanceof HTMLElement ? source : digests ? digest.panelRef.current : addRef.current;
+    if (!pane) return undefined;
+    const current = (live: Listing) => live === state && screenRef.current === frame && frame.contains(button)
+      && frame.contains(pane) && !pane.querySelector("form") && (standalone || screenControlVisit(button) === backVisit)
+      && runtime.runSync(Rows).snapshot() === rowsSnapshot && runtime.runSync(DefinitionWords).snapshot() === definitionSnapshot
+      && (!digests || digest.backCurrent())
+      && runtime.runSync(Effect.gen(function* () {
+        const automation = yield* (yield* AutomationsMachine).get();
+        return !automation.editing && !automation.review.showing && !(yield* (yield* BuilderMachine).get()).open
+          && !(yield* (yield* ClockMachine).get()).open && (yield* (yield* RunSheet).get()).runId === 0;
+      }));
+    if (!current(readListing())) return undefined;
+    const expected = listReadVisit(closePlace(state));
+    const arrived = (anchor: Element) => anchor === frame && screenRef.current === frame && !pane.isConnected
+      && listReadVisit(readListing()) === expected && runtime.runSync(Rows).snapshot() === rowsSnapshot
+      && (digests ? frame.contains(addRef.current) : frame.contains(openAddRef.current)
+        && (state.owner === 0 || frame.dataset.alphaWorkflowsRead === expected));
+    return { frame, current, arrived };
+  };
+  const bindDetailBack = (button: HTMLButtonElement | null) =>
+    button ? suiteScreenDestination(button, () => captureBack(button)?.arrived, definitionSnapshot.seen) : undefined;
+  const screenBack: ComponentProps<typeof AppBack>["screenBack"] = !backVisit ? false : {
+    visit: backVisit,
+    press: async (button) => {
+      const front = seeScreen(button.ownerDocument)?.root;
+      const captured = captureBack(button);
+      if (!front || !captured || !front.contains(captured.frame)) return false;
+      const moved = await runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "closePlace" }, captured.current)));
+      if (Exit.isFailure(moved)) return false;
+      return { destination: "same-view", confirmed: () => seeScreen(button.ownerDocument)?.root === front
+        && front.contains(captured.frame) && captured.arrived(captured.frame) };
+    },
+  };
+  return { openAddRef, bindDetailBack, screenBack };
 }
 
 function WorkflowsApprovalsBanner({ count, onReview }: { readonly count: number; readonly onReview?: () => void }) {
@@ -437,12 +498,25 @@ function WorkflowsApprovalsBanner({ count, onReview }: { readonly count: number;
   );
 }
 
-function WorkflowsSearchBar({ value, onChange }: { readonly value: string; readonly onChange: (next: string) => void }) {
+function visibleWorkflowRows(rows: readonly WorkflowRow[], kind: Listing["kind"], status: Listing["status"], query: string) {
+  return rows.filter((row) => passes(row.kind, row.on, row.removed, kind, status) && (query === ""
+    || row.title.toLocaleLowerCase().includes(query)
+    || row.line.toLocaleLowerCase().includes(query)
+    || row.summary.toLocaleLowerCase().includes(query)))
+    .toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title));
+}
+
+function WorkflowsSearchBar({ value, onChange, search }: {
+  readonly value: string;
+  readonly onChange: (next: string) => void;
+  readonly search: ReturnType<typeof suiteListSearch> | undefined;
+}) {
   return (
     <div className="relative mx-2 mb-1 flex items-center">
       <Search aria-hidden className="pointer-events-none absolute left-3 size-4 text-muted-foreground" />
       <Input
         type="search"
+        {...search?.field}
         aria-label="Search workflows"
         placeholder="Search workflows"
         value={value}
@@ -454,6 +528,7 @@ function WorkflowsSearchBar({ value, onChange }: { readonly value: string; reado
           type="button"
           variant="ghost"
           size="icon"
+          {...search?.clear}
           aria-label="Clear search"
           className="absolute right-1 size-8 rounded-full text-muted-foreground hover:text-foreground"
           onClick={() => onChange("")}
@@ -465,14 +540,15 @@ function WorkflowsSearchBar({ value, onChange }: { readonly value: string; reado
   );
 }
 
-function AutomationDetail({ runtime, row, owner, waiting }: {
+function AutomationDetail({ runtime, row, owner, waiting, detailRef }: {
+  readonly detailRef?: RefCallback<HTMLElement>;
   readonly runtime: WorkflowsProps["runtime"];
   readonly row: WorkflowRow;
   readonly owner: number;
   readonly waiting: boolean;
 }) {
   return (
-    <div className="-mx-4 -mt-1 px-6 pt-2">
+    <div ref={detailRef} className="-mx-4 -mt-1 px-6 pt-2">
       <p className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(row)} · {statusWord(row, waiting)}</p>
       {row.line !== "" && <p className="my-3.75 leading-chat">{detailWhen(row)}</p>}
       {row.summary !== "" && <p className="my-3.75 leading-chat whitespace-pre-wrap break-words">{row.summary}</p>}
@@ -525,13 +601,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const trimmedSearch = searchQuery.trim().toLocaleLowerCase();
   const rows = useMemo(
     () => kind !== undefined && status !== undefined && snapshot !== undefined
-      ? snapshot.rows.filter((row) => {
-          if (!passes(row.kind, row.on, row.removed, kind, status)) return false;
-          if (trimmedSearch === "") return true;
-          return row.title.toLocaleLowerCase().includes(trimmedSearch)
-            || row.line.toLocaleLowerCase().includes(trimmedSearch)
-            || row.summary.toLocaleLowerCase().includes(trimmedSearch);
-        }).toSorted((one, other) => Number(other.on) - Number(one.on) || one.title.localeCompare(other.title))
+      ? visibleWorkflowRows(snapshot.rows, kind, status, trimmedSearch)
       : [],
     [snapshot, kind, status, trimmedSearch],
   );
@@ -558,10 +628,14 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const filterVisit = standalone && state?.place.tag === "ListingRows" && canDismissFilters(state) ? listReadVisit(state) : undefined;
   const bindFilterClose = (button: HTMLButtonElement | null) =>
     bindWorkflowFilterClose(button, filterVisit, readListing, screenRef, filterOpenerRef);
-  const listPainted = standalone && state && listing && !state.sheet && state.list.status === "Loaded"
+  const listPainted = state && listing && !state.sheet && state.list.status === "Loaded"
     && snapshot?.rows.length === state.count ? listReadVisit(state) : undefined;
-  const rowVisit = useMemo(() => listPainted === undefined ? undefined : { stamp: listPainted, source: rowsSnapshot, rows },
-    [listPainted, rowsSnapshot, rows]);
+  const rowVisit = useMemo(() => !standalone || listPainted === undefined ? undefined : { stamp: listPainted, source: rowsSnapshot, rows, searchQuery },
+    [standalone, listPainted, rowsSnapshot, rows, searchQuery]);
+  const search = rowVisit && suiteListSearch({
+    layer: "workflows-list", visit: rowVisit, query: searchQuery, change: setSearchQuery,
+    current: () => readListing() === state && runtime.runSync(Rows).snapshot() === rowsSnapshot,
+  });
   const read = (source: RefreshSource) => {
     const proposed = proposedReadRef.current?.source === source ? proposedReadRef.current : undefined;
     proposedReadRef.current = undefined;
@@ -595,23 +669,18 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     screenRef, addRef, clockOpenerRef,
   });
   // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  const detailRef = standalone && selected?.kind === "Routine" && state?.list.status === "Loaded" && !state.sheet && !editingWorkflow
-    && seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
-    && !definitionSnapshot.toggling.has(selected.number) ? setDetailPane : undefined;
-  const detail = detailRef !== undefined && detailPane !== null;
-  const bindDetailBack = (button: HTMLButtonElement | null) => {
-    if (!button || !state || !detailPane || !detail) return;
-    return suiteScreenDestination(button, () => {
-      const frame = screenRef.current;
-      if (!frame?.contains(button) || !frame.contains(detailPane) || detailPane.querySelector("form")
-        || readListing() !== state || runtime.runSync(Rows).snapshot() !== rowsSnapshot
-        || runtime.runSync(DefinitionWords).snapshot() !== definitionSnapshot) return undefined;
-      const expected = listReadVisit(closePlace(state));
-      return (anchor) => anchor === frame && screenRef.current === frame && !detailPane.isConnected
-        && frame.dataset.alphaWorkflowsRead === expected && listReadVisit(readListing()) === expected
-        && runtime.runSync(Rows).snapshot() === rowsSnapshot;
-    }, seen);
-  };
+  const idle = state !== undefined && !state.sheet && !editingWorkflow && !editingAutomation && !automations?.reviewing && !clockState?.open;
+  const detailRef = idle && selected && state.list.status === "Loaded" && !isWaiting(selected) && !definitionSnapshot.toggling.has(selected.number)
+    && (selected.kind === "Routine"
+      ? seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
+      : !standalone) ? setDetailPane : undefined;
+  const source = place?.tag === "ListingDetail" ? detailRef && detailPane
+    : place?.tag === "ListingDigests" ? digest.backVisit
+    : place?.tag === "ListingAdd" && (state?.list.status === "Loaded" || owner === 0) ? addLayer : undefined;
+  const detail = standalone && detailRef !== undefined && detailPane !== null;
+  const { openAddRef, bindDetailBack, screenBack } = useWorkflowBack({
+    runtime, state, source: idle ? source : undefined, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot,
+  });
   const layer = listing ? "workflows-list" : detail ? "workflows-detail" : place?.tag === "ListingAdd" && !editingAutomation
     ? editingWorkflow ? "workflows-step-draft" : addLayer : digest.layer;
   const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer || detail ? "workflows-list" : undefined;
@@ -623,10 +692,10 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       data-alpha-suite-ready={digest.ticket}
       data-alpha-suite-describe={digest.layer !== undefined || detail ? "" : undefined}
       leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
-        ref={detail ? bindDetailBack : digest.backRef} />}
+        screenBack={listing ? undefined : screenBack} ref={detail ? bindDetailBack : digest.backRef} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
-      {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-suite-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
+      {place?.tag === "ListingRows" && <Button ref={openAddRef} variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-suite-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
       {selected?.kind === "Prompt" && state && <AutomationPower runtime={runtime} row={selected} owner={state.owner} />}
       {selected?.kind === "Routine" && state && !editingWorkflow && <WorkflowPower runtime={runtime} row={selected} owner={state.owner} />}
     </>} {...(selected?.kind === "Routine" ? { titleControl: <span className="grow" /> } : {})}>
@@ -639,7 +708,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
               ? () => dispatch({ type: "openRow", row: waitingRows[0].number }) : undefined}
           />
         )}
-        {state.owner > 0 && <WorkflowsSearchBar value={searchQuery} onChange={setSearchQuery} />}
+        {state.owner > 0 && <WorkflowsSearchBar search={search} value={searchQuery} onChange={setSearchQuery} />}
         <div className="mx-2 flex min-h-12 items-center justify-between gap-3">
           <Button ref={filterOpenerRef} variant="ghost" className="h-12 min-w-0 gap-1.5 rounded-lg px-0 text-sm font-normal" aria-label="Filter workflows"
             aria-haspopup="dialog" data-alpha-suite-control="workflows-filters" disabled={!can(filter)} onClick={() => dispatch(filter)}>
@@ -668,7 +737,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
             icon={<Workflow />}
             title={!state.complete ? "Couldn’t load" : trimmedSearch !== "" ? "No matches" : state.status === "Removed" ? "No removed workflows" : state.kind === "AllKinds" && state.status === "AnyStatus" ? "No workflows" : "No matches"}
           >
-            {trimmedSearch !== "" ? <Button variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
+            {trimmedSearch !== "" ? <Button {...search?.clear} variant="secondary" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>
               : state.complete && state.kind === "AllKinds" && state.status === "AnyStatus" && can(add)
                 ? <Button size="sm" onClick={() => dispatch(add)}>Create workflow</Button> : null}
           </EmptyState>
@@ -724,7 +793,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
                 offered={ready && state.list.status === "Loaded" && !definitionSnapshot.toggling.has(selected.number)
                   && seen?.row === selected.number && seen.version === version && seen.workflow.id === selected.id
                   && !seen.workflow.hostedDigest} />} />
-          : <AutomationDetail runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
+          : <AutomationDetail detailRef={detailRef} runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
     </Screen>
   );
   return (

@@ -1,14 +1,21 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Process
+import android.os.SystemClock
+import android.provider.MediaStore
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.UUID
-import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class UriGrantMode {
     READ,
@@ -112,6 +119,118 @@ object AlphaIntentUriGrants {
             data = uri
         }
         return attachReadUri(intent, uri, label)
+    }
+
+    fun isChatSource(source: String?): Boolean = when (source?.trim()) {
+        "ai.alphacompute.os.overlay", "ai.alphacompute.native.assistant" -> true
+        else -> false
+    }
+
+    fun isSavedScreenshot(packageName: String, intent: Intent) =
+        intent.component == ComponentName(packageName, "$packageName.AlphaSavedScreenshot")
+
+    fun canReadSharedMedia(context: Context, intent: Intent, attachments: List<String>): Boolean =
+        attachments.all { raw ->
+            val uri = Uri.parse(raw)
+            if (uri.authority?.substringAfterLast('@') != MediaStore.AUTHORITY) return@all true
+            val clip = intent.clipData
+            intent.flags and FLAG_READ != 0 && intent.flags and Intent.FLAG_GRANT_PREFIX_URI_PERMISSION == 0 &&
+                (uri == intent.data || clip != null && (0 until clip.itemCount).any { clip.getItemAt(it).uri == uri }) &&
+                hasMediaGrant(context, uri)
+        }
+
+    private fun hasMediaGrant(context: Context, uri: Uri): Boolean =
+        uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority == MediaStore.AUTHORITY && uri.pathSegments.isNotEmpty() &&
+            runCatching {
+                context.checkUriPermission(uri, Process.myPid(), Process.myUid(), FLAG_READ) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    class SavedScreenshots(private val capacity: Int) {
+        private val images = LinkedHashSet<Uri>()
+        private var session: ResidentSession? = null
+        private var startup: ResidentSessions.FirstOwner? = null
+        private var startedAt = 0L
+
+        val pending get() = images.isNotEmpty()
+
+        fun offer(
+            context: Context,
+            intent: Intent,
+            owner: ResidentSession?,
+            firstOwner: ResidentSessions.FirstOwner?,
+            attached: List<String?>,
+            now: Long,
+        ): Boolean {
+            val source = intent.getStringExtra(AlphaBinderContract.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
+            val grantFlags = FLAG_READ_WRITE or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            if (!isSavedScreenshot(context.packageName, intent) || intent.action != AlphaBinderContract.ACTION_ADD_SCREENSHOT_TO_CHAT ||
+                intent.type != "image/png" || intent.flags and grantFlags != FLAG_READ ||
+                intent.hasExtra(Intent.EXTRA_TEXT) || source.isNullOrBlank() || isChatSource(source) ||
+                isChatSource(intent.getStringExtra("alpha.screenshot.sourcePackage")) ||
+                isChatSource(intent.getStringExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE))
+            ) return false
+            val uri = intent.data ?: return false
+            val clip = intent.clipData ?: return false
+            if (clip.itemCount != 1 || clip.getItemAt(0).uri != uri ||
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) != uri ||
+                !hasMediaGrant(context, uri)
+            ) return false
+            if (pending && owner !== session) return false
+            if (!pending && owner == null && firstOwner?.retired != false) return false
+            if (uri in images || uri.toString() in attached) return true
+            if (images.size + attached.size >= capacity) return false
+            if (!pending) {
+                session = owner
+                startup = firstOwner.takeIf { owner == null }
+                startedAt = now
+            }
+            images += uri
+            return true
+        }
+
+        fun expire(now: Long): Boolean {
+            val waiting = startup ?: return false
+            if (!waiting.retired && now - startedAt in 0L until OWNER_WAIT_MS) return false
+            clear()
+            return true
+        }
+
+        suspend fun awaitExpiry(): Boolean {
+            val waiting = startup ?: return false
+            withTimeoutOrNull(OWNER_WAIT_MS) { waiting.awaitRetirement() }
+            return startup === waiting && expire(SystemClock.elapsedRealtime())
+        }
+
+        fun next(context: Context, owner: ResidentSession, now: Long): Uri? {
+            if (!pending || expire(now)) return null
+            if (startup?.admits(owner) == true) {
+                session = owner
+                startup = null
+            }
+            if (session !== owner || !hasMediaGrant(context, images.first())) {
+                clear()
+                return null
+            }
+            return images.first()
+        }
+
+        fun finish(uri: Uri, owner: ResidentSession?): Boolean {
+            if (owner == null || owner !== session || images.firstOrNull() !== uri) return false
+            images.remove(uri)
+            if (!pending) clear()
+            return true
+        }
+
+        fun clear() {
+            images.clear()
+            session = null
+            startup = null
+        }
+
+        companion object {
+            const val OWNER_WAIT_MS = 20_000L
+        }
     }
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"

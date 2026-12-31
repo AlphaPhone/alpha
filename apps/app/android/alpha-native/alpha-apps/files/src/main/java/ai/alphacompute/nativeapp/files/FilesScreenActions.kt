@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 internal const val FILES_SEARCH_LABEL = "Search files"
 internal const val FILES_OPEN_SAF_LABEL = "Pick document"
 internal const val FILES_SCAN_DOCUMENT_LABEL = "Scan document"
+internal const val FILES_OPEN_DOCUMENT_LABEL = "Open a file"
 internal const val FILES_UP_FOLDER_LABEL = "Parent folder"
 internal const val FILES_BROWSE_STORAGE_LABEL = "Browse storage"
 internal const val FILES_NEW_FOLDER_LABEL = "New folder"
@@ -26,6 +27,8 @@ internal const val FILES_OPTIONS_LABEL = "Files options"
 internal const val FILES_SELECT_LABEL = "Select"
 internal const val FILES_SELECT_ALL_LABEL = "Select all"
 internal const val FILES_CANCEL_SELECTION_LABEL = "Cancel selection"
+internal const val FILES_SELECTION_BAR = "files-selection-bar"
+internal const val FILES_SELECTION_STATUS = "files-selection-status"
 internal const val FILES_FILTER_LABEL = "Filter files"
 internal const val FILES_CLEAR_FILTER_LABEL = "Clear filter"
 internal const val FILES_CLOSE_FILTER_LABEL = "Close filter"
@@ -54,7 +57,10 @@ internal enum class FilesRow(private val prefix: String) {
     FOLDER("Open folder in position "),
     PDF("Open PDF in position "),
     IMAGE("Open image in position "),
-    TEXT("Open text in position ");
+    TEXT("Open text in position "),
+    ITEM("Toggle item in position ");
+
+    fun label(index: Int): String? = if (index + 1 in screenRowPositions) prefix + (index + 1) else null
 
     companion object {
         fun position(label: String): Int? {
@@ -74,11 +80,6 @@ internal enum class FilesRow(private val prefix: String) {
                 entry.isListedText -> TEXT
                 else -> null
             }
-        }
-
-        fun label(entry: FileEntry, index: Int): String? {
-            if (index + 1 !in screenRowPositions) return null
-            return forEntry(entry)?.let { it.prefix + (index + 1) }
         }
     }
 }
@@ -146,6 +147,7 @@ internal class FilesScreenHandlers(
     val closePreview: () -> Unit,
     val stepPage: (Int) -> Boolean,
     val scanDocument: () -> Boolean,
+    val openDocument: () -> Boolean,
     val reviewDelete: suspend (FileEntry) -> Unit,
     val newFolder: () -> Unit,
 )
@@ -158,12 +160,43 @@ private fun FilesUiState.volumeRootListing(): Boolean =
                 row.path == "$rootPath/${row.name}"
         }
 
-private fun FilesUiState.selectionFolder(): Boolean =
+private fun FilesUiState.selectionListing(): Boolean =
     hasAllFilesAccess && !isOpenDocumentMode && !isHomeScreen && section == FilesSection.BROWSE &&
-        listing == FilesListing.READY && !showsFilter && kindFilter == null && !hasOwnerDialog &&
-        selectedInfoEntry == null && previewState == null && entries.isNotEmpty() &&
+        listing == FilesListing.READY && !showsFilter && kindFilter == null && previewState == null && entries.isNotEmpty() &&
         (FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null || volumeRootListing()) &&
         currentDirectoryPath.split('/').none { it == "." || it == ".." }
+
+private fun FilesUiState.isLocalChild(entry: FileEntry): Boolean =
+    entry.uriString == null && !entry.isMediaStore && entry.trashOrigin == null && entry.trashRevision == null &&
+        entry.name.isNotEmpty() && '/' !in entry.name && entry.name != "." && entry.name != ".." &&
+        entry.path == "$currentDirectoryPath/${entry.name}"
+
+internal fun FilesUiState.singleListedSelection(): FileEntry? {
+    val entry = selection?.singleOrNull() ?: return null
+    return entry.takeIf { menu == null && selectionListing() && isLocalChild(entry) && entries.any { it === entry } }
+}
+
+internal fun FilesUiState.rowLabel(entry: FileEntry, index: Int): String? {
+    if (selection == null) return FilesRow.forEntry(entry)?.label(index)
+    if (currentDirectoryPath == rootPath || !canChooseFiles || menu != null || !selectionListing() || !isLocalChild(entry)) return null
+    return FilesRow.ITEM.label(index)
+}
+
+private fun FilesScreenFrame.visibleRows(): List<Pair<String, FileEntry>> {
+    val positions = visible.mapNotNull { FilesRow.position(it) }.toSortedSet()
+    if (positions.isEmpty()) return emptyList()
+    val entries = state.selectionEntries
+    return positions.mapNotNull { position ->
+        val entry = entries.getOrNull(position - 1) ?: return@mapNotNull null
+        val label = state.rowLabel(entry, position - 1) ?: return@mapNotNull null
+        if (label in visible) label to entry else null
+    }
+}
+
+private fun FilesUiState.sameSelectionListing(before: FilesUiState) =
+    selectionListing() && menu == null && currentDirectoryPath == before.currentDirectoryPath &&
+        rootPath == before.rootPath && entries === before.entries && sortField == before.sortField &&
+        sortDirection == before.sortDirection && layoutMode == before.layoutMode
 
 internal fun FilesStore.filesScreenSurface(
     frame: FilesScreenFrame,
@@ -178,6 +211,11 @@ internal fun FilesStore.filesScreenSurface(
     val controls = mutableListOf<ScreenControl>()
     val preview = state.previewState
     val info = state.selectedInfoEntry
+    val draft = state.nameDraft
+    val selected = state.singleListedSelection()
+    if (state.selection != null && (state.menu != null || (info != null && info !== selected) ||
+        (draft != null && (draft !is RenameDraft || draft.entry !== selected)))
+    ) return null
     fun button(label: String, action: suspend () -> Boolean?) {
         if (label in frame.visible) controls.add(ScreenControl.Button(label, action))
     }
@@ -225,8 +263,19 @@ internal fun FilesStore.filesScreenSurface(
                 }
         }
     }
+    // spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"
+    suspend fun changeSelectedItem(action: () -> Unit, matches: (FilesScreenFrame) -> Boolean): Boolean? {
+        if (uiState.value !== state) return false
+        action()
+        val expected = uiState.value
+        return confirm {
+            it.visit === frame.visit && it.state === expected && expected.sameSelectionListing(state) &&
+                expected.selection === state.selection && matches(it)
+        }
+    }
     // spec/app/files/index.md, "Story: Change my files"
     suspend fun changeName(action: () -> Unit, matches: (FilesScreenFrame) -> Boolean): Boolean? {
+        if (selected != null) return changeSelectedItem(action, matches)
         if (preview?.entry?.previewIdentity == null) {
             action()
             return confirm(matches)
@@ -243,10 +292,12 @@ internal fun FilesStore.filesScreenSurface(
         if (!entry.canWrite) return
         if (preview !is QuickPreviewState.Text) button(FILES_RENAME_LABEL) {
             changeName({ openRenameDialog(entry) }) {
-                (it.state.nameDraft as? RenameDraft)?.entry === entry && FILES_RENAME_LABEL in it.visible
+                val opened = it.state.nameDraft
+                opened is RenameDraft && opened.entry === entry && FILES_RENAME_LABEL in it.visible &&
+                    (selected == null || (opened.listing?.matches(it.state) == true && FILES_NAME_LABEL in it.visible))
             }
         }
-        button(FILES_DELETE_LABEL) {
+        if (selected == null) button(FILES_DELETE_LABEL) {
             handlers.reviewDelete(entry)
             if (uiState.value.deleteTarget !== entry) false
             else confirm { it.state.deleteTarget === entry && FILES_DELETE_LABEL in it.visible }
@@ -257,25 +308,37 @@ internal fun FilesStore.filesScreenSurface(
         button(label) {
             if (uiState.value !== state || !select()) return@button false
             val expected = uiState.value
-            val selected = marked()
-            val target = if (selected == null) FILES_OPTIONS_LABEL else FILES_CANCEL_SELECTION_LABEL
+            val selection = marked()
+            val target = if (selection == null) FILES_OPTIONS_LABEL else FILES_CANCEL_SELECTION_LABEL
             confirm { drawn ->
-                drawn.visit === frame.visit && drawn.state === expected && expected.selectionFolder() &&
-                    expected.currentDirectoryPath == state.currentDirectoryPath && expected.rootPath == state.rootPath &&
-                    expected.entries === state.entries && expected.sortField == state.sortField &&
-                    expected.sortDirection == state.sortDirection && expected.layoutMode == state.layoutMode &&
-                    expected.menu == null && expected.selection == selected && target in drawn.visible
+                drawn.visit === frame.visit && drawn.state === expected && expected.sameSelectionListing(state) &&
+                    !expected.hasOwnerDialog && expected.selectedInfoEntry == null && expected.selection == selection &&
+                    target in drawn.visible && (FilesRow.position(label) == null || label in drawn.visible)
             }
         }
     }
 
-    val draft = state.nameDraft
     val layer = when {
-        state.selection != null -> {
-            if (!state.selectionFolder() || state.menu != null || FILES_CANCEL_SELECTION_LABEL !in frame.visible) return null
+        state.controlGroup === FilesControlGroup.SELECTION -> {
+            if (!state.selectionListing() || FILES_CANCEL_SELECTION_LABEL !in frame.visible) return null
             selectionChange(FILES_CANCEL_SELECTION_LABEL, ::cancelSelection) { null }
             if (state.currentDirectoryPath != state.rootPath && state.canSelectAll) {
                 selectionChange(FILES_SELECT_ALL_LABEL, ::selectAll) { state.entries.toSet() }
+            }
+            if (selected != null) button(FILES_DETAILS_LABEL) {
+                changeSelectedItem({ openInfo(selected) }) {
+                    it.state.selectedInfoEntry === selected && it.state.controlGroup === FilesControlGroup.INFO &&
+                        it.visible.isNotEmpty()
+                }
+            }
+            val marked = requireNotNull(state.selection)
+            if (state.currentDirectoryPath != state.rootPath) {
+                for ((label, entry) in frame.visibleRows()) {
+                    if (controls.size >= FILES_CONTROL_LIMIT) break
+                    selectionChange(label, { toggleSelection(entry) }) {
+                        if (entry in marked) marked - entry else marked + entry
+                    }
+                }
             }
             "files-selection"
         }
@@ -310,11 +373,21 @@ internal fun FilesStore.filesScreenSurface(
                     !it.state.hasOwnerDialog && when (draft) {
                         is NewFolderDraft -> listingMatches(it.state, FilesSection.BROWSE, state.currentDirectoryPath)
                         is RenameDraft -> draft.listing?.matches(it.state) == true && it.state.selectedInfoEntry == null &&
-                            it.state.menu == null && (preview == null || FILES_CLOSE_PREVIEW_LABEL in it.visible)
+                            it.state.menu == null && (preview == null || FILES_CLOSE_PREVIEW_LABEL in it.visible) &&
+                            (selected == null || FILES_CANCEL_SELECTION_LABEL in it.visible)
                     }
                 }
             }
             dialog
+        }
+        info != null && selected != null -> {
+            button(FILES_CLOSE_INFO_LABEL) {
+                changeSelectedItem(::closeInfo) {
+                    it.state.controlGroup === FilesControlGroup.SELECTION && FILES_CANCEL_SELECTION_LABEL in it.visible
+                }
+            }
+            ownerOptions(selected)
+            "files-info"
         }
         info != null -> {
             change(FILES_CLOSE_INFO_LABEL, ::closeInfo) {
@@ -375,7 +448,7 @@ internal fun FilesStore.filesScreenSurface(
             "files-preview"
         }
         state.menu == FilesMenu.LIBRARY -> {
-            if (state.canStartSelection && state.selectionFolder()) {
+            if (state.canStartSelection && state.selectionListing()) {
                 selectionChange(FILES_SELECT_LABEL, ::beginSelection) { emptySet() }
             }
             if (state.canBrowseStorage) {
@@ -399,6 +472,10 @@ internal fun FilesStore.filesScreenSurface(
                 button(FILES_SCAN_DOCUMENT_LABEL) {
                     setMenu(null)
                     handlers.scanDocument()
+                }
+                button(FILES_OPEN_DOCUMENT_LABEL) {
+                    setMenu(null)
+                    handlers.openDocument()
                 }
             } else {
                 val target = if (state.layoutMode == FilesLayoutMode.LIST) FilesLayoutMode.GRID else FilesLayoutMode.LIST
@@ -478,15 +555,8 @@ internal fun FilesStore.filesScreenSurface(
                                 it.state.listing == FilesListing.READY && !it.state.showsFilter
                         }
                     }
-                    val entries = state.visibleEntries
-                    val rows = frame.visible.mapNotNull { label ->
-                        val position = FilesRow.position(label) ?: return@mapNotNull null
-                        val entry = entries.getOrNull(position - 1) ?: return@mapNotNull null
-                        if (FilesRow.label(entry, position - 1) == label) position to label else null
-                    }
-                    for ((position, label) in rows.sortedBy { it.first }) {
+                    for ((label, entry) in frame.visibleRows()) {
                         if (controls.size >= FILES_CONTROL_LIMIT) break
-                        val entry = entries[position - 1]
                         val path = entry.path ?: continue
                         if (FilesOrganizer.parentPath(state.rootPath, path) != state.currentDirectoryPath ||
                             FilesOrganizer.normalizePath(path) != path || path.substringAfterLast('/') in setOf(".", "..")

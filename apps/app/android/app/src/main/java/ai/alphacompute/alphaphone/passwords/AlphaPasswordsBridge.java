@@ -49,7 +49,7 @@ public final class AlphaPasswordsBridge {
     private static final int MAX_KEEPALIVE_SOCKETS = 2;
     private static final int WORKER_THREADS = 6;
     private static final int SOCKET_TIMEOUT_MS = 5_000;
-    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_000;
+    private static final int KEEPALIVE_ADVERTISED_SECONDS = 3;
     private static final int TOKEN_BYTE_LENGTH = 32;
 
     /** Immutable snapshot of a started Passwords redaction bridge session. */
@@ -200,12 +200,11 @@ public final class AlphaPasswordsBridge {
         try (Socket socket = client) {
             InputStream in = new BufferedInputStream(socket.getInputStream(), 8_192);
             OutputStream out = socket.getOutputStream();
+            socket.setSoTimeout(SOCKET_TIMEOUT_MS);
             for (int handled = 0; handled < MAX_KEEPALIVE_REQUESTS; handled++) {
-                socket.setSoTimeout(handled == 0 ? SOCKET_TIMEOUT_MS : KEEPALIVE_IDLE_TIMEOUT_MS);
                 if (handled == 0 && rejectRetired(out)) return;
                 String requestLine = readAsciiLine(in, MAX_HEADER_BYTES);
                 if (requestLine == null || requestLine.isEmpty()) return;
-                socket.setSoTimeout(SOCKET_TIMEOUT_MS);
                 if (rejectRetired(out)) return;
                 String[] parts = requestLine.split(" ");
                 if (parts.length < 2) {
@@ -383,7 +382,8 @@ public final class AlphaPasswordsBridge {
             + "Content-Type: application/json; charset=utf-8\r\n"
             + "Content-Length: " + payload.length + "\r\n"
             + "Cache-Control: no-store\r\n"
-            + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
+            + (keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=" + KEEPALIVE_ADVERTISED_SECONDS : "Connection: close")
+            + "\r\n\r\n";
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         out.write(payload);
         out.flush();
