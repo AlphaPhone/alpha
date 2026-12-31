@@ -414,6 +414,7 @@ final class AlphaNativeScreen {
         new Control("button", "Ask Alpha"), new Control("button", "New tab"));
 
     record BrowserCommand(Control control, String value) {
+        private static final List<String> FIELD_PREFIXES = List.of("", "the ", "my ", "this ");
         private static final Pattern BUTTON = Pattern.compile("(?i)(?:the )?(.+?) button");
         private static final Pattern SPACING = Pattern.compile("[\\p{Z}\\p{Cc}]+");
 
@@ -421,8 +422,10 @@ final class AlphaNativeScreen {
             String normalized = SPACING.matcher(request).replaceAll(" ");
             for (var controls : BROWSER.layers().values()) {
                 for (Control control : controls) {
-                    if ("field".equals(control.role()) && (AlphaIpcContract.localDraft(normalized, control.label()) != null
-                        || AlphaIpcContract.localDraft(normalized, "the " + control.label()) != null)) return true;
+                    if (!"field".equals(control.role())) continue;
+                    for (String prefix : FIELD_PREFIXES) {
+                        if (AlphaIpcContract.localDraft(normalized, prefix + control.label()) != null) return true;
+                    }
                 }
             }
             return false;
@@ -443,17 +446,22 @@ final class AlphaNativeScreen {
                 : !"press".equals(named.kind()) || named.text() != null) return null;
             String label = named.label();
             if (label == null) return null;
-            Control target = find(label, fill);
-            if (target == null && fill && label.regionMatches(true, 0, "the ", 0, 4)) {
-                target = find(label.substring(4), true);
+            if (fill) {
+                for (String prefix : FIELD_PREFIXES) {
+                    if (!label.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
+                    Control field = find(label.substring(prefix.length()), true);
+                    if (field != null) return new BrowserCommand(field, named.text());
+                }
+                return null;
             }
-            if (target == null && !fill) {
+            Control target = find(label, false);
+            if (target == null) {
                 String plain = label.replaceFirst("[.!?]+$", "");
                 if (!plain.equals(label)) target = find(plain, false);
                 var button = BUTTON.matcher(plain);
                 if (target == null && button.matches()) target = find(button.group(1), false);
             }
-            return target == null ? null : new BrowserCommand(target, named.text());
+            return target == null ? null : new BrowserCommand(target, null);
         }
 
         private static Control find(String label, boolean fill) {
