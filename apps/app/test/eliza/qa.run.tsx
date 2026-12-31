@@ -979,6 +979,14 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         if (!posted) throw new Error("Google settings did not reach the agent");
         expect(answeredOr(posted.asked)).toHaveProperty("metadata.observation.selectedObject", { kind: "settings", id: "settings-account-google" });
       }
+      if (ccEdit) {
+        const received = posted && postedScreen(posted);
+        const recipients = received?.controls.filter(({ label }) => /^(To|Cc|Bcc)$/iu.test(label));
+        if (received?.view !== "inbox" || received.truncated || !recipients
+          || !isDeepStrictEqual(recipients.map(({ label }) => label), ["To", "Cc", "Bcc"])
+          || recipients.some(({ role, consequence, disabled, value }) => role !== "field" || consequence !== "outward" || disabled || value !== undefined)
+          || received.text.includes("@")) throw new Error("Expected the three available recipient fields with their addresses withheld");
+      }
       if (badgedMessages) {
         const received = posted && postedScreen(posted);
         expect(received?.view).toBe("home");

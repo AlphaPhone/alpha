@@ -813,7 +813,6 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       ALPHA_AI_MODE: "local",
       ALPHA_LOCAL_MODEL: "gemma-4-e2b-it-q4",
       ALPHA_LOCAL_LLM_SOCKET: localLlmSocket,
-      ELIZA_SECRET_SWAP_ENABLED: "true",
     });
     const agent = startOfflineLocalAgent(stateDir, launchFile, preload);
 

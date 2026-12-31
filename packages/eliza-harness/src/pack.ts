@@ -309,9 +309,16 @@ export async function packagedWorkflowWorker(dist = packDist) {
   return worker;
 }
 
+// spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+const decodeHost = Schema.decodeUnknownSync(Schema.Struct({
+  hostContextRevision: Schema.optional(Schema.Number),
+  views: Schema.optional(Schema.Array(Schema.Unknown)),
+  privacy: Schema.Struct({ secretSwap: Schema.Literal(true), piiSwap: Schema.Literal(true) }),
+}));
+
 /**
  * What a launch of the built pack names: the bundle, the phone's character, the policy's allowed actions and plugins (load list and product), the workflow
- * worker artifact the phone stages beside the bundle, and the host context revision and views the phone's launch carries.
+ * worker artifact the phone stages beside the bundle, and the privacy settings, host context revision and views the phone's launch carries.
  * @throws {Error} where the pack is not built
  */
 export async function builtPack() {
@@ -323,7 +330,7 @@ export async function builtPack() {
     }
   };
   const manifest = read("bundle/manifest.json") as { workflowWorkerSha256?: string };
-  const host = read("host/host.json") as { hostContextRevision?: number; views?: unknown[] };
+  const host = decodeHost(read("host/host.json"));
   const policy = read("host/policy.json") as { actions: { allowed: string[] }; plugins: { load: string[]; product?: string } };
   if (typeof manifest.workflowWorkerSha256 !== "string" || manifest.workflowWorkerSha256 === "") {
     throw new Error("the agent pack pins no workflow worker");
@@ -337,6 +344,7 @@ export async function builtPack() {
     character: read("host/character.json") as { name: string; system: string },
     policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins },
     workflowWorker,
+    privacy: host.privacy,
     ...(host.hostContextRevision === undefined ? {} : { hostContextRevision: host.hostContextRevision }),
     ...(host.views === undefined ? {} : { views: host.views }),
   };
