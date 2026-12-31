@@ -553,6 +553,7 @@ final class AlphaNativeScreen {
             "clock-timer", withButtons(CLOCK_TABS, "New timer"),
             "clock-stopwatch", withButtons(CLOCK_TABS, "Start", "Pause", "Resume", "Lap"),
             "clock-world", withButtons(CLOCK_TABS, "Add city"),
+            "clock-city-options", Set.of(new Control("heading", "City options")),
             CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
             CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
             CLOCK_SNOOZE, Set.of(CLOSE_SNOOZE),
@@ -1184,6 +1185,7 @@ final class AlphaNativeScreen {
                 boolean clockRow = clockRows != null && "button".equals(control.role()) && switch (place) {
                     case "clock-alarms" -> clockRows.addAlarm(label);
                     case "clock-timer" -> clockRows.addTimer(label);
+                    case "clock-world" -> SuiteScreenObservation.opensClockCityOptions(place, control.role(), label);
                     default -> false;
                 };
                 if ((position || clockRow || quickDay ? fields != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
