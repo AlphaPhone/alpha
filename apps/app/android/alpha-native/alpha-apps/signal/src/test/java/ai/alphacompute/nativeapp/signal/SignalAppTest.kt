@@ -1644,7 +1644,10 @@ class SignalAppTest {
 
         val listOffer = offer()
         assertEquals("signal-chats", listOffer.layer)
-        assertEquals(setOf(SIGNAL_SEARCH_LABEL, "Unread", "Groups"), listOffer.targets.map { it.label }.toSet())
+        assertEquals(
+            listOf("field" to SIGNAL_SEARCH_LABEL, "selected" to "All", "button" to "Unread", "button" to "Groups"),
+            listOffer.targets.map { it.role to it.label },
+        )
         assertFalse(listOffer.targets.any { it.label == SIGNAL_SYNC_LABEL })
         store.setOverlay(SignalOverlay.LIST_OPTIONS)
         assertNull(actions.offer(assistant, frame()))
@@ -1656,7 +1659,13 @@ class SignalAppTest {
         val unread = offer().targets.single { it.label == "Unread" }
         assertEquals(true, actions.perform(assistant, frame(), unread.id, ScreenInput.Press))
         assertEquals(SignalChatFilter.UNREAD, store.uiState.value.filter)
-        assertFalse(offer().targets.any { it.label == "Unread" })
+        val selected = offer().targets.single { it.label == "Unread" }
+        assertEquals("selected", selected.role)
+        assertEquals(false, actions.perform(assistant, frame(), selected.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frame(), selected.id, ScreenInput.Fill("Maya")))
+        visible = visible - "Unread"
+        assertFalse(offer().targets.any { it.label == "Unread" || it.role == "selected" })
+        visible = visible + "Unread"
         val all = offer().targets.single { it.label == "All" }
         assertEquals(true, actions.perform(assistant, frame(), all.id, ScreenInput.Press))
         val searchId = offer().targets.single { it.label == SIGNAL_SEARCH_LABEL }.id

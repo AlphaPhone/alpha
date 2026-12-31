@@ -397,7 +397,8 @@ const ui = {
         <button type="button" class="chip-clear" data-act="${esc(clearAct)}" aria-label="Clear ${esc(label)}"${attrStr(clearAttrs)}>${ui.icon("x", "ico-xs")}</button>
       </span>`;
     }
-    return `<button type="button" class="chip${active ? " active" : ""}" aria-pressed="${active}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${attrStr(attrs)}>${icon ? ui.icon(icon, "ico-sm") : ""}${esc(label)}</button>`;
+    const state = attrs?.role === "tab" ? "aria-selected" : "aria-pressed";
+    return `<button type="button" class="chip${active ? " active" : ""}" ${state}="${active}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${attrStr(attrs)}>${icon ? ui.icon(icon, "ico-sm") : ""}${esc(label)}</button>`;
   },
 
   switchEl({ checked = false, ariaLabel, act, attrs, disabled = false, id }) {

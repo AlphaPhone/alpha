@@ -540,7 +540,7 @@ final class AlphaNativeScreen {
                     new Control("field", "Text message"), new Control("field", "RCS message")),
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(NATIVE_SIGNAL, "Signal", Map.of(
-            SIGNAL_CHATS, withButtons(Set.of(new Control("field", "Search Signal"), CLEAR_SEARCH),
+            SIGNAL_CHATS, withTabs(Set.of(new Control("field", "Search Signal"), CLEAR_SEARCH),
                 "All", "Unread", "Groups", "Requests"),
             SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION, CLEAR_SEARCH,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
@@ -594,10 +594,8 @@ final class AlphaNativeScreen {
             Map.entry("reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
                 "15 minutes before", "30 minutes before", "1 hour before")))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
-            "telegram-chats", Set.of(TELEGRAM_SEARCH, CLEAR_SEARCH, new Control("button", "New chat"),
-                new Control("button", "Saved Messages"),
-                new Control("button", "More Telegram options"), new Control("button", "All"),
-                new Control("button", "Unread"), new Control("button", "Archived")),
+            "telegram-chats", withTabs(withButtons(Set.of(TELEGRAM_SEARCH, CLEAR_SEARCH),
+                "New chat", "Saved Messages", "More Telegram options"), "All", "Unread", "Archived"),
             "telegram-menu", Set.of(new Control("button", "Refresh")),
             "telegram-new-chat", Set.of(new Control("field", "Username (e.g. @alex)"), new Control("button", "Cancel")),
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
@@ -646,8 +644,8 @@ final class AlphaNativeScreen {
                 "Play", "Pause", "Mute", "Unmute"),
             PHOTOS_VIDEO_INFO, Set.of(new Control("button", "Close video info")))),
         new App(NATIVE_SLACK, "Slack", Map.of(
-            "slack-channels", withButtons(Set.of(new Control("field", "Search Slack"), CLEAR_SEARCH),
-                "New message", "More Slack options", "All", "Unread", "Mentions", "Channels", "Direct"),
+            "slack-channels", withTabs(withButtons(Set.of(new Control("field", "Search Slack"), CLEAR_SEARCH),
+                "New message", "More Slack options"), "All", "Unread", "Mentions", "Channels", "Direct"),
             "slack-menu", Set.of(new Control("button", "Refresh")),
             "slack-new-dm", Set.of(new Control("field", "Find a person"), new Control("button", "Close")),
             "slack-conversation", withButtons(Set.of(SLACK_MESSAGE), "Back to channels", "Open thread"),
@@ -733,6 +731,12 @@ final class AlphaNativeScreen {
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
         var extended = new HashSet<>(controls);
         for (String label : labels) extended.add(new Control("button", label));
+        return Set.copyOf(extended);
+    }
+
+    private static Set<Control> withTabs(Set<Control> controls, String... labels) {
+        var extended = new HashSet<>(controls);
+        for (String label : labels) extended.add(new Control("tab", label));
         return Set.copyOf(extended);
     }
 
@@ -1039,6 +1043,7 @@ final class AlphaNativeScreen {
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
             Set<Set<String>> selectedGroups = new HashSet<>();
+            boolean hasSelectedTab = false;
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             var clockRows = NATIVE_CLOCK.equals(activity) ? new SuiteScreenObservation.ClockRows() : null;
@@ -1124,10 +1129,15 @@ final class AlphaNativeScreen {
                 }
                 boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
-                if (group != null || workflowChoice) {
+                var tab = new Control("tab", label);
+                boolean isTab = app.layers().getOrDefault(place, Set.of()).contains(tab);
+                if (group != null || workflowChoice || isTab) {
                     boolean selected = "selected".equals(extras.get("role"));
                     if (fields != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
-                    if (group != null) {
+                    if (isTab) {
+                        if (selected && hasSelectedTab) return null;
+                        hasSelectedTab |= selected;
+                    } else if (group != null) {
                         if (selected && !selectedGroups.add(group)) return null;
                     } else if (WORKFLOW_STATUS.contains(label)) {
                         if (selected && workflowStatusSelected) return null;
@@ -1137,7 +1147,7 @@ final class AlphaNativeScreen {
                         if (workflowType != null) return null;
                         workflowType = label;
                     }
-                    var option = new Control("option", label);
+                    var option = isTab ? tab : new Control("option", label);
                     var offered = selected ? new OfferedAction(null, null, null, null, false, "selected")
                         : new OfferedAction(action, null, null, consequence(app, place, option), false, null);
                     if (byControl.put(option, offered) != null) return null;

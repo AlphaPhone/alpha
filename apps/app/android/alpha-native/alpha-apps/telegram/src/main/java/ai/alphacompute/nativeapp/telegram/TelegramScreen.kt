@@ -154,6 +154,7 @@ internal fun TelegramScreen(
     onStartQr: () -> Unit,
     onBackToPhone: () -> Unit,
     onFilterChange: (TelegramChatFilter) -> Unit,
+    filterTabs: ScreenPlacements<TelegramChatFilter>,
     onSearchChange: (String) -> Unit,
     savedRows: ScreenPlacements<String>,
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
@@ -284,6 +285,7 @@ internal fun TelegramScreen(
                 uiState = uiState,
                 mediaLoader = mediaLoader,
                 onFilterChange = onFilterChange,
+                filterTabs = filterTabs,
                 onSearchChange = onSearchChange,
                 onSearchPlaced = onSearchPlaced,
                 savedRows = savedRows,
@@ -907,6 +909,7 @@ private fun TelegramChatsListScreen(
     uiState: TelegramUiState,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onFilterChange: (TelegramChatFilter) -> Unit,
+    filterTabs: ScreenPlacements<TelegramChatFilter>,
     onSearchChange: (String) -> Unit,
     savedRows: ScreenPlacements<String>,
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
@@ -1003,6 +1006,7 @@ private fun TelegramChatsListScreen(
                     labelOf = { it.label },
                     badgeOf = { f -> if (f == TelegramChatFilter.UNREAD) unreadChats else 0 },
                     onSelect = onFilterChange,
+                    itemModifier = { Modifier.screenPlacement(filterTabs, uiState.filter, it.label) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }

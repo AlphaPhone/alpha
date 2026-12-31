@@ -907,7 +907,7 @@ ${P.nativeSuite ? "" : `      <button type="button" class="icon-btn" data-act="s
     ${P.nativeSuite || sig.searchOpen ? `<div class="search-wrap" style="margin:8px 14px 4px"><span class="search-ico" aria-hidden="true">${icon("search", "ico-sm")}</span><input class="search-input" type="search" placeholder="Search Signal" aria-label="Search Signal" value="${esc(sig.searchQuery)}" data-input="sig-search" data-proto-id="signal-search-input"${signalControl(sig, controls && "Search Signal")} />${signalClearSearch(controls, sig.searchQuery)}</div>` : ""}
 
     <div class="sig-filter-bar" role="tablist" aria-label="Filter Signal chats" data-proto-id="signal-filter-tabs">
-      ${filterTabs.map(([k, label, count]) => `<button type="button" class="sig-filter-tab ${sig.filter === k ? "active" : ""}" role="tab" aria-selected="${sig.filter === k}" data-act="sig-filter" data-filter="${k}" data-proto-id="signal-filter-${k}"${signalControl(sig, controls && sig.filter !== k && label)}>
+      ${filterTabs.map(([k, label, count]) => `<button type="button" class="sig-filter-tab ${sig.filter === k ? "active" : ""}" role="tab" aria-selected="${sig.filter === k}" data-act="sig-filter" data-filter="${k}" data-proto-id="signal-filter-${k}"${signalControl(sig, controls && label)}>
         ${esc(label)}${count > 0 ? `<span class="sig-count-pill">${count}</span>` : ""}
       </button>`).join("")}
     </div>
