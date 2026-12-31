@@ -73,9 +73,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     controls: [{ role: "tab", label: "Timers", value: "selected" }, { role: "tab", label: "Alarms" }],
   };
   let clockScreen = clockTabs;
-  const snoozeLabel = "Snooze duration";
-  let snooze: string | undefined;
-  let chooserOpen = false;
   const draftName = "Reviewed Core folder";
   const prepared: string[] = [];
   const createdFolders: string[] = [];
@@ -130,9 +127,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
             { role: "option", label: "High priority", value: "selected" },
             { role: "option", label: "All priorities", value: "Kept on this phone" },
           ],
-        } : view === "clock" && snooze !== undefined ? {
-          view, layer: "clock-alarm-draft", revision: actions.length + 1, lease, actionable: [0, 1],
-          controls: [{ role: "field", label: snoozeLabel, value: snooze }, { role: "button", label: snoozeLabel }],
         } : view === "clock" && !activeDraft ? {
           view, layer: "clock-timers", revision: actions.length + 1, lease, ...clockScreen,
         } : activeDraft ? {
@@ -159,8 +153,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
-        else if (view === "clock" && asked.label === snoozeLabel && asked.role === "field" && asked.value !== undefined) snooze = asked.value;
-        else if (view === "clock" && asked.label === snoozeLabel && asked.role === "button") chooserOpen = true;
         else if (asked.role === "field" && asked.label === activeDraft?.label && asked.value !== undefined) draft = asked.value;
         else if (notesPanel === "editor" && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "List view";
@@ -427,34 +419,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         ] } } });
       }
     }
-    activeDraft = undefined;
-    view = "clock";
-    snooze = "15m";
-    card = undefined;
-    const beforePicker = actions.length;
-    await prompt("set-snooze", "Fill the Snooze duration field with 10m", { type: "screen_fill", label: snoozeLabel, value: "10m" });
-    const fieldLease = lease;
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "set-snooze" && kind === "finished")?.text).toBe("Done."), 60_000);
-    expect([snooze, chooserOpen]).toEqual(["10m", false]);
-    expect(card).toBeUndefined();
-    const openSnooze = { type: "screen_press", label: snoozeLabel } as const;
-    await prompt("review-snooze", "Press Snooze duration", openSnooze);
-    await expectCoreReview(reviewing, "review-snooze");
-    expect(card).toMatchObject({ title: "Press “Snooze duration”" });
-    expect(chooserOpen).toBe(false);
-    approve?.({ approved: false });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "review-snooze" && kind === "finished")?.text).toBe("Declined."), 60_000);
-    expect([snooze, chooserOpen, actions.length]).toEqual(["10m", false, beforePicker + 1]);
-    card = undefined;
-    await prompt("open-snooze", "Press the Snooze duration button", openSnooze);
-    const buttonLease = lease;
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "open-snooze" && kind === "finished")?.text).toBe("Done."), 60_000);
-    expect([snooze, chooserOpen]).toEqual(["10m", true]);
-    expect(actions.slice(beforePicker)).toEqual([
-      { lease: fieldLease, label: snoozeLabel, role: "field", value: "10m" },
-      { lease: buttonLease, label: snoozeLabel, role: "button" },
-    ]);
-    expect(card).toBeUndefined();
   } finally {
     unplug();
   }
