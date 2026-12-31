@@ -913,20 +913,25 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     public void ownedScreenKeepsTheQuoteAndConsumesTheForkOnThisTurnEvenOnPreflightFallback() throws Exception {
         var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes")
             .put("controls", new JSONArray().put(new JSONObject().put("role", "button").put("label", "Edit"))));
-        AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
-            new AlphaNativeScreen.Description(metadata, "Notes", current));
         String expected = "[Prior conversation context]\nEarlier\n[/Prior conversation context]\n\n"
             + "[Replying to]\nQuoted\n[/Replying to]\n\nExplain";
-        for (boolean refused : List.of(false, true)) {
+        enum Outcome { FINISHED, UNAVAILABLE, EXPIRED_BEFORE_SEND }
+        for (var outcome : Outcome.values()) {
+            boolean refused = outcome != Outcome.FINISHED;
+            var visible = new AtomicBoolean(true);
+            AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+                new AlphaNativeScreen.Description(metadata, "Notes", () -> current.getAsBoolean() && visible.get()));
             var requests = new CopyOnWriteArrayList<JSONObject>();
             var handed = new CopyOnWriteArrayList<String>();
             var channel = newTestChannel("Ordinary", requests);
             var listener = new RecordingListener();
             assertTrue(channel.open(1, "owned-quote", Path.of("/tmp/owned-quote.sock")));
-            try (var client = new AlphaOverlayChatClient(app, listener)) {
+            var owner = new AlphaAgentService.Session(1L, "owner");
+            try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, () -> owner)) {
                 client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
                     handed.add(turn.input().optString("text"));
+                    if (outcome == Outcome.EXPIRED_BEFORE_SEND) visible.set(false);
                     turn.end(refused ? AlphaCoreScreenTurn.End.UNAVAILABLE : AlphaCoreScreenTurn.End.FINISHED, "Owned");
                 }, () -> null);
                 client.resetConversationForFork("Earlier");
@@ -939,6 +944,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 if (refused) {
                     assertEquals(expected, requests.get(0).getString("text"));
                     assertEquals("Quoted", requests.get(0).getJSONObject("metadata").getString("quote"));
+                    assertEquals(visible.get(), requests.get(0).getJSONObject("metadata").has("screen"));
                 }
                 var next = new CountDownLatch(1);
                 listener.nextSettled.set(next);

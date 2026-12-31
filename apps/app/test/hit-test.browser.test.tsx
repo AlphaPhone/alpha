@@ -11967,6 +11967,9 @@ describe("Browser hit-test", () => {
     await actThin("Menu");
     const blankMenu = suiteOffer();
     expect(blankMenu?.controls.map(({ label }) => label)).toEqual(["Close menu", "New tab", libraryLabel]);
+    const menuRead = screenReadCommand("What menu is in front?", screenShown("browser", 1, false, true, false));
+    if (!menuRead) throw new Error("Expected a local Browser menu reply");
+    expect(screenReadReply(menuRead, true)).toBe("Browser menu is open.");
     const clippedLibrary = blankMenu?.controls.find(({ label }) => label === libraryLabel)?.id;
     expect(clippedLibrary).toBeTypeOf("string");
     const scrollPanel = menuPanel.element();
@@ -11987,6 +11990,7 @@ describe("Browser hit-test", () => {
     await expect.element(menuPanel).not.toBeInTheDocument();
     await menu.click();
     await expect.element(menuPanel).toBeVisible();
+    expect(screenReadReply(menuRead, true)).not.toContain("Browser menu");
     expect(suiteBridge()?.perform(earlierLibrary ?? "")).toBe("refused");
     await actThin("Close menu");
     await expect.element(field).toHaveValue("private local draft");

@@ -1052,7 +1052,15 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(change, "keep this", field.getText().toString());
                 assertTrue(change, overlay.isRootVisible());
             }
-            var image = new AlphaOverlayAttachments.AttachmentItem("saved-1", "First.png", "image/png", "AQ==", true);
+            var pixels = Bitmap.createBitmap(540, 960, Bitmap.Config.ARGB_8888);
+            var bytes = new java.io.ByteArrayOutputStream();
+            try {
+                assertTrue(pixels.compress(Bitmap.CompressFormat.JPEG, 85, bytes));
+            } finally {
+                pixels.recycle();
+            }
+            var image = AlphaOverlayAttachments.fromJpegBytes(bytes.toByteArray(), "First.jpg");
+            assertNotNull(image);
             var other = new AlphaOverlayAttachments.AttachmentItem("saved-2", "Second.png", "image/png", "Ag==", true);
             var receipts = new ArrayList<Integer>();
             Runnable attached = () -> receipts.add(overlay.pendingAttachmentCount());
@@ -1075,9 +1083,16 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(send.isEnabled());
             assertTrue(receipts.isEmpty());
             field.append(" and this");
+            field.setSelection(5, 9);
+            boolean focused = field.hasFocus();
             first.accept(image);
             assertEquals(List.of(2), receipts);
             assertFalse(send.isEnabled());
+            LinearLayout row = getField(overlay, "pendingAttachmentsRow");
+            var buttons = new ArrayList<View>();
+            row.findViewsWithText(buttons, "Remove " + image.name(), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            assertEquals(1, buttons.size());
+            View remove = buttons.get(0);
             next.accept(other);
             assertEquals(List.of(2, 3), receipts);
             assertTrue(send.isEnabled());
@@ -1093,6 +1108,21 @@ public final class AlphaFloatingOverlayControllerTest {
             List<AlphaOverlayAttachments.AttachmentItem> files = getField(overlay, "pendingAttachments");
             assertEquals(List.of(image, other), files.subList(1, files.size()));
             assertEquals(3, overlay.pendingAttachmentCount());
+            var original = files.get(0);
+            assertTrue(remove.performClick());
+            assertEquals(List.of(original, other), files);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            var again = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), source.packageName, attached);
+            assertNotNull(again);
+            again.accept(image);
+            remove.performClick();
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertEquals(List.of(original, other, image), files);
+            assertEquals("keep this and this", field.getText().toString());
+            assertEquals(5, field.getSelectionStart());
+            assertEquals(9, field.getSelectionEnd());
+            assertEquals(focused, field.hasFocus());
+            assertTrue(send.isEnabled());
         } finally {
             overlay.detachFallbackService(app);
             handler.idleFor(java.time.Duration.ofMillis(32));
@@ -2772,6 +2802,9 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void readsNativeBrowserControlsOnlyOnTheirMountedLayer() throws Exception {
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are visible", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which menu is open?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What menu is in front right now?", false));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Which menu is open and press Library", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which fields are visible?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What fields can I edit on this screen?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields", true));
@@ -4137,6 +4170,10 @@ public final class AlphaFloatingOverlayControllerTest {
             var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", entry.getValue(), "button", label)), 1);
             assertEquals(Set.of(offer.layer()), press.layers());
             assertTrue(offer.actions().containsKey(press.control()));
+            assertEquals(press, AlphaNativeScreen.AssistantCommand.parse("Please tap " + label + " in the Assistant app"));
+            assertEquals(press, AlphaNativeScreen.AssistantCommand.parse("Click " + label + " in the Assistant app"));
+            assertNull(AlphaNativeScreen.AssistantCommand.parse("Tap " + label + " on the Ask Alpha sheet"));
+            assertNull(AlphaNativeScreen.AssistantCommand.parse("Tap " + label + " in the Assistant app and press Send"));
             assertNull(AlphaNativeScreen.AssistantCommand.parse("Press " + label));
         }
         var field = nativeAction("assistant", "assistant-search", "field", "Search messages");
@@ -5041,6 +5078,8 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(resting.contains("See screen is on."));
                 submit.accept("Press Talk" + onSheet);
                 submit.accept("Press Send" + onSheet);
+                submit.accept("Please tap Talk" + onSheet);
+                submit.accept("Click Send" + onSheet);
                 assertEquals(afterRecognition, voiceCalls.size());
 
                 View expand = root.findViewById(R.id.alpha_overlay_expand);
@@ -5059,6 +5098,10 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(expanded.contains("Close attachments"));
                 assertFalse(expanded.contains("Add attachment"));
                 submit.accept("Press Close attachments" + onSheet);
+                assertFalse(panel.isShown());
+                submit.accept("Please tap Add attachment" + onSheet);
+                assertTrue(panel.isShown());
+                submit.accept("Click Close attachments" + onSheet);
                 assertFalse(panel.isShown());
                 keepPrivate.accept("Press Search" + onSheet);
                 keepPrivate.accept("Press New chat" + onSheet);

@@ -779,8 +779,10 @@ it.each(accountBuilds)('Keeps Back with the front Browser layer and selected tab
   const article = control("browser-article");
   expect(await article.innerText()).toContain("Vibestack Documentation");
   await control("br-menu-btn").click();
+  expect((await ask("Which menu is open?")).trim()).toBe("Browser menu is open.");
   await back();
   expect(await control("browser-menu").count()).toBe(0);
+  expect(await ask("Which menu is open?")).not.toContain("Browser menu");
   await control("br-tabs-btn").click();
   await back();
   expect(await control("browser-tabs-overlay").count()).toBe(0);

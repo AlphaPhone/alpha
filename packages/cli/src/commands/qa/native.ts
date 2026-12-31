@@ -2087,9 +2087,9 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-assistant-threads", app: "Assistant", criterion: "Ask Alpha opens and identifies Threads, then returns to the empty composer",
     initial: assistantChat,
     steps: [
-      { prompt: "Press Threads", reply: /^Done\.$/, after: threads },
+      { prompt: "Please tap Threads", reply: /^Done\.$/, after: threads },
       { prompt: "Which panel is open", reply: /^The Assistant app is showing Threads\. Visible controls include (?=.*Close threads)(?=.*New)/u, after: threads },
-      { prompt: "Press Close threads", reply: /^Done\.$/, after: assistantChat },
+      { prompt: "Click Close threads", reply: /^Done\.$/, after: assistantChat },
     ],
   },
   {
@@ -2150,11 +2150,13 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha reads Bookmarks and History, omits owner-only actions and returns to the blank tab",
+    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha identifies the open menu, retires it in Library, reads Bookmarks and History and returns to the blank tab",
     initial: singleBlankTab,
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
+      { prompt: "Which menu is open?", reply: /^Browser menu is open\.$/u, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Press Library", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "What menu is in front?", reply: /^I can’t tell which menu is open here\.$/u, after: emptyLibrary("Bookmarks") },
       { prompt: "What controls are visible", after: emptyLibrary("Bookmarks"),
         reply: /^Bookmarks\s+Visible controls include Back to page, Bookmarks, History\.$/u },
       { prompt: "Press History", reply: /^Done\.$/, after: emptyLibrary("History") },
@@ -2256,6 +2258,8 @@ export const liveJourneys: readonly LiveJourney[] = [
       prompt: "Press City options in position 1", after: cityOptions, reply: /^Done\.$/u,
     }, {
       prompt: "Which panel is open", after: cityOptions, reply: /^City options$/u,
+    }, {
+      prompt: "What menu is in front?", after: cityOptions, reply: /^City options is open\.$/u,
     }],
   },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
