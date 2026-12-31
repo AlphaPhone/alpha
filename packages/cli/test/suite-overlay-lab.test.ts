@@ -1976,6 +1976,11 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(heading.after(opened)).toBe(true);
   expect(heading.reply.test("City options")).toBe(true);
   expect(heading.reply.test("City options\nVisible controls include Remove.")).toBe(false);
+  const cityMenu = liveStep("clock-pin");
+  expect(cityMenu.after(opened)).toBe(true);
+  expect(cityMenu.after(current(liveNode("London options")))).toBe(false);
+  expect(cityMenu.reply.test("City options is open.")).toBe(true);
+  expect(cityMenu.reply.test("London options is open.")).toBe(false);
   const clockReply = stableReply(step);
   const options = liveStep("notes-trash", 0);
   const change = stableReply(options);
@@ -2069,8 +2074,21 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
   const library = (...visible: string[]) => liveUi("ai.alphacompute.native.browser",
     ["Back to page", "Bookmarks", "History", "Downloads", ...visible].map((text) => liveNode(text)).join(""));
-  const bookmarks = liveStep("browser-library", 2);
-  const history = liveStep("browser-library", 4);
+  const openMenu = liveStep("browser-library", 1);
+  const closedMenu = liveStep("browser-library", 3);
+  const bookmarks = liveStep("browser-library", 4);
+  const history = liveStep("browser-library", 6);
+  const menuWindow = liveUi("ai.alphacompute.native.browser", liveNode("Close menu") + liveNode("Library"));
+  const afterMenu = liveUi(core, liveNode("Ask Alpha sheet") + liveNode(openMenu.prompt) + liveNode("Browser menu is open.")
+    + liveNode("Talk") + liveNode("", 'content-desc="Message Alpha" enabled="true" focused="true"', "EditText"));
+  expect(liveDraft(afterMenu, openMenu.prompt, "")).toBeUndefined();
+  expect(liveDraft(afterMenu, closedMenu.prompt, "")).toBe(afterMenu);
+  expect(openMenu.after(menuWindow)).toBe(true);
+  expect(openMenu.after(library("No bookmarks"))).toBe(false);
+  expect(closedMenu.after(menuWindow)).toBe(false);
+  expect(closedMenu.after(library("No bookmarks"))).toBe(true);
+  expect(openMenu.reply.test("Browser menu is open.")).toBe(true);
+  expect(closedMenu.reply.test("Browser menu is open.")).toBe(false);
   expect(bookmarks.after(library("No bookmarks"))).toBe(true);
   expect(history.after(library("No bookmarks"))).toBe(false);
   expect(history.after(library("No history", "Clear history"))).toBe(true);

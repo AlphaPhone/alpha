@@ -2156,7 +2156,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Which menu is open?", reply: /^Browser menu is open\.$/u, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Press Library", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
-      { prompt: "Which menu is open?", reply: /^I can’t tell which menu is open here\.$/u, after: emptyLibrary("Bookmarks") },
+      { prompt: "What menu is in front?", reply: /^I can’t tell which menu is open here\.$/u, after: emptyLibrary("Bookmarks") },
       { prompt: "What controls are visible", after: emptyLibrary("Bookmarks"),
         reply: /^Bookmarks\s+Visible controls include Back to page, Bookmarks, History\.$/u },
       { prompt: "Press History", reply: /^Done\.$/, after: emptyLibrary("History") },
