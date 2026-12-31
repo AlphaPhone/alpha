@@ -88,6 +88,9 @@ const ownerWords = (text: string) =>
     .trimEnd();
 const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 
+/** Pause mid-link so the resident can release the completed first line while it still holds the unfinished word for privacy checks. */
+const unfinishedLink = "\n\nhttps://example.test/shared/documents/3ae8a2f9-91bc-471a-a50e-92bdfe6cbd6d/revisions/720c22cf-84f3-47a3-a356-4f353544329b/preview#section-";
+
 interface Script { readonly prompt?: string; readonly reply: Reply }
 
 /** A contact in a scripted request has a different reference in each resident session. Match all other text exactly. */
@@ -462,7 +465,7 @@ export async function startProvider(
         return json(outgoing, 400, { error: { message: `${reply.name} did not offer the expected instructions.` } });
       }
     }
-    const parts = reply.kind === "text" ? reply.parts : reply.kind === "stall" ? [reply.first] : [];
+    const parts = reply.kind === "text" ? reply.parts : reply.kind === "stall" ? [reply.first, unfinishedLink] : [];
     const text = parts.join("");
     const tool = reply.kind === "tool"
       ? { id: "call-local", type: "function", function: { name: reply.name, arguments: JSON.stringify(reply.input) } }
