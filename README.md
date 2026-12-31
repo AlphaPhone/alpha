@@ -403,7 +403,7 @@ and resulting field value, since the model's reply alone cannot establish
 that a control worked.
 
 ```sh
-ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search --jobs 1 --no-cache
+ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run --only screen.open-clock,screen.see-clock,screen.press-add-city,screen.see-city-sheet,screen.fill-city-search,screen.see-editable-city-fields,screen.replace-city-search --jobs 1 --no-cache
 ```
 
 For a split Android debug build, use the same checkout for Core and the
