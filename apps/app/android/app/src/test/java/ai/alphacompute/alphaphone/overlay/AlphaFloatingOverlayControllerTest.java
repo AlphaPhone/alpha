@@ -4725,6 +4725,7 @@ public final class AlphaFloatingOverlayControllerTest {
             for (String command : List.of("Fill Address with  orchid.invalid", "Please fill Find in page with key\nwords",
                     "Fill Search Google or type a URL with\tprivate", "Please fill Address with: private draft",
                     "Please fill the Address with: private draft", "Fill the Find in page with key\nwords",
+                    "Please fill my Address with: private draft", "Fill this Find in page with key\nwords",
                     "Fill the Search Google or type a URL with\tprivate", "Please fill the Address\nwith private",
                     "Fill the Address\twith private", "Fill  Find in page with private")) {
                 int before = messages.getChildCount();
@@ -4734,6 +4735,16 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(before + 1, messages.getChildCount());
                 assertEquals("Ask for the Browser control on its own from an available page.", messageText(messages.getChildAt(before)));
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            }
+            try (AlphaOverlayChatClient client = getField(overlay, "chatClient")) {
+                composer.setText("Press Add attachment on the Ask Alpha sheet");
+                assertTrue(send.performClick());
+                assertTrue(root.findViewById(R.id.alpha_overlay_attach_sheet).isShown());
+                int before = messages.getChildCount();
+                composer.setText("Press Search");
+                assertTrue(send.performClick());
+                assertFalse(overlay.isSheetSearchOpen());
+                assertEquals("Press Search", messageText(messages.getChildAt(before)));
             }
         }
     }
@@ -5023,6 +5034,8 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertFalse(expanded.contains("Add attachment"));
                 submit.accept("Press Close attachments" + onSheet);
                 assertFalse(panel.isShown());
+                keepPrivate.accept("Press Search" + onSheet);
+                keepPrivate.accept("Press New chat" + onSheet);
 
                 submit.accept("Press Add attachment");
                 submit.accept("Press Search chat");
@@ -5047,7 +5060,18 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals("", search.getText().toString());
 
                 submit.accept("Press Add attachment");
-                submit.accept("Press Search chat");
+                var review = new AtomicReference<Boolean>();
+                overlay.onProposalReview("Keep this review?", "Synthetic", "Approve", "Decline", review::set);
+                shadowOf(Looper.getMainLooper()).idle();
+                keepPrivate.accept("Press Search" + onSheet);
+                assertTrue(panel.isShown());
+                assertNull(review.get());
+                assertTrue(reviewButton(messages, "Decline").performClick());
+                assertEquals(Boolean.FALSE, review.get());
+                submit.accept("Press Search" + onSheet);
+                assertTrue(overlay.isSheetSearchOpen());
+                assertTrue(search.hasFocus());
+                assertFalse(panel.isShown());
                 submit.accept("Press Chat history" + onSheet);
                 View history = getField(overlay, "sheetHistoryPanel");
                 assertTrue(history.isShown());
@@ -5064,6 +5088,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 var attachment = new AlphaOverlayAttachments.AttachmentItem("fixture", "fixture.txt", "text/plain", "eA==", false);
                 staged.add(attachment);
                 int beforeNew = messages.getChildCount();
+                keepPrivate.accept("Press New chat" + onSheet);
                 submit.accept("Press Start new chat" + onSheet);
                 submit.accept("Fill Message Alpha with draft alongside attachment");
                 keepPrivate.accept(scoped);
@@ -5081,11 +5106,24 @@ public final class AlphaFloatingOverlayControllerTest {
                     }
                 };
                 composer.addTextChangedListener(ownerEdit);
+                submit.accept("Press New chat" + onSheet);
+                assertEquals("Newer edit", composer.getText().toString());
+                assertTrue(history.isShown());
                 submit.accept("Press Start new chat" + onSheet);
                 composer.removeTextChangedListener(ownerEdit);
                 assertEquals("Newer edit", composer.getText().toString());
                 assertEquals(beforeNew, messages.getChildCount());
                 submit.accept("Press Start new chat" + onSheet);
+                assertEquals(0, messages.getChildCount());
+                assertEquals("", composer.getText().toString());
+
+                submit.accept("Press Add attachment");
+                submit.accept("Press Search chat" + onSheet);
+                submit.accept("Press Chat history" + onSheet);
+                submit.accept(readSheet);
+                assertTrue(messages.getChildCount() > 0);
+                submit.accept("Press New chat" + onSheet);
+                assertFalse(history.isShown());
                 assertEquals(0, messages.getChildCount());
                 assertEquals("", composer.getText().toString());
 
@@ -5450,6 +5488,28 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(1, overlay.pendingAttachmentCount());
             assertEquals("QA draft clock test", field.getText().toString());
             assertTrue(overlay.isRootVisible());
+
+            var receipts = new ArrayList<Integer>();
+            Runnable attached = () -> receipts.add(overlay.pendingAttachmentCount());
+            long taken = SystemClock.elapsedRealtime();
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "foregroundConfirmed")));
+            assertNull(overlay.reserveSavedScreenshot(taken, "ai.alphacompute.native.phone", attached));
+            assertEquals(1, overlay.pendingAttachmentCount());
+            assertTrue(send.isEnabled());
+            var fromClock = overlay.reserveSavedScreenshot(taken, clockComponent.getPackageName(), attached);
+            assertNotNull(fromClock);
+            assertFalse(send.isEnabled());
+            fromClock.accept(new AlphaOverlayAttachments.AttachmentItem("clock", "Clock.png", "image/png", "AQ==", true));
+            assertEquals(List.of(2), receipts);
+            assertTrue(send.isEnabled());
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            var leaving = overlay.reserveSavedScreenshot(SystemClock.elapsedRealtime(), clockComponent.getPackageName(), attached);
+            assertNotNull(leaving);
+            visibility.onInvisible(clockId);
+            leaving.accept(new AlphaOverlayAttachments.AttachmentItem("late", "Late.png", "image/png", "Ag==", true));
+            assertEquals(List.of(2), receipts);
+            assertEquals(2, overlay.pendingAttachmentCount());
+            assertEquals("QA draft clock test", field.getText().toString());
         } finally {
             allowCaptureFinish.countDown();
             setField(overlay, "coreAssistVisit", null);

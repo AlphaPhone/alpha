@@ -16,7 +16,7 @@ import assistant from "../src/assistant/index.tsx";
 import { screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { SuiteWebScreenBridge } from "../src/assistant/suite-web-screen.ts";
-import { civilDay, dayStart } from "../src/calendar/time.ts";
+import { civilDay, dayStart, utcStart } from "../src/calendar/time.ts";
 import camera from "../src/camera/index.tsx";
 import { draftContact } from "../src/contacts/contacts.vibe";
 import { showReviewedContact } from "../src/contacts/reads.vibe";
@@ -10909,13 +10909,22 @@ describe("Browser hit-test", () => {
     expect(activity()).toEqual({ ...before, eventReads: [...before.eventReads, "list", "list", "list"] });
   }, 30_000);
 
-  it('Keeps Calendar header free of the Calendars sheet trigger (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+  // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"
+  it('Keeps Calendar header free of the Calendars sheet trigger and opens local events across text sizes (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     world.calendar.granted = true;
-    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    const today = civilDay(world.now);
+    const begin = dayStart(today) + 9 * 3_600_000;
     const calendarId = "private-calendar-fixture";
-    world.calendar.phoneEvents.push({ id: "sources-event", calendarId, title: "Private Calendar Event", begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    const title = "Private Calendar Event";
+    world.calendar.phoneEvents.push(
+      { id: "sources-event", calendarId, title, location: "Private room", begin, end: begin + 3_600_000, allDay: false, recurring: false },
+      { id: "holiday", calendarId, title: "Private holiday", begin: utcStart(today), end: utcStart(today + 1), allDay: true, recurring: false },
+    );
+    world.calendar.events.push(agentEvent("Private Google", begin - 3_600_000, begin, { provider: "google" }));
+    world.calendar.holdFeed = true;
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
     const week = page.getByRole("navigation", { name: "Week", exact: true });
     await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
@@ -10923,7 +10932,60 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("dialog", { name: "Calendars", exact: true })).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "New event", exact: true })).toBeVisible();
     expect(suiteOffer()?.controls.some(({ label }) => label === "Calendars")).toBe(false);
+    const events = () => suiteOffer()?.controls.filter(({ label }) => label.startsWith("Open event in position "));
+    const checkPrivacy = () => {
+      const seen = seeScreen(document);
+      expect(JSON.stringify([suiteOffer(), seen?.text, seen?.controls.map(({ control }) => control)])).not.toMatch(/Private|private-calendar-fixture/u);
+    };
+    const local = page.getByRole("button", { name: /^Private Calendar Event,/ });
+    try {
+      await expect.poll(() => world.calendar.heldFeed.length).toBeGreaterThan(0);
+      await expect.element(local).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Private holiday, All day", exact: true })).toBeEnabled();
+      expect(events()).toEqual([]);
+      checkPrivacy();
+    } finally {
+      world.calendar.holdFeed = false;
+      world.calendar.heldFeed.splice(0).forEach((release) => release());
+    }
+    await expect.element(page.getByRole("button", { name: /^Private Google,/ })).toBeVisible();
+    local.element().scrollIntoView({ block: "center" });
+    const second = "Open event in position 2";
+    await expect.poll(events).toEqual([{ role: "button", label: second, id: expect.any(String) as unknown }]);
+    checkPrivacy();
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    await actThin(second);
+    await expect.element(heading).toBeVisible();
+    await actThin("Back to calendar");
+    await expect.element(local).toBeVisible();
+    local.element().scrollIntoView({ block: "center" });
+    const previous = events()?.[0]?.id ?? "";
+    expect(previous).not.toBe("");
+    const originalSize = document.documentElement.style.fontSize;
+    try {
+      document.documentElement.style.fontSize = "24px";
+      const agenda = page.getByRole("region", { name: "Calendar agenda", exact: true });
+      await expect.element(agenda).toBeVisible();
+      expect(suiteBridge()?.perform(previous)).toBe("refused");
+      local.element().scrollIntoView({ block: "center" });
+      const third = "Open event in position 3";
+      await expect.poll(() => events()?.map(({ label }) => label)).toContain(third);
+      expect(events()?.some(({ label }) => label === second)).toBe(false);
+      checkPrivacy();
+      await actThin(third);
+      await expect.element(heading).toBeVisible();
+      await actThin("Back to calendar");
+      await expect.element(agenda).toBeVisible();
+      agenda.element().scrollTop = 0;
+      await actThin("Open event in position 1");
+      await expect.element(page.getByRole("heading", { name: "Private holiday", exact: true })).toBeVisible();
+      await actThin("Back to calendar");
+    } finally {
+      document.documentElement.style.fontSize = originalSize;
+    }
+    await expect.element(page.getByRole("region", { name: "Calendar timeline", exact: true })).toBeVisible();
     expect(world.calendar.writes).toEqual([]);
+    expect(world.calendar.phoneSaves).toBe(0);
   }, 30_000);
 
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"

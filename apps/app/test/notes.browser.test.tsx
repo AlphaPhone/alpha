@@ -712,9 +712,24 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   const oldPosition = read()?.offer?.controls.find(({ label }) => label === "Open note in position 2")?.id ?? "";
   expect(oldPosition).not.toBe("");
   await search.fill("attestation");
-  await expect.element(page.getByRole("button", { name: "Open Enclave launch", exact: true })).toBeVisible();
+  const match = page.getByRole("button", { name: "Open Enclave launch", exact: true });
+  await expect.element(match).toBeVisible();
   await expect.element(groceries).not.toBeInTheDocument();
   expect(host.alphaSuiteScreen?.perform(oldPosition)).toBe("refused");
+  const oldRow = read()?.offer?.controls.find(({ label }) => label === "Open note in position 1")?.id ?? "";
+  expect(oldRow).not.toBe("");
+  await page.getByRole("button", { name: "Switch to grid view", exact: true }).click();
+  await page.getByRole("button", { name: "Switch to list view", exact: true }).click();
+  expect(host.alphaSuiteScreen?.perform(oldRow)).toBe("refused");
+  for (const layout of ["Switch to grid view", "Switch to list view"]) {
+    const id = read()?.offer?.controls.find(({ role, label }) => role === "toggle" && label === layout)?.id ?? "";
+    expect(id).not.toBe("");
+    const result = host.alphaSuiteScreen?.perform(id);
+    await expect.poll(() => result === "pending" ? host.alphaSuiteScreen?.status(id) : result).toBe("applied");
+    await expect.element(search).toHaveValue("attestation");
+    await expect.element(match).toBeVisible();
+    await expect.element(groceries).not.toBeInTheDocument();
+  }
   for (const label of ["Search notes", "Clear search", "Open note in position 1"]) {
     const filtered = read();
     expect(JSON.stringify(filtered)).not.toMatch(/attestation|Enclave launch|Open note in position 2/iu);

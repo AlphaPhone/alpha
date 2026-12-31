@@ -323,8 +323,23 @@ describe("Messaging E2E", () => {
       const sheet = document.querySelector<HTMLElement>('section[aria-label="Ask Alpha"][data-alpha-detent="sheet"]');
       return sheet ? getComputedStyle(sheet).visibility : null;
     }).toBe("visible");
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    const draft = { type: "screen_fill", label: "Message", value: "Lunch at noon?" } as const;
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Fill my Message with ${draft.value}`);
+    world.ask.nextReplyChunks = ["Review this draft."];
+    world.ask.nextActions = proposeDirect(world, review, "telegram-draft", draft);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    const approve = dock.getByRole("button", { name: "Approve", exact: true });
+    await expect.element(approve).toBeEnabled();
+    expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "telegram",
+      controls: expect.arrayContaining([{ role: "field", label: "Message", consequence: "destructive" }]) as unknown } });
+    expect(message.value).toBe("");
+    await approve.click();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "telegram-draft", outcome: "applied" }));
     await page.getByRole("button", { name: "Minimize chat" }).click();
     await expect.poll(() => document.querySelector('section[aria-label="Ask Alpha"][data-alpha-detent="bar"]') !== null).toBe(true);
+    expect(message.value).toBe(draft.value);
+    await userEvent.clear(message);
 
     await page.getByRole("button", { name: "Open Alex Rivera profile" }).click();
     await expect.element(page.getByRole("dialog", { name: "Alex Rivera" }).getByText("@alex_dev")).toBeVisible();

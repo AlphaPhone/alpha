@@ -138,15 +138,16 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   const body = explicitFill.exec(command)?.[1]
   let request = command
   if (body !== undefined) {
-    const [field, other] = offer.controls.flatMap((control) => {
-      if (control.role !== "field") return []
-      const prefix = ["", "the ", "my ", "this "].map((article) => `${article}${control.label} with `)
-        .find((name) => body.slice(0, name.length).toLowerCase() === name.toLowerCase())
-      return prefix === undefined ? [] : [{ control, prefix }]
+    const fields = (lead: string) => offer.controls.filter(({ role, label }) => {
+      const prefix = `${lead}${label} with `
+      return role === "field" && body.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
     })
-    if (field === undefined) return undefined
-    if (other !== undefined || field.control.disabled || offer.actionable?.includes(offer.controls.indexOf(field.control)) === false) return "unavailable"
-    request = `Fill ${field.control.label} with ${body.slice(field.prefix.length)}`
+    const literal = fields("")
+    const lead = literal.length === 0 ? /^(?:the|my|this) /iu.exec(body)?.[0] : undefined
+    const [field, other] = lead === undefined ? literal : fields(lead)
+    if (!field) return undefined
+    if (other || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false) return "unavailable"
+    request = `Fill ${field.label}${body.slice((lead?.length ?? 0) + field.label.length)}`
   }
   const fill = literalScreenFill(offer.controls, request)
   if (fill === undefined) return body === undefined ? undefined : "unavailable"
@@ -795,7 +796,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
     if (!dispatched) return undefined
     const place = visit.place
-    const checks = owned.waitForReadback ? 8 : 1
+    const checks = owned.waitForReadback || owned.nextVisit !== undefined ? 8 : 1
     for (let check = 0; check < checks; check++) {
       try sleep(Duration.millis(settleMillis))
       const after = try conversation.get()
@@ -809,7 +810,12 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
         if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
-      } else if (named(operation, visit, owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
+      } else {
+        const pending = Effect.try(() => owned.nextVisit !== undefined && screenControlVisit(target.element) !== owned.nextVisit) catch () => undefined
+        if (pending === undefined) return undefined
+        if (named(operation, visit, pending ? undefined : owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
+        if (pending) continue
+      }
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
       if (confirmed) return { kind: "applied" } as const
     }

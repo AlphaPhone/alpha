@@ -964,10 +964,10 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     : pkg === nativePackage("Maps") ? "Place name" : undefined;
   const fields = editors.map((editor) => {
     if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
-    const blankMessage = pkg === nativePackage("Messages") && !editor.text;
+    const blankEntry = !editor.text && (pkg === nativePackage("Messages") || pkg === nativePackage("Phone"));
     const focusedDate = pkg === nativePackage("Workflows") && editors.length === 4 && editor === editors[2]
       && editor.text !== "" && editor.attrs.includes('focused="true"');
-    if (!blankMessage && !focusedDate && !(draftCaption && editors.length === 1 && editor.text)) return editor;
+    if (!blankEntry && !focusedDate && !(draftCaption && editors.length === 1 && editor.text)) return editor;
     const [child, ...captions] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
     if (!child || !child.description || child.text
       || (focusedDate ? child.description !== workflowDate || child.left !== editor.left || child.right !== editor.right
@@ -1160,8 +1160,11 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
   return ui.visibleRows.slice(0, maxControls - browseControls);
 }
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
-const selectedFolder: Matches = ({ has, fields, selected }) => fields.length === 0 && selected("Row 01", "text") === true
-  && ["1 selected", "Cancel selection", "Details"].every(has) && !has("Location") && !has("Orchard") && !has("Files options");
+const markedFolders = (first: boolean, second: boolean): Matches => ({ has, fields, selected }) => fields.length === 0
+  && selected("Row 01", "text") === first && selected("Row 02", "text") === second
+  && has(first && second ? "2 selected" : "1 selected") && has("Details") === !(first && second)
+  && has("Cancel selection") && !has("Location") && !has("Orchard") && !has("Files options");
+const selectedFolder = markedFolders(true, false);
 const cancelSelection: LiveStep = {
   prompt: "Press Cancel selection", reply: /^Done\.$/u,
   after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard") && !ui.has("Cancel selection") && !ui.has("1 selected"),
@@ -1717,6 +1720,22 @@ const emptyPasses: Matches = ({ has, fields }) => fields.length === 0 && has("Cr
 const manualPass: Matches = ({ has, fields }) => has("Add to Passes") && has("Close add pass") && has("Pass title")
   && fields.length > 0 && fields.every(({ text }) => text === "");
 const emptyRecents: Matches = ({ has }) => has("No recent calls") && has("Keypad") && !has("Place call");
+const phoneContacts: LiveStep = {
+  prompt: "Press Contacts", reply: /^Done\.$/u,
+  after: ({ has, field }) => has("New contact") && has("No contacts yet") && !has("Allow Contacts access to show device contacts")
+    && !has("Clear search") && field?.description === "Search contacts & places" && field.text === "",
+};
+const phoneContactSearch: LiveStep = {
+  prompt: "Fill Search contacts & places with Orchid", reply: /^Done\.$/u,
+  after: ({ has, field }) => has("New contact") && has("No matching contacts") && has("Clear search")
+    && field?.description === "Search contacts & places" && field.text === "Orchid",
+};
+const phoneContactName: LiveStep = {
+  prompt: "Fill Name with Robin", reply: /^Done\.$/u,
+  after: ({ has, fields, disabled }) => has("New contact") && has("Cancel") && disabled("Save")
+    && fields.every(({ attrs }) => attrs.includes('enabled="true"'))
+    && isDeepStrictEqual(fields.map(({ description, text }) => [description, text]), [["Name", "Robin"], ["Phone", ""], ["Label (optional)", ""]]),
+};
 const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled, dialReadout }) =>
   buttonEnabled("Place call") === two && dialReadout(two ? "2" : "") && has("*") && has("#")
   && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
@@ -1736,6 +1755,9 @@ const mapMain = (query = ""): Matches => ({ has, field }) =>
   && !has("Zoom in") && !has("Zoom out") && !has("Light map") && !has("Dark map");
 const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
   && has("Save place") && !has("Remove from saved places") && !has("Rename place");
+const savedPinChip: Matches = (ui) => mapMain()(ui) && ui.has("Dropped Pin") && !ui.has("Close place detail");
+const savedPinCard: Matches = ({ has }) => has("Dropped Pin") && has("Close place detail")
+  && has("Remove from saved places") && !has("Save place") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
   && field?.description === "Place name" && field.text === value;
 const inboxPage = (loaded: boolean): Matches => ({ has, field }) => field?.description === "Search messages" && !field.text
@@ -1851,6 +1873,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapMain("Orchid") },
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*\bSearch(?=,|\.))(?=.*\bClear search\b)/u, after: mapMain("Orchid") },
       { prompt: "Press Clear search", reply: /^Done\.$/, after: mapMain() },
+    ],
+  },
+  {
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    id: "live-maps-saved", app: "Maps", initial: savedPinChip,
+    criterion: "Ask Alpha opens the first saved pin by position and returns to the same map without disclosing or removing it",
+    steps: [
+      { prompt: "What controls are visible", after: savedPinChip,
+        reply: /^Maps\s+Visible controls include Search, (?:Dismiss, )?(?:Map credits, )?(?:Recenter, )?(?:Search Maps, )?Open saved place in position 1\.$/u },
+      { prompt: "Press Open saved place in position 1", reply: /^Done\.$/u, after: savedPinCard },
+      { prompt: "What controls are available", after: savedPinCard,
+        reply: /^Place details\s+Visible controls include (?:Search, )?(?:Dismiss, )?Close place detail(?:, Rename)?\.$/u },
+      { prompt: "Press Close place detail", reply: /^Done\.$/u, after: savedPinChip },
     ],
   },
   {
@@ -1981,13 +2016,16 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-files-selection", app: "Files", initial: selectedFolder,
-    criterion: "Ask Alpha opens the selected folder's details, names only its actions and returns to the unchanged list",
+    criterion: "Ask Alpha inspects Details, marks the second folder, unmarks the first and cancels without changing storage or naming either folder",
     steps: [
-      { prompt: "What controls are visible", reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details\.$/u,
+      { prompt: "What controls are visible",
+        reply: /^File selection\s+Visible controls include Cancel selection, Select all, Details, Toggle item in position 1, Toggle item in position 2(?:, Toggle item in position (?:[3-9]|1[0-3])){0,11}\.$/u,
         after: selectedFolder },
       { prompt: "Press Details", reply: /^Done\.$/u, after: selectedFolderDetails },
       { prompt: "What controls are available", reply: /^File details\s+Visible controls include Close, Rename\.$/u, after: selectedFolderDetails },
       { prompt: "Press Close", reply: /^Done\.$/u, after: selectedFolder },
+      { prompt: "Press Toggle item in position 2", reply: /^Done\.$/u, after: markedFolders(true, true) },
+      { prompt: "Press Toggle item in position 1", reply: /^Done\.$/u, after: markedFolders(false, true) },
       cancelSelection,
     ],
   },
@@ -2077,6 +2115,25 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press 2", reply: /^Done\.$/u, after: keypad(true) },
       { prompt: "Press Backspace", reply: /^Done\.$/u, after: keypad(false) },
       { prompt: "Press Recents", reply: /^Done\.$/u, after: emptyRecents },
+    ],
+  },
+  {
+    id: "live-phone-contacts", app: "Phone",
+    criterion: "Ask Alpha searches and clears Phone contacts, fills only Name in a new contact and reads the draft controls without disclosing the name or saving",
+    initial: (ui) => emptyRecents(ui) && ui.has("Contacts") && ui.field?.description === "Search contacts & places" && ui.field.text === "",
+    steps: [
+      phoneContacts,
+      phoneContactSearch,
+      { prompt: "What controls are visible", after: phoneContactSearch.after,
+        reply: /^Phone contacts\s+Visible controls include Search contacts & places, Clear search, Recents, Contacts, Keypad, (?:Voicemail, )?New contact\.$/u },
+      { prompt: "Press Clear search", reply: /^Done\.$/u, after: phoneContacts.after },
+      { prompt: "Press New contact", reply: /^Done\.$/u,
+        after: ({ has, fields, disabled }) => has("New contact") && has("Cancel") && disabled("Save")
+          && fields.every(({ text, attrs }) => !text && attrs.includes('enabled="true"'))
+          && isDeepStrictEqual(fields.map(({ description }) => description), ["Name", "Phone", "Label (optional)"]) },
+      phoneContactName,
+      { prompt: "What controls are available", after: phoneContactName.after,
+        reply: /^New contact\s+Visible controls include Name, Phone, Label \(optional\), Cancel\.$/u },
     ],
   },
   {

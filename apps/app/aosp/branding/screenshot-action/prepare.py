@@ -299,6 +299,9 @@ add(
  * Licensed under the Apache License, Version 2.0. */
 package com.android.systemui.screenshot;
 
+import android.content.Intent;
+import android.os.Parcel;
+import android.os.ResultReceiver;
 import java.util.List;
 import java.util.Set;
 
@@ -359,6 +362,19 @@ public final class AlphaScreenshotActionPolicy {
 
     private AlphaScreenshotActionPolicy() {}
 
+    /** Hand Core a framework receiver carrying the callback's binder. */
+    public static void putEditorClaim(Intent intent, ResultReceiver claim, long capturedAt) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            claim.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            intent.putExtra(EXTRA_SCREENSHOT_CLAIM, ResultReceiver.CREATOR.createFromParcel(parcel));
+            intent.putExtra(EXTRA_SCREENSHOT_AT, capturedAt);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     public static boolean isChatOverlayTask(String packageName) {
         return PACKAGE_OVERLAY.equals(packageName);
     }
@@ -380,6 +396,11 @@ public final class AlphaScreenshotActionPolicy {
             String topPackage, int taskUser, int owner, String appPackage, int appUser, boolean locked) {
         return !locked && appUser == owner && isEligibleTask(topPackage, taskUser, owner)
                 && topPackage.equals(appPackage);
+    }
+
+    public static boolean appLockStateKnown(
+            String realPackage, String visiblePackage, boolean appLockEnabled) {
+        return !appLockEnabled || (realPackage != null && realPackage.equals(visiblePackage));
     }
 
     public static boolean isAdmittedTarget(
@@ -405,6 +426,59 @@ public final class AlphaScreenshotActionPolicy {
                 && appEnabled
                 && systemApp
                 && !suspended;
+    }
+}
+''',
+)
+
+add(
+    SYSUI + 'tests/src/com/android/systemui/screenshot/AlphaScreenshotClaimTest.java',
+    '''/* Copyright (C) 2026 The Android Open Source Project
+ * Licensed under the Apache License, Version 2.0. */
+package com.android.systemui.screenshot;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Parcel;
+import android.os.ResultReceiver;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import org.junit.Test;
+
+public class AlphaScreenshotClaimTest {
+    @Test
+    public void editorCanAcceptOrDeclineWithoutLoadingSystemUiClasses() throws Exception {
+        for (int result : new int[] {Activity.RESULT_OK, Activity.RESULT_CANCELED}) {
+            ArrayBlockingQueue<Integer> replies = new ArrayBlockingQueue<>(1);
+            ResultReceiver callback = new ResultReceiver(null) {
+                @Override
+                protected void onReceiveResult(int code, Bundle data) {
+                    replies.add(code);
+                }
+            };
+            Intent draft = new Intent(AlphaScreenshotActionPolicy.ACTION_ADD_SCREENSHOT_TO_CHAT);
+            AlphaScreenshotActionPolicy.putEditorClaim(draft, callback, 123L);
+            Parcel wire = Parcel.obtain();
+            try {
+                draft.writeToParcel(wire, 0);
+                wire.setDataPosition(0);
+                Intent received = Intent.CREATOR.createFromParcel(wire);
+                received.setExtrasClassLoader(ResultReceiver.class.getClassLoader());
+                ResultReceiver claim = received.getParcelableExtra(
+                        AlphaScreenshotActionPolicy.EXTRA_SCREENSHOT_CLAIM, ResultReceiver.class);
+                assertNotNull(claim);
+                assertEquals(123L, received.getLongExtra(
+                        AlphaScreenshotActionPolicy.EXTRA_SCREENSHOT_AT, -1L));
+                claim.send(result, null);
+                assertEquals(Integer.valueOf(result), replies.poll(2, TimeUnit.SECONDS));
+            } finally {
+                wire.recycle();
+            }
+        }
     }
 }
 ''',
@@ -470,7 +544,7 @@ edit(
     replace_once(
         original(data_path),
         '    val packageNameString\n',
-        '''    class AlphaDraft(val at: Long, val stillCurrent: suspend () -> Boolean)
+        '''    class AlphaDraft(val at: Long, val sourcePackage: String, val stillCurrent: suspend () -> Boolean)
     var alphaDraft: AlphaDraft? = null
 
     val packageNameString
@@ -535,8 +609,15 @@ processor_text = replace_once(
                 displayContent.draftWindows(sourceDisplay)
             } else null
         val screenshot = modify(original, type)
-        if (before != null) {
-            val draft = ScreenshotData.AlphaDraft(requestedAt) {
+        val source = before?.firstNotNullOfOrNull { window ->
+            window.children.firstOrNull {
+                it.task.id == type.contentTask.taskId &&
+                    it.activity.visible &&
+                    it.activity.component == window.activity.component
+            }?.activity?.component?.packageName
+        }
+        if (before != null && source != null && !AlphaScreenshotActionPolicy.isChatOnlyScreenshot(source)) {
+            val draft = ScreenshotData.AlphaDraft(requestedAt, source) {
                 try {
                     val after = displayTasks.getDisplayContent(sourceDisplay)
                     before == after.draftWindows(sourceDisplay) &&
@@ -624,6 +705,13 @@ processor_text = replace_once(
                 ) return null
                 val task = leaves.remove(child.id) ?: return null
                 val top = task.draftActivity(expectedDisplay, owner) ?: return null
+                if (
+                    !AlphaScreenshotActionPolicy.appLockStateKnown(
+                        task.realActivity?.packageName,
+                        top.component.packageName,
+                        android.security.Flags.appLockCore(),
+                    )
+                ) return null
                 children.add(DraftLeaf(child, top))
             }
             if (children.none { it.activity.visible && it.activity.component == activity.component }) {
@@ -820,7 +908,7 @@ provider_text = replace_once(
         applicationScope.launch {
             try {
                 val intent =
-                    actionIntentCreator.createAddToChat(result, request.packageNameString, checkEditor)
+                    actionIntentCreator.createAddToChat(result, draft.sourcePackage, checkEditor)
                         ?: return@launch
                 if (!draft.stillCurrent() || !draftIsCurrent()) return@launch
                 if (intent.component?.className == AlphaScreenshotActionPolicy.EDITOR_SERVICE) {
@@ -837,8 +925,7 @@ provider_text = replace_once(
                             }
                         }
                     }
-                    intent.putExtra(AlphaScreenshotActionPolicy.EXTRA_SCREENSHOT_CLAIM, claim)
-                    intent.putExtra(AlphaScreenshotActionPolicy.EXTRA_SCREENSHOT_AT, draft.at)
+                    AlphaScreenshotActionPolicy.putEditorClaim(intent, claim, draft.at)
                     context.startServiceAsUser(intent, result.user)
                 } else {
                     context.startActivityAsUser(intent, result.user)

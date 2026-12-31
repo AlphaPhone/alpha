@@ -27,6 +27,8 @@ internal const val FILES_OPTIONS_LABEL = "Files options"
 internal const val FILES_SELECT_LABEL = "Select"
 internal const val FILES_SELECT_ALL_LABEL = "Select all"
 internal const val FILES_CANCEL_SELECTION_LABEL = "Cancel selection"
+internal const val FILES_SELECTION_BAR = "files-selection-bar"
+internal const val FILES_SELECTION_STATUS = "files-selection-status"
 internal const val FILES_FILTER_LABEL = "Filter files"
 internal const val FILES_CLEAR_FILTER_LABEL = "Clear filter"
 internal const val FILES_CLOSE_FILTER_LABEL = "Close filter"
@@ -55,7 +57,10 @@ internal enum class FilesRow(private val prefix: String) {
     FOLDER("Open folder in position "),
     PDF("Open PDF in position "),
     IMAGE("Open image in position "),
-    TEXT("Open text in position ");
+    TEXT("Open text in position "),
+    ITEM("Toggle item in position ");
+
+    fun label(index: Int): String? = if (index + 1 in screenRowPositions) prefix + (index + 1) else null
 
     companion object {
         fun position(label: String): Int? {
@@ -75,11 +80,6 @@ internal enum class FilesRow(private val prefix: String) {
                 entry.isListedText -> TEXT
                 else -> null
             }
-        }
-
-        fun label(entry: FileEntry, index: Int): String? {
-            if (index + 1 !in screenRowPositions) return null
-            return forEntry(entry)?.let { it.prefix + (index + 1) }
         }
     }
 }
@@ -166,13 +166,30 @@ private fun FilesUiState.selectionListing(): Boolean =
         (FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null || volumeRootListing()) &&
         currentDirectoryPath.split('/').none { it == "." || it == ".." }
 
+private fun FilesUiState.isLocalChild(entry: FileEntry): Boolean =
+    entry.uriString == null && !entry.isMediaStore && entry.trashOrigin == null && entry.trashRevision == null &&
+        entry.name.isNotEmpty() && '/' !in entry.name && entry.name != "." && entry.name != ".." &&
+        entry.path == "$currentDirectoryPath/${entry.name}"
+
 internal fun FilesUiState.singleListedSelection(): FileEntry? {
     val entry = selection?.singleOrNull() ?: return null
-    return entry.takeIf {
-        menu == null && selectionListing() && entry.uriString == null && !entry.isMediaStore &&
-            entry.trashOrigin == null && entry.trashRevision == null && entry.name.isNotEmpty() &&
-            '/' !in entry.name && entry.name != "." && entry.name != ".." &&
-            entry.path == "$currentDirectoryPath/${entry.name}" && entries.any { it === entry }
+    return entry.takeIf { menu == null && selectionListing() && isLocalChild(entry) && entries.any { it === entry } }
+}
+
+internal fun FilesUiState.rowLabel(entry: FileEntry, index: Int): String? {
+    if (selection == null) return FilesRow.forEntry(entry)?.label(index)
+    if (currentDirectoryPath == rootPath || !canChooseFiles || menu != null || !selectionListing() || !isLocalChild(entry)) return null
+    return FilesRow.ITEM.label(index)
+}
+
+private fun FilesScreenFrame.visibleRows(): List<Pair<String, FileEntry>> {
+    val positions = visible.mapNotNull { FilesRow.position(it) }.toSortedSet()
+    if (positions.isEmpty()) return emptyList()
+    val entries = state.selectionEntries
+    return positions.mapNotNull { position ->
+        val entry = entries.getOrNull(position - 1) ?: return@mapNotNull null
+        val label = state.rowLabel(entry, position - 1) ?: return@mapNotNull null
+        if (label in visible) label to entry else null
     }
 }
 
@@ -295,7 +312,8 @@ internal fun FilesStore.filesScreenSurface(
             val target = if (selection == null) FILES_OPTIONS_LABEL else FILES_CANCEL_SELECTION_LABEL
             confirm { drawn ->
                 drawn.visit === frame.visit && drawn.state === expected && expected.sameSelectionListing(state) &&
-                    !expected.hasOwnerDialog && expected.selectedInfoEntry == null && expected.selection == selection && target in drawn.visible
+                    !expected.hasOwnerDialog && expected.selectedInfoEntry == null && expected.selection == selection &&
+                    target in drawn.visible && (FilesRow.position(label) == null || label in drawn.visible)
             }
         }
     }
@@ -311,6 +329,15 @@ internal fun FilesStore.filesScreenSurface(
                 changeSelectedItem({ openInfo(selected) }) {
                     it.state.selectedInfoEntry === selected && it.state.controlGroup === FilesControlGroup.INFO &&
                         it.visible.isNotEmpty()
+                }
+            }
+            val marked = requireNotNull(state.selection)
+            if (state.currentDirectoryPath != state.rootPath) {
+                for ((label, entry) in frame.visibleRows()) {
+                    if (controls.size >= FILES_CONTROL_LIMIT) break
+                    selectionChange(label, { toggleSelection(entry) }) {
+                        if (entry in marked) marked - entry else marked + entry
+                    }
                 }
             }
             "files-selection"
@@ -528,15 +555,8 @@ internal fun FilesStore.filesScreenSurface(
                                 it.state.listing == FilesListing.READY && !it.state.showsFilter
                         }
                     }
-                    val entries = state.visibleEntries
-                    val rows = frame.visible.mapNotNull { label ->
-                        val position = FilesRow.position(label) ?: return@mapNotNull null
-                        val entry = entries.getOrNull(position - 1) ?: return@mapNotNull null
-                        if (FilesRow.label(entry, position - 1) == label) position to label else null
-                    }
-                    for ((position, label) in rows.sortedBy { it.first }) {
+                    for ((label, entry) in frame.visibleRows()) {
                         if (controls.size >= FILES_CONTROL_LIMIT) break
-                        val entry = entries[position - 1]
                         val path = entry.path ?: continue
                         if (FilesOrganizer.parentPath(state.rootPath, path) != state.currentDirectoryPath ||
                             FilesOrganizer.normalizePath(path) != path || path.substringAfterLast('/') in setOf(".", "..")

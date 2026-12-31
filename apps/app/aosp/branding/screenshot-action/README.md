@@ -34,6 +34,10 @@ receipts.
      picture-in-picture. SystemUI checks each visible root's top activity and
      owner as well as its child tasks. The activity, focus, window bounds and
      visible task order must still match after capture and before each handoff.
+     The draft names the visible activity in the selected task. With App Lock
+     enabled, a child task whose real activity belongs to another package or
+     cannot be identified has no verified lock state for that activity, so
+     SystemUI withholds the draft.
      Provided images, custom save locations, standalone chat, App Lock, known
      wallet, password, authenticator and credential screens, and locked or
      other profiles retain Android's normal controls.
@@ -45,7 +49,9 @@ receipts.
      Edit. Failure leaves the normal shelf in place without a retry or chooser.
    - On Core, the explicit `.overlay.AlphaSavedScreenshotService` has first
      access for the open editor. It receives the monotonic request time and a
-     one-shot `ResultReceiver`. Only an explicit `RESULT_CANCELED` indicating
+     one-shot `ResultReceiver`. The intent carries the framework receiver so
+     Core can answer without loading a private SystemUI class. Only an explicit
+     `RESULT_CANCELED` indicating
      no active editor permits a fallback. No response, an unknown result or a
      duplicate response never starts a second handoff.
    - Without that service or after its explicit decline, SystemUI resolves
@@ -70,6 +76,11 @@ python3 fetch.py
 python3 prepare.py
 python3 test_screenshot_action.py
 ```
+
+On an Android build with this patch applied, run `atest AlphaScreenshotClaimTest`
+to check both editor replies through a framework-only extras class loader.
+The test exercises the Android parcel boundary. Verifying that the system
+keys create one removable draft still requires the running Alpha image.
 
 For read-only source admission on a reviewed `frameworks/base` checkout:
 

@@ -549,6 +549,8 @@ it('Picks a visible Browser tab by its original position in the launcher (spec/a
   expect(await offer()).not.toContain("roses");
   await submit("Tap the Clear search button.");
   expect(await search.inputValue()).toBe("");
+  await submit("Fill this Search Google or type a URL with Orchard");
+  expect(await search.inputValue()).toBe("Orchard");
   await search.fill("local unsent words");
   const enabled = await ask("List the enabled controls");
   expect(enabled).toContain("Clear search");
@@ -678,6 +680,15 @@ it.each(accountBuilds)('Opens and titles a new note in %s through Ask Alpha (spe
     await submit("Fill Note body with Pack snacks");
     expect(await body.inputValue()).toBe("Pack snacks");
     expect(await title.inputValue()).toBe("Weekend plans!");
+    const approve = phone.locator('[data-proto-id="screen-review"]').getByRole("button", { name: "Approve" });
+    await submit("Fill my Note body with Pack water");
+    expect(await body.inputValue()).toBe("Pack snacks");
+    await approve.click();
+    await submit("Fill this Note title with Day trip");
+    expect(await title.inputValue()).toBe("Weekend plans!");
+    await approve.click();
+    expect(await body.inputValue()).toBe("Pack water");
+    expect(await title.inputValue()).toBe("Day trip");
   }
 });
 

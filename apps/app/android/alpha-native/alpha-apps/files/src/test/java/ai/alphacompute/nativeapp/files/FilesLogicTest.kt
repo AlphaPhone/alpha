@@ -599,13 +599,18 @@ class FilesLogicTest {
         for (layout in FilesLayoutMode.entries) {
             val store = FilesStore(folder.copy(layoutMode = layout))
             val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
+            val first = "Toggle item in position 1"
+            val third = "Toggle item in position 3"
+            var visibleRows = emptySet<String>()
             fun frame(state: FilesUiState = store.uiState.value): FilesScreenFrame {
                 val shown = when {
                     state.nameDraft != null -> setOf(FILES_RENAME_LABEL, FILES_NAME_LABEL, FILES_CANCEL_LABEL)
                     state.selectedInfoEntry != null -> setOf(FILES_CLOSE_INFO_LABEL, FILES_PREVIEW_LABEL, FILES_RENAME_LABEL, FILES_DELETE_LABEL)
                     state.menu == FilesMenu.LIBRARY -> setOf(FILES_SELECT_LABEL)
                     state.selection == null -> setOf(FILES_OPTIONS_LABEL)
-                    else -> toolbar + setOf(FILES_DETAILS_LABEL, FILES_DELETE_LABEL, FILES_SHARE_LABEL, FILES_RENAME_LABEL, "Open folder in position 1")
+                    else -> toolbar + visibleRows + setOf(
+                        FILES_DETAILS_LABEL, FILES_DELETE_LABEL, FILES_SHARE_LABEL, FILES_RENAME_LABEL, "Open folder in position 1",
+                    )
                 }
                 return FilesScreenFrame(state, shown, visit = requireNotNull(visit.value))
             }
@@ -617,6 +622,9 @@ class FilesLogicTest {
                     assertTrue(confirm(shown))
                     assertFalse(confirm(FilesScreenFrame(expected, shown.visible, visit = FilesVisit())))
                     assertFalse(confirm(FilesScreenFrame(expected, emptySet(), visit = from.visit)))
+                    if (from.state.selection?.isEmpty() == true && expected.selection?.size == 1) {
+                        assertFalse(confirm(FilesScreenFrame(expected, shown.visible - third, visit = from.visit)))
+                    }
                     if (expected.selectedInfoEntry != null) {
                         assertTrue(confirm(FilesScreenFrame(expected, setOf(FILES_RENAME_LABEL), visit = from.visit)))
                     }
@@ -694,6 +702,39 @@ class FilesLogicTest {
             assertEquals(folder.copy(menu = null, layoutMode = layout), store.uiState.value)
             assertTrue(store.uiState.value.entries === sampleEntries)
             store.setMenu(FilesMenu.LIBRARY)
+            visibleRows = setOf(third, first, "Toggle item in position 01", "Toggle item in position 5")
+            assertEquals(true, act(FILES_SELECT_LABEL))
+            val empty = frame()
+            val rows = requireNotNull(actions.offer(caller, empty))
+            assertEquals(
+                listOf(FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL, first, third).map { "button" to it },
+                rows.targets.map { it.role to it.label },
+            )
+            for (row in sampleEntries) assertFalse(rows.toString().contains(row.name))
+            val toggle = rows.targets.single { it.label == third }
+            assertEquals(false, actions.perform(caller, empty, toggle.id, ScreenInput.Fill("hidden")))
+            assertEquals(true, actions.perform(caller, empty, toggle.id, ScreenInput.Press))
+            assertEquals(false, actions.perform(caller, empty, toggle.id, ScreenInput.Press))
+            assertEquals(false, act(first, empty))
+            assertTrue(store.uiState.value.selection?.single() === sampleEntries.last())
+            assertEquals(true, act(FILES_DETAILS_LABEL))
+            assertTrue(store.uiState.value.selectedInfoEntry === sampleEntries.last())
+            assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+            val picked = store.uiState.value
+            for (foreign in listOf(entry.copy(path = "/elsewhere/Projects"), entry.copy(uriString = "content://other"))) {
+                assertEquals(toolbar, labels(frame(picked.copy(entries = listOf(foreign), selection = emptySet()))))
+            }
+            assertEquals(true, act(first))
+            assertEquals(setOf(entry, sampleEntries.last()), store.uiState.value.selection)
+            assertEquals(true, act(third))
+            assertEquals(setOf(entry), store.uiState.value.selection)
+            assertEquals(true, act(first))
+            assertEquals(emptySet<FileEntry>(), store.uiState.value.selection)
+            assertEquals(true, act(FILES_SELECT_ALL_LABEL))
+            assertEquals(true, act(first))
+            assertEquals(sampleEntries.toSet() - entry, store.uiState.value.selection)
+            assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL))
+            store.setMenu(FilesMenu.LIBRARY)
             replaceBeforeDraw = true
             assertNull(act(FILES_SELECT_LABEL))
             assertNull(store.uiState.value.selection)
@@ -718,7 +759,10 @@ class FilesLogicTest {
                 val targets = when {
                     state.menu == FilesMenu.LIBRARY -> setOf(FILES_SELECT_LABEL)
                     state.selection == null -> setOf(FILES_OPTIONS_LABEL)
-                    else -> setOf(FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL, FILES_DELETE_LABEL, FILES_SHARE_LABEL)
+                    else -> setOf(
+                        FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL, FILES_DELETE_LABEL,
+                        FILES_SHARE_LABEL, "Toggle item in position 1",
+                    )
                 }
                 return FilesScreenFrame(state, targets, visit = requireNotNull(visit.value))
             }
@@ -775,7 +819,7 @@ class FilesLogicTest {
             section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
             isHomeScreen = false, hasAllFilesAccess = true, entries = sampleEntries,
         )
-        val targets = setOf(FILES_SELECT_LABEL, FILES_SELECT_ALL_LABEL, FILES_CANCEL_SELECTION_LABEL)
+        val targets = setOf(FILES_SELECT_LABEL, FILES_SELECT_ALL_LABEL, FILES_CANCEL_SELECTION_LABEL, "Toggle item in position 1")
         fun unavailable(state: FilesUiState) {
             val store = FilesStore(state)
             assertNull(store.filesScreenSurface(FilesScreenFrame(state, targets), store.screenHandlers()) { null })

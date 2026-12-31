@@ -170,6 +170,19 @@ public final class NativeAppScreensTest {
         assertNull(parse("files", "files-selection", details));
         assertNotNull(parse("files", "files-selection", cancel, details));
         assertNotNull(parse("files", "files-selection", cancel, button("Select all"), details));
+        var item = button("Toggle item in position 2");
+        var rows = parse("files", "files-selection", cancel, details, item);
+        assertNotNull(rows);
+        assertTrue(rows.summary().contains(item.label()));
+        assertFalse(screen(rows).getJSONArray("controls").getJSONObject(2).has("value"));
+        assertNull(parse("files", "files-selection", item));
+        assertNull(parse("files", "files-selection", cancel, item, item));
+        assertNull(parse("files", "files-selection", cancel, field(item.label())));
+        assertNull(parse("files", "files-library", item));
+        assertNull(parse("files", "files-info", button("Close"), item));
+        for (String suffix : List.of("0", "01", "-1", "1000000000", "2 selected", "3 report.pdf")) {
+            assertNull(parse("files", "files-selection", cancel, button("Toggle item in position " + suffix)));
+        }
         assertNull(parse("files", "files-library", details));
         var info = parse("files", "files-info", button("Close"), button("Rename"));
         assertNotNull(info);
@@ -878,7 +891,8 @@ public final class NativeAppScreensTest {
     // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
-    @Test public void mapsSearchAndCreditsOnlyAcceptTheirDrawnControlCombinations() {
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    @Test public void mapsSearchAndCreditsOnlyAcceptTheirDrawnControlCombinations() throws Exception {
         var field = field("Search");
         var raise = button("Raise the search");
         var clear = button("Clear search");
@@ -904,6 +918,28 @@ public final class NativeAppScreensTest {
         }
         for (String label : List.of("Recenter", "My location", "Use once", "Recent query", "gas station")) {
             assertNull(parse("maps", "maps-search", field, raise, button(label)));
+        }
+        var closeSaved = button("Close saved places");
+        String prefix = "Open saved place in position ";
+        for (String layer : List.of("maps-main", "maps-search", "maps-saved")) {
+            var companion = "maps-saved".equals(layer) ? closeSaved : field;
+            String target = prefix + 61;
+            var offer = parse("maps", layer, companion, button(target), button(prefix + 200));
+            assertNotNull(offer);
+            var operation = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                .put("role", "button").put("label", target));
+            assertNotNull(operation);
+            assertNotNull(offer.measured(operation));
+            assertNull(parse("maps", layer, button(target)));
+            assertNull(parse("maps", layer, companion, field(target)));
+            assertNull(parse("maps", layer, companion, button(target), button(target)));
+            assertNull(parse("maps", layer, companion, button("Remove from saved places")));
+            for (String invalid : List.of("0", "01", "201", "1 Private gate", "36.5,-122.5")) {
+                assertNull(parse("maps", layer, companion, button(prefix + invalid)));
+            }
+        }
+        for (String layer : List.of("maps-results", "maps-place-detail", "maps-directions")) {
+            assertNull(parse("maps", layer, field, button(prefix + 1)));
         }
     }
 

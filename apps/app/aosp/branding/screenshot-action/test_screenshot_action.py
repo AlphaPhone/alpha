@@ -71,7 +71,7 @@ class ScreenshotActionPlanTest(unittest.TestCase):
             self.assertTrue(any(p.endswith('/' + required) for p in preserved), required)
         for name, addition in {
             'ScreenshotData.kt': (
-                '    class AlphaDraft(val at: Long, val stillCurrent: suspend () -> Boolean)\n'
+                '    class AlphaDraft(val at: Long, val sourcePackage: String, val stillCurrent: suspend () -> Boolean)\n'
                 '    var alphaDraft: AlphaDraft? = null\n\n'
             ),
             'ScreenshotActionsController.kt': '        fun isCurrentScreenshot(): Boolean = screenshotId == currentScreenshotId\n\n',
@@ -143,8 +143,9 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         saved = provider[provider.index('override fun setCompletedScreenshot('):provider.index('override fun onAssistContent(')]
         self.assertIn('if (this.result != null)', saved)
         self.assertIn('result.user != request.userHandle', saved)
-        self.assertIn('actionIntentCreator.createAddToChat(result, request.packageNameString, checkEditor)', saved)
+        self.assertIn('actionIntentCreator.createAddToChat(result, draft.sourcePackage, checkEditor)', saved)
         self.assertIn('if (!draft.stillCurrent() || !draftIsCurrent())', saved)
+        self.assertIn('AlphaScreenshotActionPolicy.putEditorClaim(intent, claim, draft.at)', saved)
         self.assertIn('context.startServiceAsUser(intent, result.user)', saved)
         self.assertIn('Activity.RESULT_CANCELED -> offerDraft(result, draft, checkEditor = false)', saved)
         self.assertIn('if (answered) return', saved)
@@ -194,7 +195,15 @@ class ScreenshotActionPlanTest(unittest.TestCase):
         self.assertIn('!AlphaScreenshotActionPolicy.isEligibleTask(', processor)
         self.assertIn('leaves.remove(child.id) ?: return null', processor)
         self.assertIn('task.draftActivity(expectedDisplay, owner) ?: return null', processor)
+        self.assertIn('!AlphaScreenshotActionPolicy.appLockStateKnown(', processor)
+        self.assertIn('task.realActivity?.packageName,', processor)
+        self.assertIn('android.security.Flags.appLockCore()', processor)
         self.assertIn('children.add(DraftLeaf(child, top))', processor)
+        self.assertIn('it.task.id == type.contentTask.taskId &&', processor)
+        self.assertIn('it.activity.visible &&', processor)
+        self.assertIn('it.activity.component == window.activity.component', processor)
+        self.assertIn('!AlphaScreenshotActionPolicy.isChatOnlyScreenshot(source)', processor)
+        self.assertIn('ScreenshotData.AlphaDraft(requestedAt, source)', processor)
         self.assertIn('leaves.values.any { it.isVisible || it.isVisibleRequested }', processor)
         self.assertLess(processor.index('val screenshot = modify(original, type)'),
                         processor.index('val after = displayTasks.getDisplayContent(sourceDisplay)'))
@@ -273,6 +282,12 @@ public class PolicyTest {
             check(AlphaScreenshotActionPolicy.isEligibleTask(pkg, 10, 10), "eligible task " + pkg);
             check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, 10, 0), "mixed profile " + pkg);
             check(!AlphaScreenshotActionPolicy.isEligibleTask(pkg, -1, -1), "unknown owner " + pkg);
+            check(AlphaScreenshotActionPolicy.appLockStateKnown(pkg, pkg, true), "nested activity");
+            check(!AlphaScreenshotActionPolicy.appLockStateKnown(null, pkg, true), "unknown lock owner");
+            check(!AlphaScreenshotActionPolicy.appLockStateKnown("com.example.other", pkg, true),
+                    "real activity cannot attest a different package");
+            check(AlphaScreenshotActionPolicy.appLockStateKnown("com.example.other", pkg, false),
+                    "cross-package activity when App Lock is off");
             for (int mask = 0; mask < 16; mask++) {
                 boolean unlocked = (mask & 1) != 0;
                 int taskUser = (mask & 2) != 0 ? 10 : 0;

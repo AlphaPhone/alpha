@@ -2960,7 +2960,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
             readonly system?: string;
-            readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
+            readonly view?: "home" | "launcher" | "notes" | "phone" | "contacts" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
               | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera" | "slack" | "telegram";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
@@ -3533,6 +3533,28 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(available).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(available)).toMatch(/Home.*Calendar.*Clock/u);
         expect(JSON.stringify(available)).not.toContain("4 waiting");
+        const visibleMessages = {
+          view: "messages", reading: { text: "Messages" }, renderer: true,
+          displayed: [{ role: "button", label: "Search messages" }, { role: "button", label: "New message" },
+            { role: "button", label: "Private contact" }],
+          hostScreen: 'view: messages\n- button "Search messages"\n- button "New message"\n- button "Private contact"',
+        } as const;
+        const limited = await ask(availableQuestion, { ...visibleMessages, hosted: true });
+        expect(JSON.stringify(limited)).toMatch(/current view is Messages.*Search messages.*New message/u);
+        expect(JSON.stringify(limited)).not.toContain("Private contact");
+        const messageControls = "[answer] The current view is Messages. Button “Search messages”. Button “New message”.";
+        expect(await ask(availableQuestion, visibleMessages)).toMatchObject({ text: messageControls, toolCalls: [] });
+        expect(await ask(availableQuestion, { ...visibleMessages, hosted: "generate" })).toBe(messageControls);
+        expect(await ask("List two things I can interact with here", visibleMessages)).toMatchObject({ text: messageControls, toolCalls: [] });
+        const draftForm = { view: "contacts", reading: { text: "New contact" }, displayed: [
+          { role: "button", label: "Back" }, { role: "button", label: "Close" },
+          { role: "field", label: "Name" }, { role: "field", label: "Phone" }, { role: "field", label: "Email" },
+        ] } as const;
+        expect(await ask("List two fields on this page", draftForm)).toMatchObject({
+          text: "[answer] The current view is Contacts. Field “Name”. Field “Phone”.", toolCalls: [],
+        });
+        expect(await ask(availableQuestion, { ...visibleMessages, hosted: "generate", staleReadback: true }))
+          .toBe("[answer] The current screen description is unavailable.");
         const driveHome = await ask(availableQuestion, {
           hosted: true, renderer: true, view: "drive", reading: { layer: "Drive", tab: "Home", text: "Home" },
           displayed: [{ role: "button", label: "Search in Drive", disabled: true }, { role: "button", label: "Starred" }, { role: "button", label: "Shared" }],
@@ -3593,6 +3615,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }));
         expect(await ask("Please fill title with Weekend plans!", { ...noteEditor, hosted: true }))
           .toMatchObject(hostedFill("Title", "Weekend plans!"));
+        const qualifiedTitle = "Please fill the title with Weekend  plans!";
+        expect(await ask(qualifiedTitle, noteEditor)).toMatchObject(proposal({
+          type: "screen_fill", label: "Title", value: "Weekend  plans!",
+        }));
+        expect(await ask(qualifiedTitle, { ...noteEditor, hosted: true })).toMatchObject(hostedFill("Title", "Weekend  plans!"));
+        expect(await ask("Fill my Title with Groceries", noteEditor))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Title", value: "Groceries" }));
+        expect(await ask("Fill this Title with Rain with snow", noteEditor))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Title", value: "Rain with snow" }));
+        await expectUnavailable(qualifiedTitle, { displayed: [noteTitle, { ...noteTitle, label: "the Title", disabled: true }] });
+        await expectUnavailable(qualifiedTitle, { displayed: [noteTitle, { ...noteTitle, label: "TITLE" }] });
+        await expectUnavailable(qualifiedTitle, { ...noteEditor, reading: { text: "", truncated: true } });
+        await expectUnavailable(qualifiedTitle, { ...noteEditor, sensitive: true });
         await expectUnavailable("Could you press New note?", { displayed: [newNote, { ...newNote, label: "NEW NOTE" }] });
         await expectUnavailable("Please fill title with Weekend plans", { displayed: [noteTitle, { ...noteTitle, label: "TITLE" }] });
         await expectUnavailable("Would you please fill title with Weekend plans", { ...noteEditor, sensitive: true });
@@ -3681,6 +3716,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const draftWords = "Bring a jacket, then meet at the station";
         const draftRequest = "Fill the Message with " + draftWords;
         const draftControl = { view: "messages", displayed: [reviewedField] } as const;
+        expect(await ask("Fill the Message with Dinner plans", { view: "inbox", displayed: [
+          { role: "field", label: "Subject" }, { role: "field", label: "Message" },
+        ] })).toMatchObject(proposal({ type: "screen_fill", label: "Message", value: "Dinner plans" }));
         expect(await ask(draftRequest, draftControl)).toMatchObject(proposal({ type: "screen_fill", label: "Message", value: draftWords }));
         expect(await ask(draftRequest, { ...draftControl, hosted: true })).toMatchObject(hostedFill("Message", draftWords));
         expect(await ask("Press Done in Notes", { displayed: [reviewedDone] })).toMatchObject(proposal({ type: "screen_press", label: "Done" }));
@@ -3851,6 +3889,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(absent).toHaveProperty("messages.0.content", expect.stringContaining("Today"));
         expect(JSON.stringify(absent)).not.toMatch(/Choose date|Unlisted/u);
         expect(JSON.stringify(await ask("Press Today", { ...dates, retryCue: "Try the tool again" }))).toEqual(JSON.stringify(absent));
+        const generatedDates = { ...dates, hosted: "generate", view: "calendar" } as const;
+        const hiddenToday = await ask("Press Today", generatedDates);
+        expect(hiddenToday).toMatch(/^\[answer\] .*cannot find.*Today/iu);
+        expect(await ask("Press Today", { ...generatedDates, retryCue: "Try the tool again" })).toBe(hiddenToday);
         expect(await ask("Press Choose date", dates)).toMatchObject({ toolChoice: "required" });
         expect(await ask("Press Choose", dates)).toMatchObject({ toolChoice: "none", tools: [] });
         expect(await ask("Type London into the city field", dates)).toMatchObject({ toolChoice: "none", tools: [] });
@@ -3866,6 +3908,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(declined).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(declined)).not.toContain("private address");
         await expectUnavailable(missingField);
+        const declinedFill = await ask(missingField, generatedDates);
+        expect(declinedFill).toMatch(/^\[answer\] .*cannot find/iu);
+        expect(declinedFill).not.toMatch(/Destination|private address/u);
+        expect(await ask(missingField, { ...generatedDates, sensitive: true })).toBe(declinedFill);
+        expect(await ask("Press Thu 26", { ...draftDays, hosted: "generate" })).toBe(declinedFill);
         const activeTab = await ask("Which tab is selected?", {
           hosted: true, view: "clock", reading: { layer: "Clock", text: "Clock", tab: "World" },
           displayed: [{ role: "tab", label: "World", value: "selected" }], hostScreen: 'view: clock\n- tab "World"',
@@ -4037,11 +4084,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", linked)).toMatchObject(inference);
         configurePlannerProfile(runtime, { coreTools: ["VIEWS", proposalTool.name] });
         const blank = "Open Notes and press New note";
-        const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: declaredViews };
         // spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
         declaredViews.push("updates");
         // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"
         declaredViews.push("downloads", "all-files", "documents", "files-trash");
+        const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: [...declaredViews] };
         const inFiles = {
           view: "files", renderer: true, tools: linked.tools, reading: { text: "Files" }, rendererMetadata: { voiceUi: renderer },
           displayed: [{ role: "button", label: "Downloads" }, { role: "button", label: "Back" }],
@@ -4157,6 +4204,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         })).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view: "clock" } }] });
         expect(await ask("Open Clock", { ...linked, renderer: false })).toMatchObject(inference);
         expect(await ask("Open Clock", { ...linked, displayed: [{ role: "button", label: "Clock" }] })).toMatchObject(inference);
+        declaredViews.push("browser", "settings", "sound settings", "software update", "stopwatch", "bookmarks");
+        for (const request of ["Could you open my documents?", "Open the downloads?", "Open the settings?",
+          "Can you open Sound settings?", "Could you open updates?", "Show the software update?"]) {
+          expect(await ask(request, { ...linked, view: "inbox", reading: { text: "Inbox" } })).toMatchObject(inference);
+          expect(await ask(request, { ...linked, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
+        const browserHome = { view: "home", renderer: true, tools: linked.tools, displayed: [{ role: "button", label: "Browser" }] } as const;
+        for (const [prompt, view] of [["Open the stopwatch", "stopwatch"], ["Show my bookmarks", "bookmarks"]]) {
+          expect(await ask(prompt, browserHome)).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view } }] });
+        }
+        for (const prompt of ["Open the browser", "Could you open the browser?"]) {
+          expect(await ask(prompt, browserHome)).toMatchObject({
+            toolCalls: [{ name: "VIEWS", arguments: { view: "browser" } }],
+          });
+          expect(await ask(prompt, { ...browserHome, hosted: true })).toMatchObject({
+            toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["browser"] } } } }],
+          });
+          expect(await ask(prompt, { ...linked, displayed: [{ role: "button", label: "The browser" }] })).toMatchObject(inference);
+        }
+        expect(await ask("Open the browser and visit a page", linked)).toMatchObject(inference);
         expect(await ask("Open Calendar", linked)).toMatchObject(inference);
         const voiceUi = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: ["home", "calendar"] };
         const stockHome = { view: "home", renderer: true, withoutScreen: true, tools: linked.tools, rendererMetadata: { voiceUi } } as const;
@@ -4507,6 +4574,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         } } }] });
         expect(JSON.stringify(plannedReview)).not.toMatch(/sms_send|DECIDE_PENDING_REVIEW|"draft"/u);
         for (const unsafe of [{ smsCompose: false }, { signed: false }, { rendererMetadata: { pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiViews: ["sound settings"], agentActionMode: "direct-request-v1" } } },
           { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-request-v1" } } },
           { rendererMetadata: { voiceUi: { ...renderer, agentActionMode: "direct-files-only-v1" } } }]) {
           expect(await ask(words, { ...deferredSms, hosted: true, ...unsafe })).toMatchObject({ toolChoice: "auto" });

@@ -8969,7 +8969,9 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier current = () -> binding != null && interactionGeneration.get() == generation && uiTurnEpoch.get() == turn
             && brokerForegroundVisit.get() == window && !protectedForeground && !controlActive && !isSensitiveHidden()
             && !pickerHidden && !screenConsentHidden && !isVoiceSessionActive() && editingMessageId.isEmpty()
-            && (foregroundPackage.isEmpty() || foregroundPackage.equals(sourcePackage))
+            && (foregroundConfirmed
+                ? !foregroundPackage.isEmpty() && foregroundPackage.equals(sourcePackage)
+                : visit.assist() != null && visit.assist().ownsSavedScreenshot(sourcePackage))
             && (capturedScreen == null || !capturedScreen.protectedScreen)
             && (visit.assist() == null || !visit.assist().isInitialScreenBlocked())
             && isRootVisible() && currentComposerControl(visit, visit.field()) && binding.equals(currentDraftBinding())
@@ -9700,6 +9702,12 @@ public final class AlphaFloatingOverlayController implements
             sheetSearchNextButton, sheetSearchCloseButton, attachButton, inputField, sendButton };
     }
 
+    private boolean matchesSheetCaption(ComposerVisit visit, View control, String name) {
+        if (control == historyNewChat) return name.equalsIgnoreCase(historyNewChat.getText().toString());
+        return control == attachSearchTile && attachSearchTile.getChildAt(1) instanceof TextView caption
+            && mountedSheetControl(visit, caption) && name.equalsIgnoreCase(caption.getText().toString());
+    }
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     private HistoryRow visibleHistoryRow(ComposerVisit visit, int index) {
         if (!seeScreenEnabled || protectedForeground || hasPendingComposerWork() || !shownOnSheet(sheetHistoryPanel) || sheetHistoryList == null) return null;
@@ -9765,7 +9773,8 @@ public final class AlphaFloatingOverlayController implements
         for (View control : sheetControls()) {
             if (control == null || control == sendButton || control instanceof EditText) continue;
             String label = String.valueOf(control.getContentDescription());
-            if (hide ? control != hideSheetControl : !label.equalsIgnoreCase(name)) continue;
+            boolean byCaption = scoped && matchesSheetCaption(visit, control, name);
+            if (hide ? control != hideSheetControl : !label.equalsIgnoreCase(name) && !byCaption) continue;
             boolean localOnly = hide || scoped;
             if (!localOnly && !shownOnSheet(control)) continue;
             if (!localOnly && hasAppBehindSheet()) {
@@ -9777,7 +9786,8 @@ public final class AlphaFloatingOverlayController implements
                 || !quotedMessageText.isEmpty() || !currentComposerControl(visit, control)
                 || !clearSheetCommand(visit, request)) return true;
             if (editingMessageId.isEmpty() && quotedMessageText.isEmpty() && currentComposerControl(visit, control)
-                && TextUtils.equals(label, control.getContentDescription())) {
+                && TextUtils.equals(label, control.getContentDescription())
+                && (!byCaption || matchesSheetCaption(visit, control, name))) {
                 control.performClick();
             }
             return true;
