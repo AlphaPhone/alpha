@@ -340,6 +340,18 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(inPanel).toContain("Locked format (field, unavailable)");
     expect(inPanel).not.toMatch(/Result|Private|omitted/u);
     expect(list("Which panel is open, and which fields are on it?")).toBe(inPanel);
+    dialog.setAttribute("role", "menu");
+    dialog.setAttribute("aria-label", "Private menu");
+    const whichMenu = "Which menu is open?";
+    expect(list(whichMenu)).not.toMatch(/Private|Swatch|Result/u);
+    dialog.setAttribute("aria-label", "City options");
+    expect(list(whichMenu)).not.toContain("City options");
+    const inClock = screenReadCommand(whichMenu, screenShown("clock", 3, false, true, false));
+    if (!inClock) throw new Error("Expected a local menu reply");
+    expect(screenReadReply(inClock, true)).toBe("City options is open. Some screen content was omitted.");
+    dialog.setAttribute("data-state", "closed");
+    dialog.setAttribute("data-state", "open");
+    expect(screenReadReply(inClock, true)).not.toContain("City options");
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));

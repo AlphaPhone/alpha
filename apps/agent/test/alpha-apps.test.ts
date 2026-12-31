@@ -3258,6 +3258,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         expect(await ask("Which menu is open?", homeMenu))
           .toMatchObject({ text: "[answer] Home menu is open.", toolCalls: [] });
+        expect(await ask("Which menu is open?", { ...homeMenu, reading: { ...homeMenu.reading, truncated: true } }))
+          .toMatchObject({ text: "[answer] Home menu is open. The screen description is partial.", toolCalls: [] });
         expect(await ask("Which menu is open?", { ...homeMenu, sensitive: true })).toMatchObject(unavailable);
         for (const reading of [
           { layer: "launcher-apps", text: "Apps list" },

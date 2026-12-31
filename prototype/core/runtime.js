@@ -928,7 +928,8 @@ function bootPrototype(config = {}) {
     const topic = panelFields || editableFields ? "fields" : list?.[1].toLowerCase();
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
     const tabQuestion = /^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(text);
-    const read = presets || tabQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
+    const menuQuestion = /^(?:which|what) menu is (?:open|visible|in front)(?: right now)?[?.!]?$/iu.test(text);
+    const read = presets || tabQuestion || menuQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?[?.!]?$/i.test(text);
     const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
@@ -941,6 +942,11 @@ function bootPrototype(config = {}) {
     }
     if (!seen) return "I can’t use this screen.";
     if (read) {
+      if (menuQuestion) {
+        const menu = seen.page.matches('[role="menu"]:not([data-proto-id^="drawer-menu-"])')
+          && (seen.page.getAttribute("aria-label") || seen.page.dataset.nativeTitle);
+        return menu ? menu + " is open." : "I can’t tell which menu is open here.";
+      }
       if (tabQuestion) {
         if (seen.driveTab) return S.view + " has the “" + seen.driveTab + "” tab selected.";
         const [active, other] = seen.controls.filter(({ el, detail }) => el.matches('[role="tab"]') && detail === "selected");

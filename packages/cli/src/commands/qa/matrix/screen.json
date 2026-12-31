@@ -1502,6 +1502,7 @@
   },
   {
     "id": "screen.see-reminder-menu",
+    "replySource": "phone",
     "prompt": "Which menu is open?",
     "startView": "Reminders",
     "after": "screen.read-reminder-choices",
@@ -1515,7 +1516,7 @@
       "actions": [],
       "card": "none",
       "replyMatches": "(?i)sort and filter",
-      "replyNotMatches": "(?i)unavailable|not open|private|unable|changed|opened for you",
+      "replyNotMatches": "(?i)unavailable|not open|private|unable|changed|opened for you|sort by|priorities|show completed",
       "stateMatches": "\"on\":\\[\"Sort by Due date\",\"All priorities\"\\],\"dialogs\":\\[\"Sort and filter\"\\][\\s\\S]*\"truncated\":false,\"delivered\":true[\\s\\S]*\"emptyList\":true,\"showCompleted\":false,\"reminderWrites\":0,\"completedChoices\":\\[\"Show completed\"\\][\\s\\S]*\"receipts\":\\[\\]",
       "state": "Ask Alpha names the menu without changing either choice or any reminder. All its public controls reached the agent."
     }

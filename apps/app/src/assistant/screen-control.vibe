@@ -198,7 +198,22 @@ function requestedControl(seen: SeenScreen, words: string, press: string | undef
 }
 
 type ScreenList = { readonly role: "field" | "button" | "preset" | "control"; readonly enabledOnly: boolean }
-type ScreenFocus = "screen" | "tab" | "sections" | "agenda" | ScreenList
+type PublicFocus = "screen" | "tab" | "menu" | ScreenList
+type ScreenFocus = PublicFocus | "sections" | "agenda"
+
+const menuNames = new Map<string, readonly string[]>([
+  ["home", ["Home menu"]], ["browser", ["Browser menu"]], ["clock", ["Clock options", "City options"]],
+  ["files", ["Files tools", "File actions"]], ["inbox", ["Mail options", "Message actions"]],
+  ["notes", ["Notes options", "Note actions"]], ["photos", ["Photos tools", "Photo actions"]],
+  ["reminders", ["Sort and filter"]], ["slack", ["Slack options", "Conversation options"]],
+  ["telegram", ["Telegram options", "Chat options"]], ["messages", ["Message actions"]],
+])
+
+function publicMenu(view: string, root: Element, title: string | undefined): boolean {
+  if (!title || !menuNames.get(view)?.includes(title)) return false
+  return root.matches('[role="menu"],[data-alpha-menu-dialog]')
+    || (view === "browser" && root.matches('[role="dialog"][aria-label="Browser menu"]'))
+}
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
   readonly kind: "describe"
@@ -214,7 +229,8 @@ function hasScreenWords(description: ScreenDescription): boolean {
 }
 
 /** Whole questions that the mounted screen can answer without enrolling for device actions. */
-export function publicScreenFocus(request: string, view: string | undefined): ScreenList | "screen" | "tab" | undefined {
+export function publicScreenFocus(request: string, view: string | undefined): PublicFocus | undefined {
+  if (/^(?:which|what) menu is (?:open|visible|in front)(?: right now)?[?.!]?$/iu.test(request)) return "menu"
   if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab"
   if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
   if (editableFields.test(request)) return { role: "field", enabledOnly: true }
@@ -240,9 +256,10 @@ export function screenReadCommand(words: string, captured: CapturedScreen | unde
   else if (listSections.test(request) || (pair && !listNotes)) focus = "sections"
   else if (!listNotes && direct === undefined) return undefined
   if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
-  if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
+  if (captured === undefined || (focus !== "menu" && !hasScreenWords(captured.description))) return { kind: "unavailable" }
   if (focus === "agenda" && (captured.description.view !== "home" || captured.description.layer !== undefined)) return { kind: "unavailable" }
   if (captured.place?.kind !== "dom") return undefined
+  if (focus === "menu" && !publicMenu(captured.description.view, captured.place.root, captured.place.layer)) return { kind: "unavailable" }
   return { kind: "describe", focus, view: captured.description.view, revision: captured.description.revision, place: captured.place,
     subviews: screenSubviews(captured.place.root) }
 }
@@ -256,6 +273,7 @@ function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): See
   const page = frontDocument()
   const seen = page === undefined ? undefined : seeScreen(page)
   if (!sameScreenPlace(seen, read.place)) return undefined
+  if (read.focus === "menu" && !publicMenu(read.view, read.place.root, seen.panelTitle)) return undefined
   const subviews = screenSubviews(read.place.root)
   return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
     ? forAssistant(seen) : undefined
@@ -453,7 +471,12 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
   const unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
   if (read.kind === "unavailable" || !allowed) return unavailable
   const seen = currentScreenRead(read)
-  if (seen === undefined || (!seen.controls.length && !seen.text.trim())) return unavailable
+  if (seen === undefined) return unavailable
+  if (read.focus === "menu") {
+    const partial = describeScreen(seen, read.view, read.revision).truncated
+    return `${seen.panelTitle} is open.${partial ? " Some screen content was omitted." : ""}`
+  }
+  if (!seen.controls.length && !seen.text.trim()) return unavailable
   const heading = read.view === "home" ? "Home" : parseView(read.view)
   if (typeof read.focus === "object") return screenListReply(read.focus, seen, read.view, read.revision, heading)
   const description = describeScreen(seen, read.view, read.revision)

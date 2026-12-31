@@ -959,6 +959,12 @@ describe("Browser hit-test", () => {
     expect(panelAnswer).toContain("City options");
     expect(panelAnswer).toContain("Move up");
     expect(panelAnswer).not.toMatch(/Osaka|clock-city-options/u);
+    const atTokyo = screenShown("clock", 1, false, true, false);
+    const cityMenu = screenReadCommand("What menu is open?", atTokyo);
+    if (!cityMenu) throw new Error("Expected the city menu title");
+    expect(screenReadReply(cityMenu, true)).toBe("City options is open.");
+    expect(screenReadReply(cityMenu, false)).not.toContain("City options");
+    expect(screenReadCommand("What menu is open and press Remove", atTokyo)).toBeUndefined();
     await options.getByRole("menuitem", { name: "Move up", exact: true }).click();
     await expect.element(options).not.toBeInTheDocument();
     expect(screenReadReply(menu, true)).not.toContain("City options");
@@ -966,6 +972,7 @@ describe("Browser hit-test", () => {
     await pressFrom(mainDock, "launcher-world-first-options", "Tokyo options");
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-first-options" }));
     await expect.element(options.getByRole("menuitem", { name: "Move down", exact: true })).toBeVisible();
+    expect(screenReadReply(cityMenu, true)).not.toContain("City options");
     await pressFrom(mainDock, "launcher-world-move-down", "Move down");
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-move-down" }));
     await expect.element(options).not.toBeInTheDocument();

@@ -1325,7 +1325,7 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     : panel === `${view} unreachable` || panel === "Notes unavailable" ? `The screen says “${panel}”.${details}`
     : panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
     : `${panel} is open${panel === view ? "" : " in " + view}.${details}`;
-  return screen.truncated ? `${visible} The screen description is partial.` : visible;
+  return visible;
 }
 
 const screenNoun = /^(?:app|screen|view|panel|dialog|sheet|menu|tab|window|button|control|field|input|option|label|form|page|heading|title)s?$/u;
@@ -1549,7 +1549,8 @@ export async function localScreenRead(
     if (startedAt !== undefined && (!Number.isSafeInteger(startedAt) || localTimeLeft(Date.now() - startedAt) === 0)) return answer();
     if (turn && (turn.ownerText !== request || turn.signal.aborted
       || JSON.stringify(readTurnContext(turn.message).screen) !== JSON.stringify(screen))) return answer();
-    return answer(sharedScreenText(screen, read === "menu"));
+    const visible = sharedScreenText(screen, read === "menu");
+    return answer(screen.truncated ? `${visible} The screen description is partial.` : visible);
   }
   if (browserPage !== undefined || reviewedEmail !== undefined || useSelectedVoiceNoteTranscript === true
     || message.content.inReplyTo !== undefined) return select ? undefined : answer();

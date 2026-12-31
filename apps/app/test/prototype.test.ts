@@ -1088,6 +1088,7 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
     expect(previewControls).toContain("File actions");
     expect(previewControls).not.toContain(name);
     await submit("Press File actions");
+    expect((await ask("Which menu is open?")).trim()).toBe("File actions is open.");
     const menu = await ask("What controls are visible");
     expect(menu).toContain("Details");
     expect(menu).not.toMatch(/Share|Email|Android|Messages/);
