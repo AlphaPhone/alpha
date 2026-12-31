@@ -129,14 +129,19 @@ In the launcher and standalone web composer, Ask Alpha can open **Cc and
 Bcc** and ask to fill or clear a visible **To**, **Cc** or **Bcc** field.
 The owner reviews one complete address or a clear. The edit changes only
 the unfinished text on that line. It preserves the other lines, never
-looks up contacts, adds a recipient or sends mail. An address already on
-another line or among the recipients is refused. The approval expires if
-the account, draft or revision changes. Success requires the same field
+looks up contacts, adds a recipient or sends mail. The composer refuses
+an address already on another line or among the recipients, ignoring
+case and surrounding spaces when it compares addresses. Approval expires
+if the account, draft or revision changes. Success requires the same field
 showing the approved text in the next revision. The offer gives control
 labels without draft text or account, contact and file details. Choosing
 people or files and reviewing a Gmail action stay with the owner. The
 composer withdraws the field controls during those steps and when the
 draft has a Gmail copy, conflict or send outcome.
+
+The model counts a change to an unfinished address as a text edit.
+The phone checks the address and reads the field back under the
+[screen control rules](../assistant/context.md).
 
 For a new message, the owner can ask what is happening to Gmail's copy.
 With the same account readable and the status fully visible, standalone

@@ -138,9 +138,13 @@ function draftEdits({ runtime, state, words, mail, lettersStore, writable }: {
       const writing = () => runtime.runSync(Effect.flatMap(Writing, (machine) => machine.get()));
       const pending = words.pending ?? emptyAddressFields;
       const address = field !== "text" && field !== "subject";
-      if (address && value !== "" && (value.length > 4_000 || /[\p{Cc}\p{Cs}]/u.test(value) || !acceptable(value)
-        || [words.to, words.cc, words.bcc].some((line) => line.includes(value))
-        || Object.entries(pending).some(([name, other]) => name !== field && other === value))) return undefined;
+      if (address && value !== "") {
+        if (value.length > 4_000 || /[\p{Cc}\p{Cs}]/u.test(value) || !acceptable(value)) return undefined;
+        const key = value.toLowerCase();
+        const sameAddress = (other: string) => other.trim().toLowerCase() === key;
+        if ([words.to, words.cc, words.bcc].some((line) => line.some(sameAddress))
+          || Object.entries(pending).some(([name, other]) => name !== field && sameAddress(other))) return undefined;
+      }
       const shown = address ? pending[field] : field === "text" ? words.text.replace(/\r\n?/gu, "\n") : words.subject;
       if (input.value !== shown || lettersStore.words(draft) !== words || !current(writing(), letter.revision)) return undefined;
       const next = address ? { ...words, pending: { ...pending, [field]: value } } : { ...words, [field]: value };
