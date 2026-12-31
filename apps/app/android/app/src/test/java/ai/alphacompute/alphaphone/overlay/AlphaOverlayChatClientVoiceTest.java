@@ -437,6 +437,10 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertTrue(address.availableOn("browser-address"));
         assertFalse(address.availableOn("browser-home"));
         assertEquals("Fill Address", address.summary());
+        assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Please fill the Address field with tea  with roses.")));
+        assertEquals(fill, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Fill Find in page FIELD with Exact  words")));
         for (String prefix : List.of("my", "THIS")) {
             assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(
                 AlphaOverlayChatClient.namedPhoneUse("Please fill " + prefix + " Address with tea  with roses.")));
@@ -448,16 +452,21 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNotNull(search);
         assertTrue(search.availableOn("browser-home"));
         assertFalse(search.availableOn("browser-address"));
+        assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaOverlayChatClient.namedPhoneUse("Fill my Search Google or type a URL field with tea")));
         for (String request : List.of("Please fill my Address with: draft", "Fill THIS Find in page with key\nwords",
+            "Fill this Address field with", "Fill my Find in page field with  private",
             "Fill my\tSearch Google or type a URL with words", "Fill this Address with")) {
             assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
             assertTrue(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
         }
         assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft("Fill my Address without a prompt"));
+        assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft("Fill my Address field without a prompt"));
         assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft("Fill this Library with words"));
         for (String request : List.of("Tell me about Menu", "Find in page", "Press Delete", "Click History and open the first one",
             "Fill Library with title", "Press Ask Alpha", "Press Reload", "Press Clear history",
             "Fill my Library with words", "Fill this my Address with tea", "Press this Find in page",
+            "Fill Address field field with tea", "Fill the Library field with tea", "Press Find in page field",
             "Tap the Address button.", "Fill the Library with title", "Tap the Edit address tab.")) {
             assertNull(request, AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse(request)));
         }

@@ -1227,6 +1227,59 @@ class ClockLogicTest {
         assertEquals(true, addBengaluru.await())
         assertEquals(listOf("Mumbai", "Bengaluru"), persistence.loadWorldCities().map { it.city })
 
+        // spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities"
+        suspend fun exerciseCityOptions() {
+            val firstOptions = "City options in position 1"
+            val secondOptions = "City options in position 2"
+            val pinned = tabs + ADD_CITY_LABEL + mumbai.cardKey + bengaluru.cardKey + firstOptions + secondOptions
+            rendered(pinned - mumbai.cardKey - secondOptions)
+            assertEquals(tabs + ADD_CITY_LABEL, offer().targets.map { it.label }.toSet())
+            rendered(pinned - mumbai.cardKey)
+            assertEquals(tabs + ADD_CITY_LABEL + secondOptions, offer().targets.map { it.label }.toSet())
+            val clipped = offer().targets.single { it.label == secondOptions }.id
+            rendered(pinned - bengaluru.cardKey)
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), clipped, ScreenInput.Press))
+
+            rendered(pinned)
+            val open = request(secondOptions)
+            val menu = requireNotNull(store.uiState.value.cityOptions)
+            assertEquals(bengaluru, menu.city)
+            rendered(pinned)
+            assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+            rendered(pinned - bengaluru.cardKey + menu.marker)
+            testScheduler.runCurrent()
+            assertFalse(open.isCompleted)
+            rendered(pinned + menu.marker + "Remove")
+            assertEquals(true, open.await())
+            val options = offer()
+            assertEquals("clock-city-options", options.layer)
+            val heading = options.targets.single()
+            assertEquals("heading" to "City options", heading.role to heading.label)
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), heading.id, ScreenInput.Press))
+            store.closeCityOptions(menu)
+
+            rendered(pinned)
+            val reopen = request(secondOptions)
+            val secondVisit = requireNotNull(store.uiState.value.cityOptions)
+            store.closeCityOptions(menu)
+            rendered(pinned + menu.marker)
+            testScheduler.runCurrent()
+            assertFalse(reopen.isCompleted)
+            assertEquals(secondVisit, store.uiState.value.cityOptions)
+            persistence.deleteWorldCity(mumbai.id)
+            store.reloadFromPersistence()
+            rendered(tabs + ADD_CITY_LABEL + bengaluru.cardKey + firstOptions)
+            assertNull(reopen.await())
+            assertNull(store.uiState.value.cityOptions)
+            val reordered = offer().targets.single { it.label == firstOptions }.id
+            persistence.upsertWorldCity(mumbai)
+            store.reloadFromPersistence()
+            rendered(pinned)
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), reordered, ScreenInput.Press))
+            assertNull(store.uiState.value.cityOptions)
+        }
+        exerciseCityOptions()
+
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openTimer = VerifiedAgentOpen(
             uri = "alpha://clock/timer?seconds=90&label=Tea",

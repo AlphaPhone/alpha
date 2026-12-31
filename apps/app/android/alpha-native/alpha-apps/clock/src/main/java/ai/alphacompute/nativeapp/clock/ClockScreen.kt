@@ -372,7 +372,9 @@ internal fun ClockScreen(
     onCloseAddCity: () -> Unit,
     onCitySearchChange: (String) -> Unit,
     onAddCity: (CityResult) -> Unit,
-    onRemoveCity: (String) -> Unit,
+    onOpenCityOptions: (CityRow) -> Unit,
+    onCloseCityOptions: (ClockScreenPage.CityOptions) -> Unit,
+    onRemoveCity: (ClockScreenPage.CityOptions) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
     onOpenAccount: (() -> Unit)? = null,
@@ -446,6 +448,8 @@ internal fun ClockScreen(
                 onLapStopwatch = onLapStopwatch,
                 onResetStopwatch = onResetStopwatch,
                 onOpenAddCity = onOpenAddCity,
+                onOpenCityOptions = onOpenCityOptions,
+                onCloseCityOptions = onCloseCityOptions,
                 onRemoveCity = onRemoveCity,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onOpenAccount = onOpenAccount,
@@ -564,7 +568,9 @@ private fun ClockMainShell(
     onLapStopwatch: () -> Unit,
     onResetStopwatch: () -> Unit,
     onOpenAddCity: () -> Unit,
-    onRemoveCity: (String) -> Unit,
+    onOpenCityOptions: (CityRow) -> Unit,
+    onCloseCityOptions: (ClockScreenPage.CityOptions) -> Unit,
+    onRemoveCity: (ClockScreenPage.CityOptions) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenAccount: (() -> Unit)?,
     onBackToClock: (() -> Unit)?,
@@ -637,6 +643,8 @@ private fun ClockMainShell(
                     onOpenAccount = onOpenAccount,
                     palette = palette,
                     onOpenAddCity = onOpenAddCity,
+                    onOpenCityOptions = onOpenCityOptions,
+                    onCloseCityOptions = onCloseCityOptions,
                     onRemoveCity = onRemoveCity,
                     modifier = Modifier.weight(1f),
                 )
@@ -816,7 +824,9 @@ private fun WorldClockTabContent(
     onOpenAccount: (() -> Unit)?,
     palette: ClockPalette,
     onOpenAddCity: () -> Unit,
-    onRemoveCity: (String) -> Unit,
+    onOpenCityOptions: (CityRow) -> Unit,
+    onCloseCityOptions: (ClockScreenPage.CityOptions) -> Unit,
+    onRemoveCity: (ClockScreenPage.CityOptions) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val localZone = remember { ZoneId.systemDefault() }
@@ -824,6 +834,8 @@ private fun WorldClockTabContent(
     val heroSubline = AlarmScheduleCalculator.formatLocalHeroDateAndZone(uiState.nowEpochMs, localZone)
     val list = rememberLazyListState()
     val cities = uiState.worldCities
+    val page = uiState.overview
+    val options = uiState.cityOptions
     var picking by remember { mutableStateOf<List<WorldCityRecord>?>(null) }
     LaunchedEffect(uiState.cityPickerVisit, cities) {
         val before = picking
@@ -930,14 +942,17 @@ private fun WorldClockTabContent(
                 }
             }
 
-            itemsIndexed(uiState.worldCities, key = { _, city -> city.id }) { index, city ->
+            itemsIndexed(cities, key = { _, city -> city.id }) { index, city ->
                 WorldCityCard(
-                    city = city,
+                    row = CityRow(page, index),
+                    menu = options?.takeIf { it.index == index },
                     current = { list.showsItem(city.id, index + 2) },
                     nowEpochMs = uiState.nowEpochMs,
                     localZone = localZone,
                     palette = palette,
-                    onRemove = { onRemoveCity(city.id) },
+                    onOpen = onOpenCityOptions,
+                    onClose = onCloseCityOptions,
+                    onRemove = onRemoveCity,
                 )
             }
         }
@@ -947,20 +962,25 @@ private fun WorldClockTabContent(
 
 @Composable
 private fun WorldCityCard(
-    city: WorldCityRecord,
+    row: CityRow,
+    menu: ClockScreenPage.CityOptions?,
     current: () -> Boolean,
     nowEpochMs: Long,
     localZone: ZoneId,
     palette: ClockPalette,
-    onRemove: () -> Unit,
+    onOpen: (CityRow) -> Unit,
+    onClose: (ClockScreenPage.CityOptions) -> Unit,
+    onRemove: (ClockScreenPage.CityOptions) -> Unit,
 ) {
+    val city = row.city
     val isDaytime = AlarmScheduleCalculator.isDaytimeInZone(nowEpochMs, city.timeZoneId)
     val (timeDigits, timePeriod) = AlarmScheduleCalculator.formatWorldTimeParts(nowEpochMs, city.timeZoneId)
     val relative = AlarmScheduleCalculator.formatWorldOffsetRelative(nowEpochMs, city.timeZoneId, localZone)
         .replace(" | ", " \u00B7 ")
     val zoneAbbr = AlarmScheduleCalculator.formatWorldZoneAbbr(nowEpochMs, city.timeZoneId)
-    var menuExpanded by remember { mutableStateOf(false) }
-    ClockMenuCover(menuExpanded)
+    if (menu != null) DisposableEffect(menu) {
+        onDispose { onClose(menu) }
+    }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -1026,7 +1046,10 @@ private fun WorldCityCard(
             }
 
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { onOpen(row) },
+                    modifier = Modifier.clockControl(row.label, row, drawing = row, current = current),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreHoriz,
                         contentDescription = "${city.city} options",
@@ -1035,11 +1058,13 @@ private fun WorldCityCard(
                     )
                 }
                 DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
+                    expanded = menu != null,
+                    onDismissRequest = { menu?.let(onClose) },
                     containerColor = palette.popover,
                 ) {
+                    ClockMenuCover(menu == null)
                     DropdownMenuItem(
+                        modifier = if (menu == null) Modifier else Modifier.clockControl(menu.marker, drawing = menu),
                         text = { Text("Remove", color = palette.destructive) },
                         leadingIcon = {
                             Icon(
@@ -1049,10 +1074,7 @@ private fun WorldCityCard(
                                 modifier = Modifier.size(18.dp),
                             )
                         },
-                        onClick = {
-                            menuExpanded = false
-                            onRemove()
-                        },
+                        onClick = { menu?.let(onRemove) },
                     )
                 }
             }

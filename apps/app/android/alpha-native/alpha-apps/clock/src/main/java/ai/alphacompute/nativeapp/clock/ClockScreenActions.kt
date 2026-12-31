@@ -26,6 +26,7 @@ internal const val PAUSE_STOPWATCH_LABEL = "Pause"
 internal const val LAP_STOPWATCH_LABEL = "Lap"
 internal const val RESET_STOPWATCH_LABEL = "Reset"
 internal const val ADD_CITY_LABEL = "Add city"
+internal const val CITY_OPTIONS_LABEL = "City options"
 internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
 private const val CLOCK_CONTROL_LIMIT = 16
@@ -103,6 +104,11 @@ internal sealed interface ClockScreenPage {
         override val layer: String = "clock-new-timer"
     }
 
+    data class CityOptions(val visit: Long, val index: Int, val city: WorldCityRecord) : ClockScreenPage {
+        override val layer: String = "clock-city-options"
+        val marker: String get() = "clock-city-options:$visit:$index"
+    }
+
     data class CityPicker(
         val visit: Long,
         val revision: Long,
@@ -120,6 +126,12 @@ internal sealed interface ClockScreenPage {
 internal sealed interface ClockRow {
     val page: ClockScreenPage
     val label: String
+}
+
+// spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities"
+internal data class CityRow(override val page: ClockScreenPage.Overview, val index: Int) : ClockRow {
+    val city: WorldCityRecord get() = page.cities[index]
+    override val label: String get() = "$CITY_OPTIONS_LABEL in position ${index + 1}"
 }
 
 internal data class AlarmRow(override val page: ClockScreenPage.Overview, val index: Int) : ClockRow {
@@ -174,6 +186,11 @@ internal fun ClockStore.selectCity(result: CityResult): WorldCityRecord? {
     return addWorldCity(city.city, city.region, city.timeZoneId)
 }
 
+internal val ClockUiState.cityOptions: ClockScreenPage.CityOptions?
+    get() = cityOptionsIndex?.takeIf { canBrowseClock(ClockTab.WORLD) && it in worldCities.indices }?.let {
+        ClockScreenPage.CityOptions(screenRevision, it, worldCities[it])
+    }
+
 internal val ClockUiState.cityPicker: ClockScreenPage.CityPicker?
     get() = cityPickerVisit?.takeIf { selectedTab == ClockTab.WORLD }?.let {
         ClockScreenPage.CityPicker(it, screenRevision, citySearchQuery, worldCities)
@@ -197,6 +214,7 @@ internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
         else -> ClockScreenPage.Alarm(alarmDraft)
     }
     cityPickerVisit != null -> cityPicker
+    cityOptionsIndex != null -> cityOptions
     selectedTab == ClockTab.TIMER && timerCreatorVisit != null -> ClockScreenPage.TimerDraft(
         timerCreatorVisit, timerCreatorHours, timerCreatorMinutes, timerCreatorSeconds, timerCreatorLabel,
     )
@@ -274,7 +292,7 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
     fun field(label: String, action: suspend (String) -> Boolean?): ScreenControl.Field? =
         ScreenControl.Field(label, fill = action).takeIf { label in frame.mounts }
 
-    val controls = when (val page = frame.page) {
+    val controls: List<ScreenControl> = when (val page = frame.page) {
         is ClockScreenPage.Snooze -> buildList {
             if (CLOSE_SNOOZE_LABEL !in frame.mounts) return null
             fun choose(label: String, minutes: Int?) = ScreenControl.Button(label) {
@@ -353,6 +371,10 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }
             }
         }
+        is ClockScreenPage.CityOptions -> {
+            if (page.marker !in frame.mounts || page.city.cardKey !in frame.mounts) return null
+            listOf(ScreenControl.Heading(CITY_OPTIONS_LABEL))
+        }
         is ClockScreenPage.CityPicker -> buildList {
             field(SEARCH_CITY_LABEL) { value -> changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch(value) } }?.let(::add)
             button(CLEAR_SEARCH_LABEL) { changeAndConfirm(SEARCH_CITY_LABEL) { updateCitySearch("") } }?.takeIf { page.query.isNotEmpty() }?.let(::add)
@@ -401,6 +423,17 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }
             }
             entry?.let(::add)
+            for (index in page.cities.indices) {
+                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_WORLD_CITIES) break
+                val row = CityRow(page, index)
+                if (row.city.cardKey !in frame.mounts) continue
+                button(row.label) {
+                    if (frames.current(uiState.value) !== frame || !openCityOptions(row)) return@button false
+                    val after = uiState.value
+                    val menu = after.cityOptions ?: return@button null
+                    frames.confirm(frame, after, menu.marker, row.city.cardKey) { uiState.value }
+                }?.let(::add)
+            }
             for (preset in page.timerPresets()) {
                 if (preset.label in frame.mounts) add(ScreenControl.ReadOnlyOption(preset.duration, disabled = page.timers.size >= MAX_TIMERS))
             }

@@ -3258,6 +3258,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         expect(await ask("Which menu is open?", homeMenu))
           .toMatchObject({ text: "[answer] Home menu is open.", toolCalls: [] });
+        expect(await ask("Which menu is open?", { ...homeMenu, reading: { ...homeMenu.reading, truncated: true } }))
+          .toMatchObject({ text: "[answer] Home menu is open. The screen description is partial.", toolCalls: [] });
         expect(await ask("Which menu is open?", { ...homeMenu, sensitive: true })).toMatchObject(unavailable);
         for (const reading of [
           { layer: "launcher-apps", text: "Apps list" },
@@ -3602,11 +3604,36 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expectUnavailable("Fill the Search cities with region with London", {
           ...city, displayed: [...city.displayed, { role: "field", label: "Search cities with region" }],
         });
+        const byRole = "Could you fill the Search cities field with New  York";
+        expect(await ask(byRole, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "New  York" }));
+        expect(await ask(byRole, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "New  York"));
+        await expectUnavailable(byRole, { ...city, reading: { ...city.reading, truncated: true } });
+        await expectUnavailable(byRole, { ...city, displayed: [...city.displayed, { role: "field", label: "Search cities field", disabled: true }] });
+        await expectUnavailable(byRole, { ...city, displayed: [...city.displayed, { role: "button", label: "Search cities field" }] });
+        await expectUnavailable(byRole, { ...city, displayed: [...city.displayed, { role: "field", label: "Search Cities" }] });
+        await expectUnavailable("Fill Search cities field with region with London", {
+          ...city, displayed: [...city.displayed, { role: "field", label: "Search cities field with region" }],
+        });
+        const duration = "Snooze duration";
+        const alarm = { view: "clock", reading: { layer: "clock-alarm-draft", text: "New alarm" }, displayed: [
+          { role: "field", label: duration, value: "15m" }, { role: "button", label: duration },
+        ] } as const;
+        const setDuration = "Fill the Snooze duration field with 10m";
+        const filled = proposal({ type: "screen_fill", label: duration, value: "10m" });
+        expect(await ask("Fill Snooze duration with 10m", alarm)).toMatchObject(filled);
+        expect(await ask(setDuration, { ...alarm, displayed: [...alarm.displayed].reverse() })).toMatchObject(filled);
+        expect(await ask(setDuration, { ...alarm, hosted: true })).toMatchObject(hostedFill(duration, "10m"));
+        expect(await ask("Press Snooze duration", alarm)).toMatchObject(proposal({ type: "screen_press", label: duration }));
+        await expectUnavailable(setDuration, { ...alarm, displayed: [...alarm.displayed, { role: "field", label: "Snooze Duration" }] });
         const newNote = { role: "button", label: "New note" } as const;
         const noteTitle = { role: "field", label: "Title" } as const;
         const notesList = { displayed: [newNote] };
         const noteEditor = { displayed: [noteTitle] };
         const beforeNote = inferred;
+        const byName = "Fill Title field with Rain with snow";
+        expect(await ask(byName, noteEditor)).toMatchObject(proposal({ type: "screen_fill", label: "Title", value: "Rain with snow" }));
+        expect(await ask(byName, { displayed: [noteTitle, { ...noteTitle, label: "Title field" }] }))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Title field", value: "Rain with snow" }));
         expect(await ask("Could you press New note?", notesList)).toMatchObject(proposal({ type: "screen_press", label: "New note" }));
         expect(await ask("Please tap New note?", { displayed: [newNote, { ...newNote, label: "New note?" }] }))
           .toMatchObject(proposal({ type: "screen_press", label: "New note?" }));

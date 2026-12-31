@@ -1241,6 +1241,11 @@ type LiveStep = { readonly prompt: string; readonly after: Matches; readonly rep
 type LiveInstruction = LiveStep | ((ui: LiveWindow) => LiveStep);
 type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveInstruction[] };
 
+const pinnedLondon: Matches = ({ has, fields, labels }) => fields.length === 0 && has("Add city") && !has("No cities")
+  && !has("Close add city") && !has("Clear search") && has("London")
+  && labels.filter((label) => label.endsWith(" options")).join() === "London options";
+const cityOptions: Matches = ({ has, fields }) => fields.length === 0 && has("Remove") && !has("Add city") && !has("Close add city");
+
 const clockSteps = [
   { prompt: "What controls are visible", after: alarms, reply: /^Alarms\s+Visible controls include (?=.*World)(?=.*Timers)(?=.*Stopwatch)(?=.*New alarm)/ },
   { prompt: "Press World", after: world, reply: /^Done\.$/ },
@@ -2135,7 +2140,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "What controls are visible", after: blankBrowser,
         reply: /^Browser home\s+Visible controls include (?=.*Edit address)(?=.*Search Google or type a URL)/u },
       { prompt: "Tap the Edit address button.", shownPrompt: "Press Edit address", after: addressDraft(""), reply: /^Done\.$/u },
-      { prompt: "Please fill the Address with orchid.invalid", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
+      { prompt: "Please fill the Address field with orchid.invalid", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
         after: addressDraft("orchid.invalid"), reply: /^Done\.$/u },
       { prompt: "What controls are available", after: addressDraft("orchid.invalid"),
         reply: /^Edit address\s+Visible controls include (?=(?:[^,]+, )*Address[,.])(?=.*Clear address)(?=.*Cancel editing)(?![\s\S]*orchid)/iu },
@@ -2240,12 +2245,17 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
   {
     id: "live-clock-pin", app: "Clock", initial: alarms,
-    criterion: "Ask Alpha presses the first London result on an empty test clock and verifies the new World card",
+    criterion: "Ask Alpha pins London and opens its options by position without sharing the city or offering Remove",
     steps: [...clockSteps, {
       prompt: "Press Add city in result position 1", reply: /^Done\.$/,
-      after: ({ has, fields, labels }) => fields.length === 0 && has("Add city") && !has("No cities")
-        && !has("Close add city") && !has("Clear search") && has("London")
-        && labels.filter((label) => label.endsWith(" options")).join() === "London options",
+      after: pinnedLondon,
+    }, {
+      prompt: "List visible controls", after: pinnedLondon,
+      reply: /^(?![\s\S]*(?:London|Remove))(?=[\s\S]*\bCity options in position 1\b)/u,
+    }, {
+      prompt: "Press City options in position 1", after: cityOptions, reply: /^Done\.$/u,
+    }, {
+      prompt: "Which panel is open", after: cityOptions, reply: /^City options$/u,
     }],
   },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),

@@ -408,6 +408,27 @@ public final class NativeAppScreensTest {
         var world = parse("clock", "clock-world", button("World"), button("Alarms"));
         assertEquals("World Clock is open in Clock.", world.summary(tab, "Clock"));
         assertFalse(screen(world).has("tab"));
+        // spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities"
+        var firstCity = button("City options in position 1");
+        var lastCity = button("City options in position 24");
+        var cities = parse("clock", "clock-world", button("World"), firstCity, lastCity);
+        assertNotNull(cities);
+        var openCity = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+            .put("role", "button").put("label", lastCity.label());
+        assertNotNull(cities.measured(AlphaNativeScreen.Operation.parse(openCity)));
+        assertNull(parse("clock", "clock-world", firstCity, firstCity));
+        assertNull(parse("clock", "clock-world", field(firstCity.label())));
+        assertNull(parse("clock", "clock-add-city", field("Search cities"), firstCity));
+        for (var position : List.of("0", "02", "25", "1 Tokyo")) {
+            assertNull(parse("clock", "clock-world", button("City options in position " + position)));
+        }
+        var menu = new Control("heading", "City options");
+        var cityMenu = parse("clock", "clock-city-options", menu);
+        assertEquals("City options", cityMenu.summary());
+        assertNull(cityMenu.measured(AlphaNativeScreen.Operation.parse(openCity)));
+        assertNull(parse("clock", "clock-city-options", new Control("heading", "Tokyo options")));
+        assertNull(parse("clock", "clock-city-options", menu, firstCity));
+        assertNull(parse("clock", "clock-city-options", button("Remove")));
         assertEquals("Photo library is open in Photos.", parse("photos", "photos-all", button("Albums")).summary(tab, "Photos"));
         assertEquals("I can’t tell which tab is selected here.",
             parse("photos", "photos-album", button("Back to albums")).summary(tab, "Photos"));

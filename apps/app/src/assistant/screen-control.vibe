@@ -85,8 +85,8 @@ export interface ScreenVisit {
 const explicitScreenRead = /^(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?$/iu
 const controlQuestion = /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
 const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu
-const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu
-const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/iu
+const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and (?:which fields are on it|what is the (?:exact )?label of its (?:text )?field|what are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu
+const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?[?.!]?$/iu
 const listControls = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu
 const timerPresets = /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/iu
 const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
@@ -138,16 +138,21 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   const body = explicitFill.exec(command)?.[1]
   let request = command
   if (body !== undefined) {
-    const fields = (lead: string) => offer.controls.filter(({ role, label }) => {
-      const prefix = `${lead}${label} with `
-      return role === "field" && body.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+    const qualified = /^(?:the|my|this) /iu.exec(body)?.[0]
+    const fields = (lead: string) => offer.controls.flatMap((control) => {
+      const end = lead.length + control.label.length
+      if (body.slice(lead.length, end).toLowerCase() !== control.label.toLowerCase()) return []
+      if (control.role === "button" && offer.controls.some((other) => other.role === "field" && other.label === control.label)) return []
+      const connector = /^( field)? with /iu.exec(body.slice(end))
+      return connector ? [{ control, start: end + connector[0].length, suffix: !!connector[1], lead }] : []
     })
-    const literal = fields("")
-    const lead = literal.length === 0 ? /^(?:the|my|this) /iu.exec(body)?.[0] : undefined
-    const [field, other] = lead === undefined ? literal : fields(lead)
-    if (!field) return undefined
-    if (other || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false) return "unavailable"
-    request = `Fill ${field.label}${body.slice((lead?.length ?? 0) + field.label.length)}`
+    const matches = [...fields(""), ...(qualified ? fields(qualified) : [])]
+    const match = matches.find(({ suffix }) => !suffix) ?? matches[0]
+    if (!match) return / field with /iu.test(body) ? "unavailable" : undefined
+    const { control: field, start, lead, suffix } = match
+    if (field.role !== "field" || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false
+      || matches.some((other) => other.start !== start || (other !== match && other.lead === lead && other.suffix === suffix))) return "unavailable"
+    request = `Fill ${field.label} with ${body.slice(start)}`
   }
   const fill = literalScreenFill(offer.controls, request)
   if (fill === undefined) return body === undefined ? undefined : "unavailable"
@@ -194,7 +199,22 @@ function requestedControl(seen: SeenScreen, words: string, press: string | undef
 }
 
 type ScreenList = { readonly role: "field" | "button" | "preset" | "control"; readonly enabledOnly: boolean }
-type ScreenFocus = "screen" | "tab" | "sections" | "agenda" | ScreenList
+type PublicFocus = "screen" | "tab" | "menu" | ScreenList
+type ScreenFocus = PublicFocus | "sections" | "agenda"
+
+const menuNames = new Map<string, readonly string[]>([
+  ["home", ["Home menu"]], ["browser", ["Browser menu"]], ["clock", ["Clock options", "City options"]],
+  ["files", ["Files tools", "File actions"]], ["inbox", ["Mail options", "Message actions"]],
+  ["notes", ["Notes options", "Note actions"]], ["photos", ["Photos tools", "Photo actions"]],
+  ["reminders", ["Sort and filter"]], ["slack", ["Slack options", "Conversation options"]],
+  ["telegram", ["Telegram options", "Chat options"]], ["messages", ["Message actions"]],
+])
+
+function publicMenu(view: string, root: Element, title: string | undefined): boolean {
+  if (!title || !menuNames.get(view)?.includes(title)) return false
+  return root.matches('[role="menu"],[data-alpha-menu-dialog]')
+    || (view === "browser" && root.matches('[role="dialog"][aria-label="Browser menu"]'))
+}
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
   readonly kind: "describe"
@@ -210,7 +230,8 @@ function hasScreenWords(description: ScreenDescription): boolean {
 }
 
 /** Whole questions that the mounted screen can answer without enrolling for device actions. */
-export function publicScreenFocus(request: string, view: string | undefined): ScreenList | "screen" | "tab" | undefined {
+export function publicScreenFocus(request: string, view: string | undefined): PublicFocus | undefined {
+  if (/^(?:which|what) menu is (?:open|visible|in front)(?: right now)?[?.!]?$/iu.test(request)) return "menu"
   if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab"
   if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
   if (editableFields.test(request)) return { role: "field", enabledOnly: true }
@@ -236,9 +257,10 @@ export function screenReadCommand(words: string, captured: CapturedScreen | unde
   else if (listSections.test(request) || (pair && !listNotes)) focus = "sections"
   else if (!listNotes && direct === undefined) return undefined
   if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
-  if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
+  if (captured === undefined || (focus !== "menu" && !hasScreenWords(captured.description))) return { kind: "unavailable" }
   if (focus === "agenda" && (captured.description.view !== "home" || captured.description.layer !== undefined)) return { kind: "unavailable" }
   if (captured.place?.kind !== "dom") return undefined
+  if (focus === "menu" && !publicMenu(captured.description.view, captured.place.root, captured.place.layer)) return { kind: "unavailable" }
   return { kind: "describe", focus, view: captured.description.view, revision: captured.description.revision, place: captured.place,
     subviews: screenSubviews(captured.place.root) }
 }
@@ -252,6 +274,7 @@ function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): See
   const page = frontDocument()
   const seen = page === undefined ? undefined : seeScreen(page)
   if (!sameScreenPlace(seen, read.place)) return undefined
+  if (read.focus === "menu" && !publicMenu(read.view, read.place.root, seen.panelTitle)) return undefined
   const subviews = screenSubviews(read.place.root)
   return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
     ? forAssistant(seen) : undefined
@@ -449,7 +472,12 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
   const unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
   if (read.kind === "unavailable" || !allowed) return unavailable
   const seen = currentScreenRead(read)
-  if (seen === undefined || (!seen.controls.length && !seen.text.trim())) return unavailable
+  if (seen === undefined) return unavailable
+  if (read.focus === "menu") {
+    const partial = describeScreen(seen, read.view, read.revision).truncated
+    return `${seen.panelTitle} is open.${partial ? " Some screen content was omitted." : ""}`
+  }
+  if (!seen.controls.length && !seen.text.trim()) return unavailable
   const heading = read.view === "home" ? "Home" : parseView(read.view)
   if (typeof read.focus === "object") return screenListReply(read.focus, seen, read.view, read.revision, heading)
   const description = describeScreen(seen, read.view, read.revision)
