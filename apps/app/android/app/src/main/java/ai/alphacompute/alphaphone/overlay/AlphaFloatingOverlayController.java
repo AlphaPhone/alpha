@@ -9468,14 +9468,8 @@ public final class AlphaFloatingOverlayController implements
             Toast.makeText(appContext, R.string.alpha_overlay_toast_draft_wrong_session, Toast.LENGTH_SHORT).show();
             return;
         }
-        if (answer != null) {
-            closeAttachMediaSheet();
-            closeExpandedMessageActions();
-            clearVoiceInterimBubble();
-            dispatchTurnSubmission(answer.value().trim(), source, "", List.of(), answer.offer().scope(), answer, null);
-            return;
-        }
-        String request = inputField.getText() == null ? "" : inputField.getText().toString();
+        String request = answer != null ? answer.value()
+            : inputField.getText() == null ? "" : inputField.getText().toString();
         String text = request.trim();
         if (text.isEmpty() && pendingAttachments.isEmpty()) return;
         boolean typed = source == Submission.TYPED && pendingAttachments.isEmpty();
@@ -9496,6 +9490,10 @@ public final class AlphaFloatingOverlayController implements
         closeAttachMediaSheet();
         closeExpandedMessageActions();
         clearVoiceInterimBubble();
+        if (answer != null) {
+            dispatchTurnSubmission(text, source, "", List.of(), answer.offer().scope(), answer, null);
+            return;
+        }
 
         List<AlphaOverlayAttachments.AttachmentItem> sentAttachments = List.copyOf(pendingAttachments);
         String sentQuote = quotedMessageText;
