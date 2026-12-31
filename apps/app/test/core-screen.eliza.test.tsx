@@ -436,7 +436,17 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const fieldLease = lease;
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "set-snooze" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect([snooze, chooserOpen]).toEqual(["10m", false]);
-    await prompt("open-snooze", "Press Snooze duration", { type: "screen_press", label: snoozeLabel });
+    expect(card).toBeUndefined();
+    const openSnooze = { type: "screen_press", label: snoozeLabel } as const;
+    await prompt("review-snooze", "Press Snooze duration", openSnooze);
+    await expectCoreReview(reviewing, "review-snooze");
+    expect(card).toMatchObject({ title: "Press “Snooze duration”" });
+    expect(chooserOpen).toBe(false);
+    approve?.({ approved: false });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "review-snooze" && kind === "finished")?.text).toBe("Declined."), 60_000);
+    expect([snooze, chooserOpen, actions.length]).toEqual(["10m", false, beforePicker + 1]);
+    card = undefined;
+    await prompt("open-snooze", "Press the Snooze duration button", openSnooze);
     const buttonLease = lease;
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "open-snooze" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect([snooze, chooserOpen]).toEqual(["10m", true]);
