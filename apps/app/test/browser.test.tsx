@@ -20,7 +20,7 @@ import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
-import { type ScreenOperation, screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { type ScreenOperation, screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { runBrowserControl } from "../src/browser/agent.vibe";
 import { Pages, inputOf, openFindFromMenu, toggleDesktopSite } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
@@ -714,11 +714,15 @@ describe("The Browser on a phone", () => {
       "Read aloud",
       "Ask about page",
     ]);
-    const menu = screenShown("browser", 1, false, true, false)?.description;
-    expect(menu?.layer).toBe("Browser menu");
-    expect(menu?.controls.map(({ label }) => label)).toEqual(["Close menu", ...menuItems]);
+    const menu = screenShown("browser", 1, false, true, false);
+    expect(menu?.description.layer).toBe("Browser menu");
+    expect(menu?.description.controls.map(({ label }) => label)).toEqual(["Close menu", ...menuItems]);
+    const question = screenReadCommand("Which menu is open?", menu);
+    if (!question) throw new Error("Expected a local Browser menu reply");
+    expect(screenReadReply(question, true)).toBe("Browser menu is open.");
     await pressOnTop("Ask about page");
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    expect(screenReadReply(question, true)).not.toContain("Browser menu");
     expect(modalReads).toBe(0);
     expect(document.querySelector("[role='dialog'][aria-label='Ask about selected content']")).toBeNull();
     expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("");
