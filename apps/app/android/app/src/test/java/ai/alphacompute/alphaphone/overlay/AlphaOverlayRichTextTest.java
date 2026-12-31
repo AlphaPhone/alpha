@@ -195,6 +195,7 @@ public final class AlphaOverlayRichTextTest {
             "Press Next", "Please tap Save", "Click Search", "Fill Search with private words",
             "Would you press Save", "Could you please fill Search with private words",
             "Type Tokyo into the Search cities field", "Could you please enter private words in the Title field",
+            "Type private draft into the Title field.",
             "Fill Message Alpha with  private draft", "Please fill Message Alpha on the Ask Alpha sheet with  private draft",
             "Fill Message Alpha on the Ask Alpha sheet with:", "Fill Message Alpha with")) {
             String raw = "Pick one\n[CHOICE id=q]\n" + command + "=Skip\nlater=Later\nok=OK\n[/CHOICE]";

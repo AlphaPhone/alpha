@@ -101,7 +101,7 @@ function screenWords(text: string): string {
 
 const unsafeTypedValue = /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|[\p{Cc}\p{Zl}\p{Zp}"“”]| in(?:to)? |[.!?]$/iu;
 
-const typedFieldRequest = /^(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field$/iu;
+const typedFieldRequest = /^(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field[.!?]*$/iu;
 
 function fieldRequest(text: string): boolean {
   const words = screenWords(text);

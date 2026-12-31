@@ -991,7 +991,7 @@ function bootPrototype(config = {}) {
       requested = "alarm label";
       supplied = "";
     } else if (typing) {
-      const typed = /^(?:type|enter) (.{1,4000}?) in(?:to)? (?:the )?(.{1,120}) field$/iu.exec(command);
+      const typed = /^(?:type|enter) (.{1,4000}?) in(?:to)? (?:the )?(.{1,120}) field[.!?]*$/iu.exec(command);
       if (!typed || S.view === "Home" || typed[1].length > 4_000 || typed[1] !== typed[1].trim()
         || /[\p{Cc}\p{Zl}\p{Zp}"“”]|__ELIZA_(?:SECRET|CONTACT)_|\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\b/iu.test(command)
         || /[.!?]$| in(?:to)? /iu.test(typed[1]) || /(?:^| )in(?:to)? /iu.test(typed[2])) return unavailable;

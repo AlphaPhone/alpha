@@ -3600,6 +3600,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const typeLondon = "Please type London into the Search cities field";
         const typedCity = { type: "screen_fill", label: "Search cities", value: "New  York" } as const;
         expect(await ask(enterCity, city)).toMatchObject(proposal(typedCity));
+        expect(await ask(enterCity + "?", city)).toMatchObject(proposal(typedCity));
         expect(await ask(enterCity, { ...city, hosted: true })).toMatchObject(hostedFill(typedCity.label, typedCity.value));
         expect(await ask(typeLondon, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] }))
           .toMatchObject(proposal({ ...typedCity, value: "London" }));
@@ -3786,6 +3787,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           await ask(overlapRequest, { ...overlapping, displayed: [reviewedField, { ...longerField, label: "Message with Title" }] }),
           await ask(draftRequest, { ...draftControl, hosted: true, sensitive: true }),
           await ask("Could you please enter private details in the Message field", { ...draftControl, hosted: true, sensitive: true }),
+          await ask("Type private details into the Message field.", { ...draftControl, hosted: true, sensitive: true }),
           await ask(privateRequest, protectedDraft),
           await ask("Can you enter " + privateValue + " in the Message field", protectedDraft),
           await ask(privateRequest, { ...protectedDraft, shownPrefix: privateRequest }),

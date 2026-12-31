@@ -1007,7 +1007,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         try (var client = new AlphaOverlayChatClient(app, listener)) {
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
             String type = "Type London into the Search cities field";
-            for (var prompt : List.of(type, "Please enter London in Search cities field", "Could you type London into the Search cities field",
+            for (var prompt : List.of(type, type + ".", "Please enter London in Search cities field", "Could you type London into the Search cities field",
                 "Would you please enter New  York in the Search cities field", "Press New timer")) {
                 var admitted = new AtomicBoolean(true);
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, admitted::get, () -> false,

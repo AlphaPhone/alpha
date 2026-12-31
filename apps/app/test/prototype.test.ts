@@ -1057,6 +1057,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
     "Type Tokyo! into the Search cities field",
     "Enter Tokyo and press Add city in the Search cities field",
     "Type Tokyo into Name in the Search cities field",
+    "Type Tokyo into Name in the Search cities field.",
     "Type Tokyo into the Alarm label field",
   ]) {
     expect(await ask(request)).toContain("couldn’t find");

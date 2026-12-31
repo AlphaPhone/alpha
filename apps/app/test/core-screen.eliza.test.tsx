@@ -360,6 +360,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       "Type Private draft into the Subject field",
       "Can you enter Private draft and press Save in the Title field",
       "Type Private draft into the Body field in the Title field",
+      "Type Private draft into the Body field in the Title field.",
     ]) {
       const id = crypto.randomUUID();
       sendEvent?.("turn", { id, text, conversation });
