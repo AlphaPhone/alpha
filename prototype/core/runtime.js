@@ -397,7 +397,8 @@ const ui = {
         <button type="button" class="chip-clear" data-act="${esc(clearAct)}" aria-label="Clear ${esc(label)}"${attrStr(clearAttrs)}>${ui.icon("x", "ico-xs")}</button>
       </span>`;
     }
-    return `<button type="button" class="chip${active ? " active" : ""}" aria-pressed="${active}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${attrStr(attrs)}>${icon ? ui.icon(icon, "ico-sm") : ""}${esc(label)}</button>`;
+    const state = attrs?.role === "tab" ? "aria-selected" : "aria-pressed";
+    return `<button type="button" class="chip${active ? " active" : ""}" ${state}="${active}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${attrStr(attrs)}>${icon ? ui.icon(icon, "ico-sm") : ""}${esc(label)}</button>`;
   },
 
   switchEl({ checked = false, ariaLabel, act, attrs, disabled = false, id }) {
@@ -1129,7 +1130,7 @@ function bootPrototype(config = {}) {
     };
     const { el, label } = target;
     const unreviewedField = videoPosition || (S.view === "Notes" && seen.title === "Note editor") ||
-      ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
+      ["Phone", "Messages", "Telegram", "Slack", "Browser"].includes(S.view);
     const opensMail = el.dataset.act === "inbox-open-msg";
     const timer = S.view === "Clock" && seen.page.dataset.protoId === "view-clock-new-timer" && S.clk.newTimerPage;
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))

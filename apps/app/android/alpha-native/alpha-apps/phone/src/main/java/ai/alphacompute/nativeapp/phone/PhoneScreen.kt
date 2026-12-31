@@ -153,7 +153,7 @@ internal fun PhoneScreen(
     uiState: PhoneUiState,
     onSelectTab: (PhoneTab) -> Unit,
     onSelectRecentsFilter: (RecentsFilter) -> Unit,
-    recentsFilters: ScreenPlacements<Unit>,
+    buttons: ScreenPlacements<PhoneTab>,
     onRetryVoicemail: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
@@ -368,7 +368,7 @@ internal fun PhoneScreen(
                         labelOf = { it.label },
                         onSelect = onSelectRecentsFilter,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        itemModifier = { Modifier.screenPlacement(recentsFilters, Unit, it.label) },
+                        itemModifier = { Modifier.screenPlacement(buttons, PhoneTab.RECENTS, it.label) },
                     )
                 }
                 val status = uiState.callNotice ?: uiState.phoneStatusMessage
@@ -451,6 +451,7 @@ internal fun PhoneScreen(
             )
 
             PhoneTab.KEYPAD -> KeypadTab(
+                buttons = buttons,
                 dialInput = uiState.dialInput,
                 contacts = uiState.contacts,
                 onDialChar = onDialChar,
@@ -1131,6 +1132,7 @@ internal class PortraitKeypad(width: Dp, available: Dp, dock: Dp) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KeypadTab(
+    buttons: ScreenPlacements<PhoneTab>,
     dialInput: String,
     contacts: List<ContactEntry>,
     onDialChar: (String) -> Unit,
@@ -1144,6 +1146,7 @@ private fun KeypadTab(
 ) {
     val haptic = LocalHapticFeedback.current
     val matches = remember(dialInput, contacts) { T9DialMatcher.matchContacts(dialInput, contacts) }
+    val panelScroll = rememberScrollState()
 
     val details: @Composable ColumnScope.() -> Unit = {
         val list = rememberLazyListState()
@@ -1163,7 +1166,7 @@ private fun KeypadTab(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onAddToContacts(source) }
                             .mountedPhoneRow(source, onContactDraftSourceDrawn, ::MountedContactDraftSource) {
-                                list.showsItem("keypad-add-contact")
+                                !panelScroll.isScrollInProgress && list.showsItem("keypad-add-contact")
                             }
                             .padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1245,6 +1248,7 @@ private fun KeypadTab(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
+                        .screenPlacement(buttons, PhoneTab.KEYPAD, DIAL_BACKSPACE_LABEL) { !panelScroll.isScrollInProgress }
                         .clip(CircleShape)
                         .semantics { contentDescription = DIAL_BACKSPACE_LABEL }
                         .combinedClickable(
@@ -1291,6 +1295,7 @@ private fun KeypadTab(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
                                 .size(diameter)
+                                .screenPlacement(buttons, PhoneTab.KEYPAD, key.digit) { !panelScroll.isScrollInProgress }
                                 .clip(CircleShape)
                                 .combinedClickable(
                                     enabled = dialInput.hasRoomForDialDigit,
@@ -1367,11 +1372,11 @@ private fun KeypadTab(
     }
 
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 20.dp).navigationBarsPadding()) {
-        val insets = rememberAppBarOwnerInsets(PhoneTab.KEYPAD)
+        val insets = rememberAppBarOwnerInsets(PhoneTab.KEYPAD, PhoneTab.KEYPAD.screenDock)
         val nav = WindowInsets.navigationBars
         val dock = with(LocalDensity.current) { (insets.getBottom(this) - nav.getBottom(this)).coerceAtLeast(0).toDp() }
         val wide = maxWidth >= 480.dp && maxHeight < 540.dp
-        val panel = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        val panel = Modifier.fillMaxWidth().verticalScroll(panelScroll)
         if (wide) {
             val height = maxOf(maxHeight - dock, 228.dp)
             Row(panel.padding(bottom = dock).height(height), verticalAlignment = Alignment.CenterVertically) {

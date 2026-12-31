@@ -231,8 +231,10 @@ internal fun SlackStore.slackScreenSurface(
             setMenuOpen(true)
             drawn(SLACK_REFRESH_LABEL, uiState.value.panelVisit) { it.menuOpen && it.activeChannelId == null }
         })
-        for (section in SlackSection.entries.filterNot { it == state.section }) {
-            add(ScreenControl.Button(section.label) {
+        // spec/app/slack/index.md, "Story: Search my Slack workspace"
+        for (section in SlackSection.entries) {
+            if (section == state.section) add(ScreenControl.SelectedOption(section.label))
+            else add(ScreenControl.Button(section.label) {
                 val visit = Any()
                 setSection(section, visit)
                 drawn(section.label, visit) { it.activeChannelId == null && it.section == section && !it.loadingConversations }

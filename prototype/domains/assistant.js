@@ -1628,6 +1628,8 @@ P.registerDomain("assistant", {
       if (A.mailShareDialog || !agentReady(S) || turnBusy(A) || S.voice.active || S.dictation.active) return false;
       const fill = nativeFill(A.draftText);
       if (fill) return fillComposer(S, el, fill);
+      const browser = P.nativeSuite && S.view === "Browser" ? P.browserDraft(A.draftText || "") : undefined;
+      if (browser === null || browser && (A.attachments.length || A.quotedMessage || A.editingMessageId)) return false;
       const text = (A.draftText || "").trim();
       if (!text && A.attachments.length === 0) return false;
       const mail = A.attachments.find((a) => a.kind === "mail");
@@ -1657,7 +1659,7 @@ P.registerDomain("assistant", {
       const userMsg = {
         id: `m-${Date.now()}`,
         role: "user",
-        text: text || "Shared attachments",
+        text: browser ? "Fill " + browser.label : text || "Shared attachments",
         time: "Now",
         quote: A.quotedMessage ? { ...A.quotedMessage } : undefined,
         attachments: A.attachments.length ? A.attachments.map(({ id, kind, label }) => ({ id, kind, label })) : undefined,
@@ -1670,7 +1672,7 @@ P.registerDomain("assistant", {
       if (S.assistantDetent === "Typing") S.assistantDetent = "Sheet";
 
       // Ask peer domains first, then fall back to built-in assistant commands
-      const peerRes = ctx.findReply(text);
+      const peerRes = ctx.findReply(browser ? "Fill " + browser.label + " with " + browser.value : text);
       const replyObj = peerRes !== undefined
         ? (typeof peerRes === "string" ? { text: peerRes } : peerRes)
         : builtInAssistantReply(S, text, ctx);

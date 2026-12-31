@@ -395,6 +395,20 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await sharing.getAttribute("aria-checked")).toBe("false");
   await sharing.click();
   expect(await ask("Describe this screen")).toContain("Phone Use");
+  for (const app of ["Telegram", "Slack", "Signal"]) {
+    await page.getByRole("combobox", { name: "Jump to app" }).selectOption(app);
+    if (app !== "Signal") {
+      expect(await ask("Which tab is selected?")).toContain("can’t use this screen");
+      await phone.locator(".view-layer").getByRole("button", { name: "Decline", exact: true }).click();
+    }
+    expect(await ask("Which tab is selected?")).toContain("“All”");
+    await submit("Press Unread");
+    expect(await ask("Which tab is selected?")).toContain("“Unread”");
+    expect(await ask("Which buttons are available?")).not.toContain("Unread");
+    expect(await ask("Press Unread")).toContain("couldn’t find");
+    await submit("Press All");
+    expect(await ask("What controls are visible?")).toContain("All (selected)");
+  }
 });
 
 it('Opens a reminder by its current position in the overview, search and All without moving a draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
@@ -558,6 +572,17 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   expect(await ask("Press Open tab in position 3")).toContain("couldn’t find");
   await control("br-tab-select-tab-4").click();
   const search = control("browser-newtab-search");
+  const malformed = "Type private into the “Search Google or type a URL” field";
+  await submit(malformed);
+  const composer = phone.getByRole("textbox", { name: "Ask Alpha" });
+  expect(await composer.inputValue()).toBe(malformed);
+  await composer.fill("");
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  await submit("Could you please type tea  with roses into the Search Google or type a URL field");
+  expect(await search.inputValue()).toBe("tea  with roses");
+  expect(await offer()).not.toContain("roses");
+  await submit("Press Clear search");
+  expect(await search.inputValue()).toBe("");
   await search.fill("https://docs.elizaos.ai/vibestack");
   await search.press("Enter");
   await submit("Press Tabs");

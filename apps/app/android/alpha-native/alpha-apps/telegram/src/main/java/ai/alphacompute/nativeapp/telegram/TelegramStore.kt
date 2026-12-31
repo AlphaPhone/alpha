@@ -344,9 +344,9 @@ class TelegramStore(
         return runAuthStep { api.signOut() }
     }
 
-    suspend fun setFilter(filter: TelegramChatFilter) {
+    suspend fun setFilter(filter: TelegramChatFilter): Boolean {
         _uiState.update { it.copy(filter = filter, searchEdit = Any(), chats = emptyList(), contactMatches = emptyList()) }
-        refreshChats()
+        return refreshChats()
     }
 
     fun updateSearchQuery(query: String) {

@@ -212,7 +212,8 @@ public final class NativeAppScreensTest {
                 assertTrue(layer, layer.startsWith(view + "-"));
                 assertFalse(layer, controls.isEmpty());
                 for (Object registered : controls) {
-                    Control control = new Control(getField(registered, "role"), getField(registered, "label"));
+                    String role = getField(registered, "role");
+                    Control control = new Control("tab".equals(role) ? "button" : role, getField(registered, "label"));
                     String message = layer + " " + control.label();
                     var actions = withCompanions(view, layer, control);
                     var offer = AlphaNativeScreen.Offer.parse(app, actions, 1);
@@ -405,6 +406,34 @@ public final class NativeAppScreensTest {
         assertNotNull(parse("clock", "clock-stopwatch", button("Pause")));
         assertNull(parse("clock", "clock-alarms", button("Pause")));
         var tab = AlphaIpcContract.screenRead("What tab is currently active here?");
+        for (String app : List.of("Signal", "Slack", "Telegram")) {
+            String view = app.toLowerCase(java.util.Locale.ROOT);
+            String layer = view + ("slack".equals(view) ? "-channels" : "-chats");
+            String filter = switch (view) {
+                case "slack" -> "Direct";
+                case "signal" -> "Groups";
+                default -> "Archived";
+            };
+            var chats = parse(view, layer, selected(filter), button("Unread"));
+            var current = screen(chats);
+            assertEquals(filter, current.getString("tab"));
+            var controls = current.getJSONArray("controls");
+            assertEquals("tab", controls.getJSONObject(0).getString("role"));
+            assertEquals("selected", controls.getJSONObject(0).getString("value"));
+            assertEquals("tab", controls.getJSONObject(1).getString("role"));
+            assertFalse(controls.getJSONObject(1).has("value"));
+            assertEquals(app + " has the “" + filter + "” tab selected.", chats.summary(tab, app));
+            var request = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616").put("role", "button");
+            assertNull(chats.measured(AlphaNativeScreen.Operation.parse(request.put("label", filter))));
+            assertNotNull(chats.measured(AlphaNativeScreen.Operation.parse(request.put("label", "Unread"))));
+            var clipped = parse(view, layer, button("Unread"));
+            assertFalse(screen(clipped).has("tab"));
+            assertEquals(AlphaNativeScreen.TAB_UNAVAILABLE, clipped.summary(tab, app));
+            assertNull(parse(view, layer, selected(filter), selected("Unread")));
+            assertNull(parse(view, layer, selected("Unread (2)")));
+            assertNull(parse(view, layer, new Control("tab", filter)));
+            assertNull(parse(view, view + "-conversation", selected(filter)));
+        }
         var world = parse("clock", "clock-world", button("World"), button("Alarms"));
         assertEquals("World Clock is open in Clock.", world.summary(tab, "Clock"));
         assertFalse(screen(world).has("tab"));

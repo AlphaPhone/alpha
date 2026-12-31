@@ -2872,6 +2872,14 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(List.of(newTab, field), android.presses);
             assertEquals("orchard.invalid", android.lastValue);
             assertEquals(List.of("Done.", "Done."), replies);
+            var typed = AlphaNativeScreen.BrowserCommand.parse(
+                AlphaNativeScreen.BrowserCommand.localRequest("Could you please type orchid.invalid into the Address field"));
+            assertNotNull(typed);
+            task.visit.browserControl(typed, () -> true, replies::add);
+            android.reads.get(previousReads + 3).reply().accept(List.of(field));
+            assertEquals(List.of(newTab, field, field), android.presses);
+            assertEquals("orchid.invalid", android.lastValue);
+            assertEquals(List.of("Done.", "Done.", "Done."), replies);
             task.overlay.chatClientForTest().close();
         }
         try (var host = Robolectric.buildActivity(Activity.class).setup()) {
@@ -4738,7 +4746,14 @@ public final class AlphaFloatingOverlayControllerTest {
                     "Fill the Search Google or type a URL with\tprivate", "Please fill the Address\nwith private",
                     "Please fill the Address field with: private draft", "Fill this Find in page field with key\nwords",
                     "Fill my Search Google or type a URL field with\tprivate", "Fill the Address\tfield with private",
-                    "Fill the Address\twith private", "Fill  Find in page with private")) {
+                    "Fill the Address\twith private", "Fill  Find in page with private",
+                    "Could you fill the Address field with private", "Would you please fill Find in page with: private",
+                    "Can you type private into Address", "Type private into Address and press Go",
+                    "Type private into the “Address” field", "Enter private in \"Find in page\"",
+                    "Can you fill the ‘Search Google or type a URL’ field with private",
+                    "Enter private in the Find in page field", "Enter private in Address into Find in page",
+                    "Please type private\ntext into Address", "Type private into the\tSearch Google or type a URL field",
+                    "Type " + "a".repeat(4_001) + " into Address")) {
                 int before = messages.getChildCount();
                 composer.setText(command);
                 assertTrue(send.performClick());

@@ -454,6 +454,34 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(search.availableOn("browser-address"));
         assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
             AlphaOverlayChatClient.namedPhoneUse("Fill my Search Google or type a URL field with tea")));
+        for (String request : List.of("Can you fill this Address with tea  with roses.",
+            "Could you please fill the Address field with tea  with roses.",
+            "Would you type tea  with roses. into my Address field", "Please enter tea  with roses. in Address")) {
+            assertNull(AlphaOverlayChatClient.namedPhoneUse(request));
+            assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+        }
+        for (String request : List.of("Enter Exact  words in Find in page", "Could you please type Exact  words into the Find in page field")) {
+            assertEquals(fill, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+        }
+        assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaNativeScreen.BrowserCommand.localRequest("Type tea into this Search Google or type a URL")));
+        String longest = "a".repeat(4_000);
+        var bounded = AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest("Type " + longest + " in Address"));
+        assertNotNull(bounded);
+        assertEquals(longest, bounded.value());
+        for (String request : List.of("Type " + longest + "x into Address", "Type private into Address and press Go",
+            "Type private into Address in Find in page", "Enter words in London into Address", "Type private into Address field field",
+            "Type private  into Address", "Type  private into Address", "Enter private into the\tAddress",
+            "Type \u00a0private into Address", "Enter private\u2028words in Find in page",
+            "Would you enter private\ntext in my Find in page", "Type \"private\" into Address", "Enter into Address")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+            assertTrue(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
+        }
+        for (String request : List.of("Please type something into Library", "Can you enter text into Addressbook",
+            "Would you press the Menu button", "Could you fill my Address without a prompt")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.localRequest(request));
+            assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
+        }
         for (String request : List.of("Please fill my Address with: draft", "Fill THIS Find in page with key\nwords",
             "Fill this Address field with", "Fill my Find in page field with  private",
             "Fill my\tSearch Google or type a URL with words", "Fill this Address with")) {

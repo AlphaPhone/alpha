@@ -50,6 +50,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private val store get() = checkNotNull(residentStore)
     private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val frameCache = TelegramScreenFrameCache()
+    private val filterTabs = ScreenPlacements(TelegramChatFilter.ALL) { currentScreen() }
     private val savedRows = ScreenPlacements("") { currentScreen() }
     private val messageFields = ScreenPlacements(0L) { currentScreen() }
     private var renderedState: TelegramUiState? = null
@@ -229,6 +230,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 uiState = uiState,
                 chatVisit = visit,
                 messageFields = messageFields,
+                filterTabs = filterTabs,
                 savedRows = savedRows,
                 mediaLoader = mediaLoader,
                 onRetryStatus = { accountScope.launch { store.refreshStatusAndData() } },
@@ -388,7 +390,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             state?.activeChatId != null &&
                 TELEGRAM_MESSAGE_FIELD_LABEL in messageFields.visible(visit) { _, bounds -> bounds.bottom <= rowViewportBottom() }
         }
-        val frame = frameCache.frame(state, saved, messageVisit).also { mountedState.value = it }
+        val filters = if (state == null || state.activeChatId != null) emptySet() else {
+            val bottom = rowViewportBottom()
+            filterTabs.visible(state.filter) { _, bounds -> bounds.bottom <= bottom }
+        }
+        val frame = frameCache.frame(state, saved, messageVisit, filters).also { mountedState.value = it }
             ?.takeIf { it.state === residentStore?.uiState?.value }
         screenRendered(frame)
         return frame

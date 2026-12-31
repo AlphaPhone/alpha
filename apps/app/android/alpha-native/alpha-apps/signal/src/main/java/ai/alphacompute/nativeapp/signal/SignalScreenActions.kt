@@ -80,6 +80,7 @@ internal fun SignalUiState.canOfferScreen(): Boolean =
         (activeChatId == null || (!loadingMessages && loadedHistoryChatId == activeChatId &&
             activeChat?.let { !it.blocked && !it.isSafetyChanged && !it.isPendingRequest } == true))
 
+// spec/app/signal/index.md, "The signed Signal activity offers the labels of its current ordinary view and keeps message changes behind review"
 internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: SignalScreenFrameCache): ScreenSurface? {
     val state = frame.state
     if (uiState.value !== state || !state.canOfferScreen()) return null
@@ -142,10 +143,11 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
                     }
                 })
             }
-        } else if (!state.loadingStatus && !state.loadingChats) {
+        } else {
             for (filter in SignalChatFilter.railFilters(state.requestCount)) {
-                if (filter == state.filter || filter.label !in frame.visible) continue
-                add(ScreenControl.Button(filter.label) {
+                if (filter.label !in frame.visible) continue
+                if (filter == state.filter) add(ScreenControl.SelectedOption(filter.label))
+                else if (!state.loadingStatus && !state.loadingChats) add(ScreenControl.Button(filter.label) {
                     if (uiState.value !== state) return@Button false
                     if (!setFilter(filter)) null else drawn({ filter.label in it.visible }) {
                         it.activeChatId == null && it.filter == filter && it.searchEdit === state.searchEdit &&
