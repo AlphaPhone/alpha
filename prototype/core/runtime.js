@@ -924,12 +924,12 @@ function bootPrototype(config = {}) {
     const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
       ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
     const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu.test(text);
-    const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
+    const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and (?:which fields are on it|what is the (?:exact )?label of its (?:text )?field|what are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
     const topic = panelFields || editableFields ? "fields" : list?.[1].toLowerCase();
     const presets = S.view === "Clock" && /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/i.test(text);
     const tabQuestion = /^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(text);
     const read = presets || tabQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
-      || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
+      || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?[?.!]?$/i.test(text);
     const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);

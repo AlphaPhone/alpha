@@ -334,6 +334,12 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(list("List the editable fields")).toBe(editable);
     expect(list("Which fields are visible?")).toContain("Comment (field, unavailable)");
     expect(list("Which fields are visible?")).toContain("Locked format (field, unavailable)");
+    const inPanel = list(panel);
+    expect(inPanel).toContain("Swatch editor");
+    expect(inPanel).toContain("Instructions (field)");
+    expect(inPanel).toContain("Locked format (field, unavailable)");
+    expect(inPanel).not.toMatch(/Result|Private|omitted/u);
+    expect(list("Which panel is open, and which fields are on it?")).toBe(inPanel);
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));

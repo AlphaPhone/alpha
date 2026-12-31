@@ -1034,14 +1034,15 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
   expect(await name.inputValue()).toBe("Orchard");
-  for (const question of ["Which fields are visible?", "List the visible fields", "Which fields can I fill?", "List the editable fields"]) {
+  for (const question of ["Which fields are visible?", "List the visible fields", "Which fields can I fill?", "List the editable fields",
+    "Which panel is open and which fields are on it?"]) {
     expect((await ask(question)).trim()).toMatch(/^Rename\s+Name \(field\)$/);
   }
   for (const question of ["What buttons are available?", "Please list visible buttons."]) {
     expect((await ask(question)).trim()).toMatch(/^Rename\s+Cancel$/);
   }
   for (const question of ["Which controls can you see on the current screen right now?",
-    "Which panel is open and which fields are on it?", "Please list visible controls!"]) {
+    "Which panel is open?", "Please list visible controls!"]) {
     expect((await ask(question)).trim()).toBe(controls);
   }
   expect(await name.inputValue()).toBe("Orchard");
