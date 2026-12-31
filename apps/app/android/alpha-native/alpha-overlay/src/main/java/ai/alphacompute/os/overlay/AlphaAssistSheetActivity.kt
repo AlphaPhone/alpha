@@ -1156,14 +1156,15 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         ownerInput: Boolean = false,
         choice: SheetQuestions.Answer? = null,
     ) {
-        val calendarOwner = ownerInput && origin == SubmissionOrigin.Owner && sheetState.plainDraft &&
+        val source = if (choice != null) SubmissionOrigin.Choice else origin
+        val calendarOwner = ownerInput && source == SubmissionOrigin.Owner && sheetState.plainDraft &&
             sheetState.activeContext?.isSensitive != true && historyForFreshConversation.isNullOrEmpty() &&
             isCurrentOwner() && isLocalComposerForeground()
         hideSoftKeyboard()
         ownerComposer.retire()
         stopReadAloud()
         val before = sheetState
-        val started = when (val submission = AssistSheetReducer.beginSubmission(before, prompt, origin)) {
+        val started = when (val submission = AssistSheetReducer.beginSubmission(before, prompt, source)) {
             null -> return
             is Submission.Local -> {
                 if (submission.state.composerText.isEmpty()) ownerComposer.discardDraft()
@@ -1205,6 +1206,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 }
             } else agentClient.sendChatFor(
                 session = session,
+                origin = started.origin,
                 prompt = resolvedPrompt,
                 activeContext = activeContext,
                 calendarDelivery = receiptStore != null,
