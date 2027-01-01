@@ -1740,6 +1740,26 @@ class SignalAppTest {
         assertEquals("", store.uiState.value.inChatSearchQuery)
         assertTrue(store.uiState.value.inChatSearchResults.isEmpty())
         assertFalse(offer().targets.any { it.label == CLEAR_SEARCH_LABEL })
+        autoDraw = false
+        val searching = CompletableDeferred<Unit>()
+        probe.beforeResponse = { if (it == "/api/signal/account/search") searching.await() }
+        val pendingSearch = async(start = CoroutineStart.UNDISPATCHED) {
+            val field = offer().targets.single { it.label == SIGNAL_CHAT_SEARCH_FIELD }
+            actions.perform(assistant, frame(), field.id, ScreenInput.Fill("studio"))
+        }
+        assertFalse(pendingSearch.isCompleted)
+        assertEquals("studio", store.uiState.value.inChatSearchQuery)
+        mounts.chatPlaced(MountedSearchPill { drawing(store.uiState.value.inChatSearchQuery) }, true)
+        probe.beforeResponse = {}
+        searching.complete(Unit)
+        testScheduler.runCurrent()
+        frame()
+        assertNull(pendingSearch.await())
+        assertEquals(1, store.uiState.value.inChatSearchResults.size)
+        autoDraw = true
+        val freshClear = offer().targets.single { it.label == CLEAR_SEARCH_LABEL }
+        assertEquals(true, actions.perform(assistant, frame(), freshClear.id, ScreenInput.Press))
+        assertEquals("", store.uiState.value.inChatSearchQuery)
         val outgoing = store.uiState.value.messages.first { it.isOutbound }
         val staleDraft = requireNotNull(actions.offer(assistant, frame())).targets
             .single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
