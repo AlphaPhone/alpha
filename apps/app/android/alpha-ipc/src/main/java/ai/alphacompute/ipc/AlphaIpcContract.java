@@ -226,8 +226,8 @@ public final class AlphaIpcContract {
     /** A local fill's exact literal, empty for a missing or invalid separator, null for a different request. */
     public static String localDraft(String request, String field) {
         String command = request.stripLeading();
-        String polite = "Please ";
-        int start = command.regionMatches(true, 0, polite, 0, polite.length()) ? polite.length() : 0;
+        var polite = POLITE_COMMAND.matcher(command);
+        int start = polite.lookingAt() ? polite.end() : 0;
         String prefix = "Fill " + field + " with";
         if (!command.regionMatches(true, start, prefix, 0, prefix.length())) return null;
         int end = start + prefix.length();

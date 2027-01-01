@@ -2247,6 +2247,10 @@ it.each(["Core", "split"])('Fills only the current typed %s sheet draft and keep
   const original = await transcript.allTextContents();
   const send = action("nativeDraftFillAllowed").and(button("Send"));
   const fill = "Fill Message Alpha with";
+  const invalid = "Could you please fill Message Alpha on the Ask Alpha sheet with: private draft";
+  await draft.fill(invalid);
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(invalid);
   for (const suffix of ["", "   ", ": private", "\tprivate", ...(split ? [" a\u2028b", " " + "x".repeat(4001)] : [])]) {
     await draft.fill(fill + suffix);
     await draft.press("Enter");
@@ -2259,11 +2263,13 @@ it.each(["Core", "split"])('Fills only the current typed %s sheet draft and keep
   expect(await draft.inputValue()).toBe(fill + " retired");
   expect(await transcript.allTextContents()).toEqual(original);
   const literal = "  <private> & notes  ";
-  await draft.fill("  Please fill Message Alpha on the Ask Alpha sheet with " + literal);
-  await send.click();
-  expect(await draft.inputValue()).toBe(literal);
-  expect(await transcript.allTextContents()).toHaveLength(original.length + (split ? 0 : 1));
-  if (!split) expect((await phone.locator("[data-screen-reply]").innerText()).trim()).toBe("Filled Message Alpha.");
+  for (const prefix of ["  Please ", "Would you please "]) {
+    await draft.fill(prefix + "fill Message Alpha on the Ask Alpha sheet with " + literal);
+    await send.click();
+    expect(await draft.inputValue()).toBe(literal);
+  }
+  expect(await transcript.allTextContents()).toHaveLength(original.length + (split ? 0 : 2));
+  if (!split) expect((await phone.locator("[data-screen-reply]").allInnerTexts()).map((text) => text.trim())).toEqual(["Filled Message Alpha.", "Filled Message Alpha."]);
   const after = await transcript.allTextContents();
   await button("Chat actions").click();
   await phone.getByRole("button", { name: /^Attach media/ }).click();

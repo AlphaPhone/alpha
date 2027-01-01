@@ -613,6 +613,9 @@ object AssistSheetReducer {
             (origin == SubmissionOrigin.ReviewedEmail || origin == SubmissionOrigin.Choice) &&
                 (!state.canSwitchChat || state.attachSheetOpen)
         ) return null
+        if ((origin == SubmissionOrigin.Owner || origin == SubmissionOrigin.Launch) &&
+            AlphaIpcContract.localComposerDraft(rawPrompt) != null
+        ) return Submission.Local(if (state.composerText.isEmpty()) updateComposer(state, rawPrompt) else state)
         val trimmed = rawPrompt.trim()
         val screenshots = state.attachedScreenshots
         if (trimmed.isEmpty() && screenshots.isEmpty()) return null

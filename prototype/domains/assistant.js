@@ -599,7 +599,7 @@ function renderVoiceWaveform(V) {
 function nativeFill(text) {
   if (!P.nativeSuite) return;
   const command = text.trimStart();
-  const prefix = /^(?:please )?fill (?:message alpha(?: on the ask alpha sheet)?|((?:message alpha|voice prompt|search messages) in the assistant app)) with(?!\p{L})/iu.exec(command);
+  const prefix = /^(?:please[ ,]+|(?:can|could|would) you (?:please )?)?fill (?:message alpha(?: on the ask alpha sheet)?|((?:message alpha|voice prompt|search messages) in the assistant app)) with(?!\p{L})/iu.exec(command);
   if (!prefix) return;
   const end = prefix[0].length;
   return { app: Boolean(prefix[1]), literal: command[end] === " " ? command.slice(end + 1) : "" };
@@ -667,15 +667,16 @@ function talkCurrent(S) {
 function sendVoiceTurn(S) {
   const V = S.voice;
   if (!talkCurrent(S) || V.phase !== "listening" || V.micMuted || !V.interimUser.trim()) return false;
-  if (V.draftOnly) {
+  const local = nativeFill(V.interimUser);
+  if (V.draftOnly || (S.scenario === "split-sheet" && local && !local.app)) {
     stopTalk(S);
     if (!S.assistant.draftText && !S.assistant.attachments.length) {
-      S.assistant.draftText = V.interimUser.trim();
+      S.assistant.draftText = local ? V.interimUser : V.interimUser.trim();
       S.assistantDetent = "Sheet";
     }
     return;
   }
-  if (S.scenario !== "split-sheet" && nativeFill(V.interimUser)) {
+  if (S.scenario !== "split-sheet" && local) {
     V.interimUser = "";
     return;
   }
