@@ -6,7 +6,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { type Agent, performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, closedScreenChoice, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, privateScreenMounted, sameScreenRoot, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, closedScreenChoice, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, privateScreenMounted, sameScreenRoot, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenFieldEdit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type OwnedScreenFill, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -48,6 +48,7 @@ export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<
 interface ExposedControl {
   readonly control: ScreenControl
   readonly controlVisit: object | undefined
+  readonly edit: symbol | undefined
   readonly subviews: ReturnType<typeof controlSubviews>
   readonly choiceOwner?: object
 }
@@ -318,14 +319,27 @@ function sameScreenPlace(seen: SeenScreen | undefined, place: DomScreenPlace): s
     && (place.layerVisit === undefined || place.layerVisit === layerVisit(place.root))
 }
 
-function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): SeenScreen | undefined {
+function sameMountedScreen(place: DomScreenPlace, before: ReturnType<typeof screenSubviews>): SeenScreen | undefined {
   const page = frontDocument()
   const seen = page === undefined ? undefined : seeScreen(page)
-  if (!sameScreenPlace(seen, read.place)) return undefined
-  if (read.focus === "menu" && !publicMenu(read.view, read.place, seen.panelTitle)) return undefined
-  const subviews = screenSubviews(read.place.root)
-  return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
-    ? forAssistant(seen) : undefined
+  if (!sameScreenPlace(seen, place)) return undefined
+  const subviews = screenSubviews(place.root)
+  return subviews.size === before.size && [...before].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
+    ? seen : undefined
+}
+
+/** Keeps the mounted view and its nested visits local to the turn while the agent prepares to receive it. */
+export function screenStillShowing(captured: CapturedScreen | undefined): (() => boolean) | undefined {
+  const place = captured?.place
+  if (place?.kind !== "dom") return undefined
+  const subviews = screenSubviews(place.root)
+  return () => sameMountedScreen(place, subviews) !== undefined
+}
+
+function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): SeenScreen | undefined {
+  const seen = sameMountedScreen(read.place, read.subviews)
+  if (!seen || (read.focus === "menu" && !publicMenu(read.view, read.place, seen.panelTitle))) return undefined
+  return forAssistant(seen)
 }
 
 type PreferenceReview = (enabled: boolean) => Promise<boolean>
@@ -657,7 +671,8 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   for (const { element, control, choice } of seen.controls) {
     if (control.disabled || !described.has(control)) continue
     const controlVisit = screenControlVisit(element)
-    if (controlVisit !== false) exposed.set(element, { control, controlVisit, subviews: controlSubviews(element), choiceOwner: choice?.owner })
+    if (controlVisit !== false) exposed.set(element, { control, controlVisit, subviews: controlSubviews(element), choiceOwner: choice?.owner,
+      edit: control.role === "field" ? screenFieldEdit(element) : undefined })
   }
   return { description, place: { kind: "dom", root, ...(seen.panel && { panel: seen.panel }), layer, tab, heading, exposed, layerVisit: open,
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
@@ -725,7 +740,7 @@ interface Named {
   readonly target: OfferedControl
 }
 
-function named(operation: ScreenOperation, visit: ScreenVisit | undefined, readback?: ReturnType<typeof prepareHtmlScreenFill>): Named | undefined {
+function named(operation: ScreenOperation, visit: ScreenVisit | undefined, readback?: OwnedScreenFill | "pending"): Named | undefined {
   const page = frontDocument()
   if (page === undefined || visit?.place.kind !== "dom") return undefined
   const seen = seeScreen(page)
@@ -741,8 +756,10 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined, readb
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
   if (exposed === undefined) return undefined
+  if (operation.type === "screen_fill" && readback === undefined && exposed.edit !== screenFieldEdit(target.element)) return undefined
   const subviews = controlSubviews(target.element)
-  const scope = readback === undefined ? "layer" : "mount"
+  const settled = readback === "pending" ? undefined : readback
+  const scope = settled === undefined ? "layer" : "mount"
   if (subviews.length !== exposed.subviews.length || subviews.some((current, index) =>
     current.root !== exposed.subviews[index]?.root || current[scope] !== exposed.subviews[index]?.[scope])) return undefined
   const controlVisit = screenControlVisit(target.element)
@@ -751,7 +768,7 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined, readb
   const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
     : home?.contains(target.element) === true
   return !target.control.disabled && exposed.control.label === label && exposed.control.role === role
-    && (readback?.nextVisit ?? exposed.controlVisit) === controlVisit && exposed.choiceOwner === target.choice?.owner
+    && (settled?.nextVisit ?? exposed.controlVisit) === controlVisit && exposed.choiceOwner === target.choice?.owner
     && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
     ? { seen: { ...seen, controls }, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
 }
@@ -864,15 +881,21 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
     const registered = prepareOwnedScreenFill(target.element, operation.value)
-    const owned = registered === undefined ? prepareHtmlScreenFill(target.element, operation.value) : registered
+    const html = registered === undefined ? prepareHtmlScreenFill(target.element, operation.value) : undefined
+    const owned: OwnedScreenFill | undefined = registered ?? html
     if (!owned) return refused
     const noteEditor = Effect.try(() => view === "notes" && owned.retainedField
       ? target.element.closest('[data-alpha-subview="notes-editor"][data-alpha-suite-layer="notes-checklist-draft"]') : null) catch () => null
     const noteVisit = noteEditor === null ? undefined : layerVisit(noteEditor)
     const noteRoute = noteVisit === undefined ? undefined : (try (try Shell).get()).route
-    const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
-    if (!dispatched) return undefined
     const place = visit.place
+    if (place.exposed.get(target.element)?.edit !== screenFieldEdit(target.element)) return refused
+    const dispatched = Effect.try(() => {
+      if (html) return html.apply()
+      owned.apply()
+      return true
+    }) catch () => undefined
+    if (!dispatched) return dispatched === false ? refused : undefined
     const checks = owned.waitForReadback || owned.nextVisit !== undefined ? 8 : 1
     for (let check = 0; check < checks; check++) {
       try sleep(Duration.millis(settleMillis))
@@ -890,7 +913,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       } else {
         const pending = Effect.try(() => owned.nextVisit !== undefined && screenControlVisit(target.element) !== owned.nextVisit) catch () => undefined
         if (pending === undefined) return undefined
-        if (named(operation, visit, pending ? undefined : owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
+        if (named(operation, visit, pending ? "pending" : owned)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
         if (pending) continue
       }
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false

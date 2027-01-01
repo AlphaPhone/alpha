@@ -71,7 +71,7 @@ internal class BrowserPageSharing(
     private var sharing: Job? = null
     private var ownerScope: String? = null
     private var approved: ResidentSession? = null
-    private var grant = Any()
+    private var visibleGrant: Any? = Any()
     private var reading: Any? = null
     private var held: BrowserUiState? = null
     private var previousTabs = emptyMap<String, Long>()
@@ -92,7 +92,7 @@ internal class BrowserPageSharing(
     }
 
     fun isApprovedFor(owner: ResidentSession?): Boolean =
-        owner != null && approved === owner && owner === sessions.value
+        visibleGrant != null && owner != null && approved === owner && owner === sessions.value
 
     fun permits(page: BrowserTab): Boolean = !page.isPrivate && permitsReview(page)
 
@@ -136,13 +136,13 @@ internal class BrowserPageSharing(
         val state = pages.value
         val page = state.activeTab ?: return null
         val owner = approved ?: return null
-        val approval = grant
+        val approval = visibleGrant ?: return null
         if (reading != null || owner.ownerScope != ownerScope || owner.epoch != epoch ||
             page.id != tab || page.pageTextRevision.toString() != revision ||
             AlphaContextContract.publishableHttpUrl(page.url) != address ||
             state.activeSheet != BrowserSheet.NONE || state.clearing || state.isEditingOmnibox || state.findState.active
         ) return null
-        fun current() = grant === approval && pages.value === state && held == null && permits(page)
+        fun current() = visibleGrant === approval && pages.value === state && held == null && permits(page)
         if (!current()) return null
         reading = approval
         return try {
@@ -159,9 +159,19 @@ internal class BrowserPageSharing(
         }
     }
 
-    fun withholdForDraft() {
-        grant = Any()
+    private fun retireRead(covered: Boolean = visibleGrant == null) {
+        visibleGrant = if (covered) null else Any()
         reading = null
+    }
+
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    fun coverageChanged(covered: Boolean) {
+        retireRead(covered)
+        if (covered) clear() else publishCurrent(pages.value)
+    }
+
+    fun withholdForDraft() {
+        retireRead()
         held = pages.value
         clear()
     }
@@ -173,7 +183,7 @@ internal class BrowserPageSharing(
     }
 
     private fun publishCurrent(state: BrowserUiState, isRenewal: Boolean = false) {
-        if (state === held || approved == null || approved !== sessions.value) return
+        if (visibleGrant == null || state === held || approved == null || approved !== sessions.value) return
         held = null
         val checked = state.activeTab?.let(::permits) == true
         val snapshot = BrowserContextBuilder.fromState(state, browserPageShared = checked)
@@ -182,8 +192,7 @@ internal class BrowserPageSharing(
 
     private fun refresh(owner: ResidentSession?) {
         approved = null
-        grant = Any()
-        reading = null
+        retireRead()
         held = null
         revokeReview()
         sharing?.cancel()

@@ -16,7 +16,7 @@ import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import { Agent, type Reached } from "../src/platform/agent.vibe";
 import { forgetOwner, launchOwnerOf, ownerAt } from "../src/platform/owner.vibe";
-import { closeAll, drawn, later, only, press, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, goHome, later, only, press, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { alsoPending, textReview, type TextReviewScene } from "./fakes/text-review.ts";
@@ -278,7 +278,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
   });
 
   // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"; spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
-  it("in Voice with Ask before Alpha acts off, executes calls_read_recent and messages_read_recent directly and speaks the read-completion answer", async () => {
+  it.each(["stay", "return"] as const)("in Voice with Ask before Alpha acts off, executes calls_read_recent and messages_read_recent directly and speaks the read-completion answer, then prepares an event in Calendar (%s)", async (visit) => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
     world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: Date.now() - 60_000, body: "Lunch at noon?", read: false });
@@ -328,9 +328,29 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     const beforeEvent = world.voice.spoken.length;
     world.ask.nextReplyChunks = ["Opening a new event for test event."];
     world.ask.nextActions = () => bindDirectRead(world, review);
-    await drawn(() => speak(world, "Create an event at 5pm today called test event"));
-    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === "Calendar");
+    const seeingCalendar = () => until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Calendar");
+    world.calendar.holdAgentSource = true;
+    try {
+      await drawn(() => speak(world, "Create an event at 5pm today called test event"));
+      await until(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === "Calendar");
+      await seeingCalendar();
+      await vi.waitFor(() => expect(world.calendar.heldAgentSources.length).toBeGreaterThan(0));
+      if (visit === "return") {
+        await goHome(alpha);
+        await until(alpha, area, Conversation, (s) => s.context.showing.tag === "Home");
+        await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((shell) => shell.send({ type: "openView", view: "Calendar" }))));
+        await seeingCalendar();
+      }
+    } finally {
+      world.calendar.holdAgentSource = false;
+      await drawn(() => world.calendar.heldAgentSources.splice(0).forEach((release) => release()));
+    }
     await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening" && s.mic === "On");
+    if (visit === "return") {
+      expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "failed", operationId: "voice-event" }));
+      expect(document.querySelector("input[aria-label='Title']")).toBeNull();
+      return;
+    }
     expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-event", result: { kind: "calendar-draft", status: "opened" } }));
     expect(world.voice.spoken.slice(beforeEvent).map((said) => said.text)).toContain("Opening a new event for test event.");
     expect(document.body.textContent).not.toContain("Alpha couldn’t complete that read.");
