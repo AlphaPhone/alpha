@@ -120,8 +120,7 @@ const nativeTabButtons = [
   { view: "photos", layers: ["photos-all", "photos-albums", "photos-videos"], labels: ["Library", "Albums", "Videos"] },
 ]
 
-/** Pin a literal press to its offered control. Titles and camera destinations must never fall through to a similar name. */
-export function nativePressTarget(offer: NativeScreenOffer, words: string): ScreenControl | "unavailable" | undefined {
+function nativePressMatch(offer: NativeScreenOffer, words: string): { control: ScreenControl; section: boolean } | "unavailable" | undefined {
   const press = explicitPress.exec(words.trim())
   if (press === null) return undefined
   const names = (name: string) => offer.controls.some((control) => normalLabel(control.label) === name)
@@ -138,8 +137,10 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
   if (choice.kind !== "one") return unmatched
   const { control } = choice
   const role = control.role === "toggle" ? "button" : control.role
+  const index = offer.controls.indexOf(control)
   const section = named?.[2] === "tab" && (role === "tab" || (control.role === "button" && offer.tab === undefined
-    && offer.actionable?.includes(offer.controls.indexOf(control)) === true
+    && offer.actionable?.includes(index) === true && !offer.reviewable?.includes(index) && !offer.requiresOwnerReview?.includes(index)
+    && control.value !== "selected" && screenControlRun(control, false) === "ControlRunsNow"
     && nativeTabButtons.some(({ view, layers, labels }) => view === offer.view && layers.includes(offer.layer) && labels.includes(control.label))))
   if (named && role !== named[2] && !section) return "unavailable"
   const target = normalLabel(control.label)
@@ -147,9 +148,15 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
   if (control.disabled || offer.controls.some((other) => other !== control && other.role !== "field"
     && normalLabel(other.label) === normalLabel(control.label))) return "unavailable"
   if (control.value === "selected" && (control.role === "tab"
-    || (control.role === "option" && offer.actionable?.includes(offer.controls.indexOf(control)) === false))) return "unavailable"
-  if (lens && (control.role !== "button" || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
-  return control
+    || (control.role === "option" && offer.actionable?.includes(index) === false))) return "unavailable"
+  if (lens && (control.role !== "button" || offer.actionable?.includes(index) === false)) return "unavailable"
+  return { control, section }
+}
+
+/** Pin a literal press to its offered control. Titles and camera destinations must never fall through to a similar name. */
+export function nativePressTarget(offer: NativeScreenOffer, words: string): ScreenControl | "unavailable" | undefined {
+  const match = nativePressMatch(offer, words)
+  return match === "unavailable" ? match : match?.control
 }
 
 /** Bind a whole named command to its offered control and the owner's literal, leaving conversational requests to the resident. */
@@ -689,11 +696,14 @@ const publicNativeChoices: readonly {
 ]
 
 /** Describes the app's admitted native controls and public selections without sending Android action handles, leases or field values. */
-export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
+export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean, ownerWords?: string): CapturedScreen | undefined {
   if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view, offer.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  const press = ownerWords === undefined ? undefined : nativePressMatch(offer, ownerWords)
+  const section = press !== "unavailable" && press?.section ? press.control : undefined
   const choices = publicNativeChoices.filter((choice) => choice.view === view && choice.layer === offer.layer)
   const controls = offer.controls.map((seen) => {
     const { value, ...control } = seen
+    if (seen === section && control.role === "button") return { ...control, role: "tab" as const }
     if (control.role === "tab" && control.label === offer.tab && value === "selected") return seen
     const choice = choices.some(({ role, labels }) => role === control.role && (labels === undefined || labels.has(control.label)))
     const state = control.role === "toggle" ? value === "on" || value === "off" : value === "selected"
