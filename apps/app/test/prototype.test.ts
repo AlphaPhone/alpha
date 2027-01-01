@@ -605,6 +605,36 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   await submit("Press Tabs");
   await submit("Press Open tab in position 3");
   expect(await control("browser-article").innerText()).toContain("Vibestack Documentation");
+  const address = control("browser-address-input");
+  for (let position = 4; position <= 10; position++) {
+    await control("br-tabs-btn").click();
+    await control("br-tabs-new").click();
+    await address.fill(position === 9 ? "https://news.ycombinator.com/item?id=42091" : "https://docs.elizaos.ai/vibestack");
+    await address.press("Enter");
+  }
+  await page.setViewportSize({ width: 375, height: 600 });
+  await submit("Press Tabs");
+  const firstRows = await offer();
+  expect(firstRows).toContain("Open tab in position 3");
+  expect(firstRows).not.toMatch(/position (?:1|2|9)\b/);
+  expect(await ask("Press Open tab in position 1")).toContain("couldn’t find");
+  const revealNinth = () => control("br-tab-card-tab-10").evaluate(card => card.scrollIntoView({ block: "center" }));
+  await revealNinth();
+  const lastRows = await offer();
+  expect(lastRows).toContain("Open tab in position 9");
+  expect(lastRows).not.toMatch(/position 10|Vibestack|Show HN|ycombinator|elizaos|42091/);
+  await page.evaluate(() => {
+    document.addEventListener("click", function scrollAway(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== "br-switch-tab") return;
+      document.removeEventListener("click", scrollAway, true);
+      event.target.closest(".screen-scroll")?.scrollTo(0, 0);
+    }, true);
+  });
+  await submit("Press Open tab in position 9");
+  expect(await control("browser-tabs-overlay").count()).toBe(1);
+  await revealNinth();
+  await submit("Press Open tab in position 9");
+  expect(await control("browser-article").innerText()).toContain("Local-first formal specs");
   await jump.selectOption("Settings");
   await phone.locator('[data-page="DevicePrivacy"]').click();
   await phone.getByRole("switch", { name: "Browser page for Alpha" }).click();
