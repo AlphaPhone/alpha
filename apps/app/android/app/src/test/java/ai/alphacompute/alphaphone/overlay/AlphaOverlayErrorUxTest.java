@@ -79,8 +79,8 @@ public final class AlphaOverlayErrorUxTest {
         List<String> receivedPrompts = new CopyOnWriteArrayList<>();
         CountDownLatch failedAttemptDone = new CountDownLatch(1);
         CountDownLatch retryAttemptDone = new CountDownLatch(1);
-        AgentChannel channel = newControlledChannel(prompt -> {
-            receivedPrompts.add(prompt);
+        AgentChannel channel = newControlledChannel(turn -> {
+            receivedPrompts.add(turn.getString("text"));
             int call = streamCalls.incrementAndGet();
             if (call == 1) {
                 failedAttemptDone.countDown();
@@ -689,7 +689,7 @@ public final class AlphaOverlayErrorUxTest {
     // spec/app/assistant/index.md, "Story: Ask Alpha something"
     // spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"
     @Test
-    public void queuedSpeechStaysWithItsChatAndAChoiceNeverTakesTheOwnersDraft() {
+    public void queuedSpeechStaysWithItsChatAndAChoiceNeverTakesTheOwnersDraft() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -697,6 +697,12 @@ public final class AlphaOverlayErrorUxTest {
         var owner = new AlphaAgentService.Session(1L, "owner");
         var serving = new AtomicReference<>(owner);
         var controller = new AlphaFloatingOverlayController(app, serving::get);
+        var sent = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newControlledChannel(turn -> {
+            sent.add(turn);
+            return new TurnResponse(200, "data: {\"type\":\"done\",\"fullText\":\"Done\"}\n\n");
+        });
+        assertTrue(channel.open(1L, "choice-owner", Path.of("/tmp/choice-owner.sock")));
         try {
             var client = controller.chatClientForTest();
             client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
@@ -757,17 +763,34 @@ public final class AlphaOverlayErrorUxTest {
             assertEquals("", input.getText().toString());
 
             serving.set(owner);
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.setAskBeforeActingSupplierForTest(() -> false);
+            controller.setSeeScreenEnabledForTest(true);
+            controller.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot("com.example.viewer",
+                "Viewer", null, false, false, "Private summary", 1, 42));
             assertTrue(choice.performClick());
             assertTrue(controller.isTurnInFlight());
             assertNotNull(findTextView(root, "No thanks"));
             assertFalse(choice.isEnabled());
             assertEquals("", input.getText().toString());
-            controller.cancelChatClientTurnForTest();
-            controller.onAssistantDone("Done", false);
+            waitForMainCondition(() -> !controller.isTurnInFlight());
+            assertEquals(1, sent.size());
+            var answer = sent.get(0);
+            assertEquals("No thanks", answer.getString("text"));
+            assertTrue(answer.getJSONObject("metadata").getBoolean("askBeforeActing"));
+            assertEquals(1, answer.getJSONObject("metadata").length());
+            assertFalse(answer.has("images"));
             drainFrame();
             choice.performClick();
             assertFalse(controller.isTurnInFlight());
+            input.setText("What about tea?");
+            assertTrue(send.performClick());
+            waitForMainCondition(() -> !controller.isTurnInFlight());
+            assertEquals(2, sent.size());
+            var typed = sent.get(1).optJSONObject("metadata");
+            assertTrue(typed == null || !typed.optBoolean("askBeforeActing"));
         } finally {
+            channel.retire(1L);
             controller.collapseToPill();
             controller.detachFallbackService(app);
             drainFrame();
@@ -813,7 +836,7 @@ public final class AlphaOverlayErrorUxTest {
 
     @FunctionalInterface
     private interface TurnResponder {
-        TurnResponse respond(String promptText) throws JSONException;
+        TurnResponse respond(JSONObject turn) throws JSONException;
     }
 
     @FunctionalInterface
@@ -867,8 +890,7 @@ public final class AlphaOverlayErrorUxTest {
                     );
                     JSONObject turn = new JSONObject(reqBodyJson);
                     requestId.set(turn.optString("clientMessageId"));
-                    String promptText = turn.optString("text", "");
-                    TurnResponse resp = responder.respond(promptText);
+                    TurnResponse resp = responder.respond(turn);
                     StringBuilder frames = new StringBuilder();
                     frames.append(new JSONObject().put("id", id).put("stream", "response").put("status", resp.status())).append('\n');
                     if (resp.sseBody() != null) {

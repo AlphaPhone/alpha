@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.WithholdScreen
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
@@ -965,6 +966,7 @@ private fun ConversationThreadScreen(
                 recipients.associateWith { lookupContactByPhone(context, it) }
             }
         }
+        WithholdScreen()
         ModalBottomSheet(
             contentWindowInsets = { alphaSheetInsets() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

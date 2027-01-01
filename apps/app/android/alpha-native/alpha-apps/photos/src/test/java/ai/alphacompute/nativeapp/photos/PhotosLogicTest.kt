@@ -540,7 +540,7 @@ class PhotosLogicTest {
         val caller = Any()
         val mounts = mutableMapOf<PhotoTarget, PhotoMount>()
         var drawField = true
-        var position = 1
+        var positions = 1..1
         var drawViewer = true
         var drawDecoded = true
         var drawPosition = true
@@ -606,9 +606,17 @@ class PhotosLogicTest {
                         button(CLEAR_SEARCH_LABEL)
                     }
                     if (state.selectedTab == PhotosTab.ALBUMS && state.selectedAlbumId == null) {
-                        state.albums.getOrNull(position - 1)?.let { targets.add(PhotoTarget.Album(position, it.bucketId)) }
+                        val albums = state.albums
+                        for (position in positions) {
+                            val album = albums.getOrNull(position - 1) ?: continue
+                            targets.add(PhotoTarget.Album(position, album.bucketId))
+                        }
                     } else {
-                        state.visibleItems.getOrNull(position - 1)?.let { targets.add(PhotoTarget.Item(position, it.uriString)) }
+                        val items = state.visibleItems
+                        for (position in positions) {
+                            val item = items.getOrNull(position - 1) ?: continue
+                            targets.add(PhotoTarget.Item(position, item.uriString))
+                        }
                     }
                 }
             }
@@ -746,16 +754,30 @@ class PhotosLogicTest {
         drawViewer = true
         assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
         assertNull(store.uiState.value.activeViewerUri)
-        store.replaceItems((1L..61L).map { id ->
-            sampleItems.first().copy(id = id, uriString = "content://media/external/images/media/$id", bucketId = "day-$id", dateTakenMs = 100L - id)
+        store.replaceItems((1L..84L).map { id ->
+            sampleItems.first().copy(
+                id = id,
+                uriString = "content://media/external/images/media/$id",
+                bucketId = "day-${minOf(id, 61L)}",
+                dateTakenMs = 100L - id,
+            )
         })
-        position = 61
+        positions = 38..61
+        val scrolledAway = target("Open item in position 61")
+        positions = 37..60
+        assertEquals(false, actions.perform(caller, draw(), scrolledAway, ScreenInput.Press))
+        assertNull(store.uiState.value.activeViewerUri)
+        positions = 38..61
         assertEquals(true, press("Open item in position 61"))
         assertEquals(61L, store.uiState.value.activeViewerItem?.id)
         assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
         assertEquals(true, press("Albums"))
         assertEquals(true, press("Open album in position 61"))
         assertEquals("day-61", store.uiState.value.selectedAlbumId)
+        positions = 1..24
+        assertEquals(true, press("Open item in position 24"))
+        assertEquals(84L, store.uiState.value.activeViewerItem?.id)
+        assertEquals(true, press(PHOTOS_CLOSE_VIEWER_LABEL))
         assertEquals(true, press(PHOTOS_BACK_ALBUM_LABEL))
         assertEquals(true, press("Library"))
         store.setPickMode(true)

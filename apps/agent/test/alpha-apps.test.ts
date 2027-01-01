@@ -3258,6 +3258,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         expect(await ask("Which menu is open?", homeMenu))
           .toMatchObject({ text: "[answer] Home menu is open.", toolCalls: [] });
+        expect(await ask("Which menu is open?", { ...homeMenu, reading: { ...homeMenu.reading, truncated: true } }))
+          .toMatchObject({ text: "[answer] Home menu is open. The screen description is partial.", toolCalls: [] });
         expect(await ask("Which menu is open?", { ...homeMenu, sensitive: true })).toMatchObject(unavailable);
         for (const reading of [
           { layer: "launcher-apps", text: "Apps list" },
@@ -3379,6 +3381,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           displayed: [{ role: "button", label: "Select" }] } as const;
         expect(await ask("Which menu is open?", clockOptions)).toMatchObject({ text: "[answer] Clock options is open.", toolCalls: [] });
         expect(await ask("Press Select", clockOptions)).toMatchObject(proposal({ type: "screen_press", label: "Select" }));
+        const alarmRow = "Alarm options in row 6";
+        const alarmList = ["Alarms", "Timers", "Stopwatch", "World", "New alarm",
+          ...["Edit alarm", "Alarm options"].flatMap(action => Array.from({ length: 6 }, (_, i) => action + " in row " + (i + 1)))];
+        expect(await ask(`Press ${alarmRow}`, { view: "clock", reading: { layer: "clock-alarms", text: "Alarms" },
+          displayed: alarmList.map(label => ({ role: "button" as const, label })) }))
+          .toMatchObject(proposal({ type: "screen_press", label: alarmRow }));
+        const alarmOptions = { view: "clock", reading: { layer: "clock-alarm-options", text: "Alarm options" },
+          displayed: [{ role: "button", label: "Edit" }] } as const;
+        expect(await ask("Which menu is open?", alarmOptions)).toMatchObject({ text: "[answer] Alarm options is open.", toolCalls: [] });
+        expect(await ask("Which menu is open?", { ...alarmOptions, reading: { ...alarmOptions.reading, text: "Private alarm" } }))
+          .toMatchObject({ text: "[answer] The current view is Clock. The menu title is unavailable.", toolCalls: [] });
+        expect(await ask("Press Edit", alarmOptions)).toMatchObject(proposal({ type: "screen_press", label: "Edit" }));
+        await expectUnavailable("Press Delete", alarmOptions);
         const emptySelection = { view: "clock", reading: { layer: "clock-selection-empty", text: "Clock selection" },
           displayed: [{ role: "button", label: "Done" }] } as const;
         expect(await ask(readClock, emptySelection)).toMatchObject({
@@ -3455,6 +3470,20 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(`Press ${back}`, {
           view: "workflows", displayed: [{ role: "button", label: back }], reading: { layer: "workflows-detail", text: "Workflow details" },
         })).toMatchObject(proposal({ type: "screen_press", label: back }));
+        for (const [view, layer, text, role, label] of [
+          ["maps", "maps-search", "Search Maps", "field", "Search"],
+          ["maps", "maps-search", "Map search", "button", "Raise the search"],
+          ["calendar", "calendar-reminder", "Reminder", "button", "Back to calendar"],
+        ] as const) {
+          const panel = { view, displayed: [{ role, label }] };
+          const app = view === "maps" ? "Maps" : "Calendar";
+          expect(await ask("What do you see?", { ...panel, reading: { layer, text } })).toMatchObject({
+            text: `[answer] ${text} is open in ${app}. I can see ${label}.`, toolCalls: [],
+          });
+          expect(await ask("What do you see?", { ...panel, reading: { layer, text: "Private title" } })).toMatchObject({
+            text: `[answer] In ${app}, I can see ${label}.`, toolCalls: [],
+          });
+        }
         for (const label of ["Raise the search", "Lower the search", "Show half the search", "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"]) {
           expect(await ask(`Press ${label}`, {
             view: "maps", displayed: [{ role: "button", label }], reading: { layer: "maps-search", text: "Map search" },
@@ -3586,7 +3615,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(typeCity, { ...city, reading: { ...city.reading, truncated: true } })).toMatchObject(inference);
         await expectUnavailable(typeCity, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] });
         expect(await ask(typeCity, { ...city, signed: false })).toMatchObject(inference);
-        expect(await ask(typeCity, { ...city, sensitive: true })).toMatchObject(inference);
+        await expectUnavailable(typeCity, { ...city, sensitive: true });
         expect(await ask(typeCity, { ...city, asReply: true })).toMatchObject(inference);
         const hostedFill = (label: string, value: string) => ({
           toolChoice: "required", tools: [{ name: proposalTool.name, parameters: { properties: {
@@ -3594,6 +3623,23 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         expect(await ask(typeCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "Tokyo"));
+        const enterCity = "Could you please enter New  York in the Search cities field";
+        const typeLondon = "Please type London into the Search cities field";
+        const typedCity = { type: "screen_fill", label: "Search cities", value: "New  York" } as const;
+        expect(await ask(enterCity, city)).toMatchObject(proposal(typedCity));
+        expect(await ask(enterCity + "?", city)).toMatchObject(proposal(typedCity));
+        expect(await ask("Could you please, enter New  York in the Search cities field?", city)).toMatchObject(proposal(typedCity));
+        expect(await ask(enterCity, { ...city, hosted: true })).toMatchObject(hostedFill(typedCity.label, typedCity.value));
+        expect(await ask(typeLondon, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] }))
+          .toMatchObject(proposal({ ...typedCity, value: "London" }));
+        await expectUnavailable(enterCity, { ...city, view: "notes" });
+        await expectUnavailable(typeLondon, { ...city, displayed: [{ ...city.displayed[0], disabled: true }] });
+        await expectUnavailable(typeLondon, { ...city, displayed: [...city.displayed, { role: "field", label: "Search Cities" }] });
+        for (const value of ["private and send", "private into Title", "private!", "“private”", " private", "private\ttext"]) {
+          const refused = await ask("Would you type " + value + " into the Search cities field", { ...city, hosted: true });
+          expect(refused).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(refused)).not.toContain("private");
+        }
         const fillCity = "Please fill the Search cities with New  York";
         expect(await ask(fillCity, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "New  York" }));
         expect(await ask(fillCity, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "New  York"));
@@ -3602,11 +3648,36 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expectUnavailable("Fill the Search cities with region with London", {
           ...city, displayed: [...city.displayed, { role: "field", label: "Search cities with region" }],
         });
+        const byRole = "Could you fill the Search cities field with New  York";
+        expect(await ask(byRole, city)).toMatchObject(proposal({ type: "screen_fill", label: "Search cities", value: "New  York" }));
+        expect(await ask(byRole, { ...city, hosted: true })).toMatchObject(hostedFill("Search cities", "New  York"));
+        await expectUnavailable(byRole, { ...city, reading: { ...city.reading, truncated: true } });
+        await expectUnavailable(byRole, { ...city, displayed: [...city.displayed, { role: "field", label: "Search cities field", disabled: true }] });
+        await expectUnavailable(byRole, { ...city, displayed: [...city.displayed, { role: "button", label: "Search cities field" }] });
+        await expectUnavailable(byRole, { ...city, displayed: [...city.displayed, { role: "field", label: "Search Cities" }] });
+        await expectUnavailable("Fill Search cities field with region with London", {
+          ...city, displayed: [...city.displayed, { role: "field", label: "Search cities field with region" }],
+        });
+        const duration = "Snooze duration";
+        const alarm = { view: "clock", reading: { layer: "clock-alarm-draft", text: "New alarm" }, displayed: [
+          { role: "field", label: duration, value: "15m" }, { role: "button", label: duration },
+        ] } as const;
+        const setDuration = "Fill the Snooze duration field with 10m";
+        const filled = proposal({ type: "screen_fill", label: duration, value: "10m" });
+        expect(await ask("Fill Snooze duration with 10m", alarm)).toMatchObject(filled);
+        expect(await ask(setDuration, { ...alarm, displayed: [...alarm.displayed].reverse() })).toMatchObject(filled);
+        expect(await ask(setDuration, { ...alarm, hosted: true })).toMatchObject(hostedFill(duration, "10m"));
+        expect(await ask("Press Snooze duration", alarm)).toMatchObject(proposal({ type: "screen_press", label: duration }));
+        await expectUnavailable(setDuration, { ...alarm, displayed: [...alarm.displayed, { role: "field", label: "Snooze Duration" }] });
         const newNote = { role: "button", label: "New note" } as const;
         const noteTitle = { role: "field", label: "Title" } as const;
         const notesList = { displayed: [newNote] };
         const noteEditor = { displayed: [noteTitle] };
         const beforeNote = inferred;
+        const byName = "Fill Title field with Rain with snow";
+        expect(await ask(byName, noteEditor)).toMatchObject(proposal({ type: "screen_fill", label: "Title", value: "Rain with snow" }));
+        expect(await ask(byName, { displayed: [noteTitle, { ...noteTitle, label: "Title field" }] }))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Title field", value: "Rain with snow" }));
         expect(await ask("Could you press New note?", notesList)).toMatchObject(proposal({ type: "screen_press", label: "New note" }));
         expect(await ask("Please tap New note?", { displayed: [newNote, { ...newNote, label: "New note?" }] }))
           .toMatchObject(proposal({ type: "screen_press", label: "New note?" }));
@@ -3743,7 +3814,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           await ask("Fill Message with title with private details", overlapping),
           await ask(overlapRequest, { ...overlapping, displayed: [reviewedField, { ...longerField, label: "Message with Title" }] }),
           await ask(draftRequest, { ...draftControl, hosted: true, sensitive: true }),
+          await ask("Could you please enter private details in the Message field", { ...draftControl, hosted: true, sensitive: true }),
+          await ask("Type private details into the Message field.", { ...draftControl, hosted: true, sensitive: true }),
           await ask(privateRequest, protectedDraft),
+          await ask("Can you enter " + privateValue + " in the Message field", protectedDraft),
           await ask(privateRequest, { ...protectedDraft, shownPrefix: privateRequest }),
           await ask("Fill the Message with __ELIZA_SECRET_unknown__", { ...draftControl, hosted: true }),
         ]) {
@@ -3781,6 +3855,24 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expectUnavailable(vibrate, { ...nativeAlarm, displayed: [...nativeAlarm.displayed, { ...literalButton, disabled: true }] });
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
+        for (const [view, layer, text, label, other] of [
+          ["clock", "clock-timer", "Timers", "Alarms", "New timer"],
+          ["phone", "phone-recents", "Recent calls", "Keypad", "Clear search"],
+          ["photos", "photos-all", "Photo library", "Albums", "Open item in position 1"],
+        ] as const) {
+          const button = { role: "button", label } as const;
+          const section = { view, reading: { layer, text }, displayed: [button, { role: "button", label: other }] } as const;
+          const tap = `Tap the ${label} tab`;
+          expect(await ask("List the tabs", section)).toMatchObject({ text: `[answer] Button “${label}”.`, toolCalls: [] });
+          expect(await ask("Name one available tab", section)).toMatchObject({ text: `[answer] ${label}`, toolCalls: [] });
+          expect(await ask(tap, section)).toMatchObject(proposal({ type: "screen_press", label }));
+          if (label === "Alarms") expect(await ask("Tap the Alarm tab", section)).toMatchObject(proposal({ type: "screen_press", label }));
+          await expectUnavailable(`Tap the ${other} tab`, section);
+          await expectUnavailable(tap, { ...section, view: "files" });
+          await expectUnavailable(tap, { ...section, reading: { layer: `${view}-details`, text } });
+          await expectUnavailable(tap, { ...section, displayed: [{ ...button, disabled: true }] });
+          await expectUnavailable(tap, { ...section, displayed: [button, button] });
+        }
         expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "New note" }),
         );
@@ -3868,7 +3960,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             .toMatchObject({ toolChoice: "auto", tools: [delegated] });
         }
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: ownerCommand, hosted: true })).toMatchObject({ toolChoice: "auto" });
-        for (const invalid of [{ signed: false }, { asReply: true }, { sensitive: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
+        const sensitiveCity = await ask(typeCity, { ...city, hosted: true, sensitive: true });
+        expect(sensitiveCity).toMatchObject(notOffered);
+        expect(JSON.stringify(sensitiveCity)).not.toContain("Tokyo");
+        for (const invalid of [{ signed: false }, { asReply: true }, { reading: { ...city.reading, revisionOffset: -1 } }]) {
           expect(await ask(typeCity, { ...city, ...invalid, hosted: true })).toMatchObject({ toolChoice: "auto" });
         }
         expect(await ask("Press Send", { hosted: true, displayed: [{ role: "button", label: "Send" }] })).toMatchObject({ toolChoice: "auto" });

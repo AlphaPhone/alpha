@@ -389,7 +389,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         controls: [{ role: "button", label: "Cancel" }],
         operation: { type: "screen_press", label: "Cancel" },
       },
-      ...["Fill the Name with Weekend plans", "Fill Name with Weekend plans"].map((text) => ({
+      ...["Fill the Name with Weekend plans", "Fill Name with Weekend plans", "Fill the Name field with Weekend plans"].map((text) => ({
         text, view: "files", layer: "files-destination-folder-draft",
         controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
         operation: { type: "screen_fill", label: "Name", value: "Weekend plans" },
@@ -1232,6 +1232,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "workflows", layer: "workflows-step-input-options", title: "Input from",
           options: [{ role: "option" as const, label: "Step 1" }, { role: "option" as const, label: "Step 2" }],
           reply: "Input from is open in Workflows. I can see Step 1 and Step 2." },
+        { view: "workflows", layer: "workflows-step-date-options", title: "Date range",
+          options: [{ role: "option" as const, label: "Fixed dates" }, { role: "option" as const, label: "From the run day" }],
+          reply: "Date range is open in Workflows. I can see Fixed dates and From the run day." },
+        { view: "workflows", layer: "workflows-step-date-options", title: "Private calendar range",
+          options: [{ role: "option" as const, label: "Fixed dates" }, { role: "option" as const, label: "From the run day" }],
+          reply: "In Workflows, I can see Fixed dates and From the run day." },
         { view: "workflows", layer: "workflows-step-operation-options", title: "Step",
           options: [{ role: "option" as const, label: "Check for text" }, { role: "option" as const, label: "Compose text" }],
           reply: "Step is open in Workflows. I can see Check for text and Compose text." },

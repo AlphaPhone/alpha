@@ -649,11 +649,15 @@ function Opened(props: ReaderProps & { onRefresh: (() => void) | undefined }) {
         : { kind: "failed", onRetry: turn(pdf.page) },
     onPrevious: turn(pdf.page - 1), onNext: turn(pdf.page + 1),
   };
+  // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
   const closeAttachment = { type: "closeAttachment" } as const;
-  const attachmentVisit = thinList !== undefined && loaded && !searchOpen(list) && openedAttachment(state)
+  const searching = searchOpen(list);
+  const grant = mail.grant(state.account);
+  const attachmentVisit = thinList !== undefined && loaded && openedAttachment(state)
+    && mail.ownerConfirmed() && grant !== undefined && list.selected.account === state.account && access.grant.read
     && changes.state?.review.showing === false && file !== undefined && preview !== undefined
     && (preview.kind !== "pdf" || preview.drawing.kind === "rendered") && can(closeAttachment)
-    ? JSON.stringify([thinList.visit, messageVisitOf(state, card), state.attachment, file.partId, state.file.id, state.keep.id, pdf.drawing.ticket])
+    ? JSON.stringify([thinList.visit, searching, list.revision, messageVisitOf(state, card), state.attachment, file.partId, state.file.id, state.keep.id, pdf.drawing.ticket])
     : undefined;
   const dismissAttachment = () => {
     const guard = closeGuardRef.current;
@@ -665,17 +669,21 @@ function Opened(props: ReaderProps & { onRefresh: (() => void) | undefined }) {
     if (!button || !thinList || attachmentVisit === undefined) return undefined;
     return suiteScreenDestination(button, () => {
       const reader = readerRef.current;
+      const pane = thinList.pane.current;
       const sheet = button.closest("[data-alpha-suite-layer='inbox-attachment'][data-state='open']");
-      if (!reader?.isConnected || !sheet?.querySelector("[aria-label='Attachment contents']")) return undefined;
+      if (!reader?.isConnected || !pane?.isConnected || !sheet?.querySelector("[aria-label='Attachment contents']")) return undefined;
       const mailbox = runtime.runSync(List);
       const owner = mail.generation(), generation = mail.generation(state.account);
       const message = messageVisitOf(state, card);
       const sameMessage = (current: MessageView) => {
         const selected = Effect.runSync(mailbox.get());
         const held = mail.body(current.body.ticket);
-        return mail.ownerConfirmed() && mail.generation() === owner && mail.generation(current.account) === generation
+        return readerRef.current === reader && reader.isConnected && thinList.pane.current === pane && pane.isConnected
+          && pane.dataset.alphaSuiteReady === thinList.visit && listVisitOf(selected, owner, generation) === thinList.visit
+          && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(current.account) === generation
+          && mail.grant(current.account) === grant && accessOf(selected, current.account).grant.read
           && held !== undefined && held === read && messageVisitOf(current, mail.card(current.message) ?? held.message) === message
-          && !searchOpen(selected) && listVisitOf(selected, owner, generation) === thinList.visit;
+          && searchOpen(selected) === searching && selected.revision === list.revision && selected.selected.query === list.selected.query;
       };
       const current = (next: MessageView) => sameMessage(next) && openedAttachment(next) && next.attachment === state.attachment
         && next.file.id === state.file.id && next.keep.id === state.keep.id && next.pdf.drawing.ticket === pdf.drawing.ticket
@@ -685,7 +693,7 @@ function Opened(props: ReaderProps & { onRefresh: (() => void) | undefined }) {
       closeGuardRef.current = current;
       return (shown) => {
         const after = readMessage();
-        return shown === reader && readerRef.current === reader && !sheet.isConnected
+        return shown === reader && !sheet.isConnected
           && ordinaryMessage(after) && sameMessage(after) && previews.read(state.file.id) === undefined;
       };
     }, attachmentVisit);

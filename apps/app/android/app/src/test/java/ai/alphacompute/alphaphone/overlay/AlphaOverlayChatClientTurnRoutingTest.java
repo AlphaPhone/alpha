@@ -1441,6 +1441,77 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
+    public void expiredOptionalScreenBeforeSendingKeepsOnlyTheOwnersMessageAndChosenScreenshot() throws Exception {
+        for (String source : List.of("saved", "screenshot-only", "external", "replaced-owner",
+            "locked-before-dispatch", "missing-owner")) {
+            var listener = new RecordingListener();
+            var visible = new AtomicBoolean(true);
+            var sent = new CopyOnWriteArrayList<JSONObject>();
+            var paths = new CopyOnWriteArrayList<String>();
+            var channel = newMultiConversationChannel(new AtomicInteger(), paths,
+                (path, text) -> new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"Received\"}\n\n", null), sent);
+            assertTrue(channel.open(1L, "preflight", Path.of("/tmp/preflight.sock")));
+            boolean external = source.equals("external");
+            boolean imageOnly = source.equals("screenshot-only");
+            boolean replaced = source.equals("replaced-owner");
+            boolean locked = source.equals("locked-before-dispatch");
+            boolean missing = source.equals("missing-owner");
+            var owner = new AtomicReference<>(missing ? null : new AlphaAgentService.Session(1L, "first"));
+            try (var client = new AlphaOverlayChatClient(app, listener, null, null, null,
+                () -> locked && !visible.get() ? owner.getAndSet(null) : owner.get())) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setAskBeforeActingSupplierForTest(() -> {
+                    if (!imageOnly && !external) visible.set(false);
+                    if (replaced) owner.set(new AlphaAgentService.Session(1L, "second"));
+                    return true;
+                });
+                client.setMapsNavigationRelayOpenerForTest((resident, conversation, headers) -> {
+                    assertTrue("An owner-only message must not open a Maps relay", visible.get() && listener.seeScreen);
+                    if (imageOnly) listener.seeScreen = false;
+                    if (external) visible.set(false);
+                    return null;
+                });
+                if (!imageOnly) client.resetConversationForFork("Previous topic");
+                var controls = new JSONArray().put(new JSONObject().put("role", "button").put("label", "New note"));
+                var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes").put("controls", controls));
+                AlphaOverlayChatClient.NotesReader offer = (current, reply) ->
+                    reply.accept(new AlphaNativeScreen.Description(metadata, "Notes", visible::get));
+                var image = new AlphaOverlayAttachments.AttachmentItem("saved", "Screenshot.png", "image/png", "AQ==", true);
+                client.sendPrompt(imageOnly ? "" : "Explain this", external ? externalWindow() : null, true, false,
+                    external ? null : offer, null, external ? List.of() : List.of(image),
+                    imageOnly ? "" : "Which one?", visible::get, null);
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                if (replaced || locked || missing) {
+                    assertTrue(paths.isEmpty());
+                    assertTrue(listener.replies.isEmpty());
+                    assertEquals(List.of("Agent session changed. Your message wasn’t sent."), listener.errors);
+                    continue;
+                }
+                assertEquals(List.of("Received"), listener.replies);
+                assertTrue(listener.errors.isEmpty());
+                assertEquals(List.of("/api/conversations/conv-1/messages/stream"), paths);
+                var body = sent.get(0);
+                assertFalse(body.getString("clientMessageId").isBlank());
+                assertEquals(imageOnly ? "" : "[Prior conversation context]\nPrevious topic\n[/Prior conversation context]\n\n"
+                    + "[Replying to]\nWhich one?\n[/Replying to]\n\nExplain this", body.getString("text"));
+                var outbound = body.getJSONObject("metadata");
+                assertTrue(outbound.getBoolean("askBeforeActing"));
+                if (!imageOnly) assertEquals("Which one?", outbound.getString("quote"));
+                assertEquals(imageOnly ? 1 : 2, outbound.length());
+                if (external) assertFalse(body.has("images"));
+                else {
+                    var images = body.getJSONArray("images");
+                    assertEquals(1, images.length());
+                    assertEquals("AQ==", images.getJSONObject(0).getString("data"));
+                }
+            } finally {
+                channel.retire(1L);
+            }
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
     public void newConversationCannotInheritARetiredSignedScreenOffer() throws Exception {
         for (boolean attached : List.of(false, true)) {
             var listener = new RecordingListener();

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.common.screen
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -26,6 +27,7 @@ sealed class ScreenControl(val label: String, val role: String) {
 }
 
 val screenRowPositions = 1..999_999_999
+const val SCREEN_CONTROL_LIMIT = AlphaIpcContract.MAX_SCREEN_CONTROLS
 
 fun Rect.containsScreenRow(row: Rect, rowBottom: Float): Boolean =
     !row.isEmpty && row.left >= left && row.top >= top &&

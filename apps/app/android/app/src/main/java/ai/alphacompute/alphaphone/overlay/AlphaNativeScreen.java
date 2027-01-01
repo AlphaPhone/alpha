@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -97,6 +98,7 @@ final class AlphaNativeScreen {
     private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final Set<Control> NOTE_PIN_ACTIONS = withButtons(Set.of(), "Pin note", "Unpin note");
+    private static final Set<Control> NOTE_EDITOR_EXITS = withButtons(Set.of(), "Back", "Done");
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
     private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
     private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
@@ -151,6 +153,8 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.clock.ClockActivity");
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
     private static final String CLOCK_EDIT_ALARM = "clock-edit-alarm";
+    private static final String CLOCK_ALARM_OPTIONS = "clock-alarm-options";
+    private static final String ALARM_OPTIONS = "Alarm options";
     private static final String CLOCK_SNOOZE = "clock-snooze";
     private static final Set<String> SNOOZE_MINUTES = Set.of("5m", "10m", "15m", "20m", "30m");
     private static final Control CLOSE_SNOOZE = new Control("button", "Close snooze duration");
@@ -297,6 +301,30 @@ final class AlphaNativeScreen {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
         boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
         boolean localControlsOnly() { return localAssistant() || BROWSER_ACTIVITY.equals(activity); }
+
+        int controlLimit(String layer) {
+            if (NATIVE_CLOCK.equals(activity)) {
+                if (clockAlarmDraft(layer)) return CLOCK_ALARM_DRAFT.size() - 1;
+                return switch (layer) {
+                    case "clock-alarms", "clock-world", "clock-add-city" -> AlphaIpcContract.MAX_SCREEN_CONTROLS;
+                    case "clock-timer" -> SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT;
+                    default -> 16;
+                };
+            }
+            if (layers.containsKey(layer)) {
+                switch (layer) {
+                    case "photos-all", "photos-videos", "photos-albums", "photos-album",
+                        "calendar-day", "calendar-agenda", "calendar-search", WORKFLOWS_LIST,
+                        NATIVE_PHONE_CONTACTS, NATIVE_PHONE_RECENTS, NATIVE_MESSAGES_LIST,
+                        "maps-main", MAPS_PANE, MAPS_SAVED -> { return AlphaIpcContract.MAX_SCREEN_CONTROLS; }
+                }
+            }
+            return switch (activity.getPackageName()) {
+                case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
+                case NATIVE_PHONE -> layers.get(NATIVE_PHONE_KEYPAD).size();
+                default -> 16;
+            };
+        }
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
@@ -308,6 +336,7 @@ final class AlphaNativeScreen {
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
     static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
     static final String TAB_UNAVAILABLE = "I can’t tell which tab is selected here.";
+    static final String MENU_UNAVAILABLE = "I can’t tell which menu is open here.";
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
@@ -329,6 +358,10 @@ final class AlphaNativeScreen {
         Set<String> layers();
         Control control();
 
+        default boolean readsControls() {
+            return this == AssistantNavigation.READ;
+        }
+
         default boolean appOnly() {
             return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
                 this == AssistantNavigation.SEARCH || layers().contains(ASSISTANT_SEARCH);
@@ -342,10 +375,13 @@ final class AlphaNativeScreen {
             String command = request.trim();
             if (AlphaIpcContract.isExplicitScreenRead(command)
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
+            var named = AlphaIpcContract.namedScreenRequest(command);
+            String target = named == null ? null : named.group(1);
+            if (target == null) return null;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
                 if (navigation.control == null) continue;
                 String scope = navigation.appOnly() ? ASSISTANT_SCOPE : "";
-                if (("Press " + navigation.control.label() + scope).equalsIgnoreCase(command)) return navigation;
+                if ((navigation.control.label() + scope).equalsIgnoreCase(target)) return navigation;
             }
             return null;
         }
@@ -415,16 +451,42 @@ final class AlphaNativeScreen {
 
     record BrowserCommand(Control control, String value) {
         private static final List<String> FIELD_PREFIXES = List.of("", "the ", "my ", "this ");
+        private static final List<String> FIELD_SUFFIXES = List.of(" field", "");
         private static final Pattern BUTTON = Pattern.compile("(?i)(?:the )?(.+?) button");
         private static final Pattern SPACING = Pattern.compile("[\\p{Z}\\p{Cc}]+");
+        private static final Pattern TYPING = Pattern.compile("(?i)(?:type|enter) ");
+        private static final Pattern DESTINATION = Pattern.compile("(?i) in(?:to)? ((?:" + String.join("|", FIELD_PREFIXES)
+            + ")(?:" + String.join("|", BROWSER.layers().values().stream().flatMap(Set::stream)
+                .filter(control -> "field".equals(control.role())).map(control -> Pattern.quote(control.label())).toList())
+            + "))(?!\\p{L})(?: field[.!?]*)?");
+        private static final Pattern UNSAFE_LITERAL = Pattern.compile(
+            "(?i)^\\p{Z}|\\p{Z}$|[\\p{Cc}\\p{Zl}\\p{Zp}\"“”]| in(?:to)? "
+                + "|\\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\\b");
+
+        static AlphaOverlayChatClient.NamedPhoneUse localRequest(String request) {
+            String command = AlphaIpcContract.localFieldCommand(request);
+            var typing = TYPING.matcher(command);
+            if (!typing.lookingAt()) return AlphaOverlayChatClient.namedPhoneUse(command);
+            var destination = DESTINATION.matcher(command);
+            if (!destination.find() || destination.end() != command.length() || destination.start() <= typing.end()
+                || destination.start() - typing.end() > MAX_FIELD_LENGTH) return null;
+            String value = command.substring(typing.end(), destination.start());
+            if (UNSAFE_LITERAL.matcher(value).find()) return null;
+            return new AlphaOverlayChatClient.NamedPhoneUse("fill", destination.group(1), value);
+        }
 
         static boolean targetsDraft(String request) {
-            String normalized = SPACING.matcher(request).replaceAll(" ");
+            String unquoted = request.replaceAll("[\"'“”‘’]", "");
+            String normalized = SPACING.matcher(unquoted).replaceAll(" ").stripLeading();
+            String command = AlphaIpcContract.localFieldCommand(normalized);
+            if (TYPING.matcher(command).lookingAt()) return DESTINATION.matcher(command).find();
             for (var controls : BROWSER.layers().values()) {
                 for (Control control : controls) {
                     if (!"field".equals(control.role())) continue;
                     for (String prefix : FIELD_PREFIXES) {
-                        if (AlphaIpcContract.localDraft(normalized, prefix + control.label()) != null) return true;
+                        for (String suffix : FIELD_SUFFIXES) {
+                            if (AlphaIpcContract.localDraft(normalized, prefix + control.label() + suffix) != null) return true;
+                        }
                     }
                 }
             }
@@ -447,10 +509,14 @@ final class AlphaNativeScreen {
             String label = named.label();
             if (label == null) return null;
             if (fill) {
-                for (String prefix : FIELD_PREFIXES) {
-                    if (!label.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
-                    Control field = find(label.substring(prefix.length()), true);
-                    if (field != null) return new BrowserCommand(field, named.text());
+                for (String suffix : FIELD_SUFFIXES) {
+                    int end = label.length() - suffix.length();
+                    if (!label.regionMatches(true, end, suffix, 0, suffix.length())) continue;
+                    for (String prefix : FIELD_PREFIXES) {
+                        if (end <= prefix.length() || !label.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
+                        Control field = find(label.substring(prefix.length(), end), true);
+                        if (field != null) return new BrowserCommand(field, named.text());
+                    }
                 }
                 return null;
             }
@@ -510,9 +576,8 @@ final class AlphaNativeScreen {
                 Map.entry(NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis"))),
                 Map.entry(NATIVE_NOTE_RECORDING, withButtons(Set.of(), "Pause", "Resume")),
                 Map.entry(NATIVE_NOTE_KEEP, Set.of(new Control("button", "Keep"))),
-                Map.entry("notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
-                    new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
-                    new Control("button", "Add checklist"), new Control("button", "List item"))))),
+                Map.entry("notes-editor", withButtons(withField(withField(NOTE_EDITOR_EXITS, "Title"), "Note"),
+                    "More options", MOVE_TO_FOLDER, "Add checklist", "List item")))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
                 NATIVE_PHONE_RECENTS, withButtons(PHONE_LIST, "Contact", "Save"),
@@ -533,7 +598,7 @@ final class AlphaNativeScreen {
                     new Control("field", "Text message"), new Control("field", "RCS message")),
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(NATIVE_SIGNAL, "Signal", Map.of(
-            SIGNAL_CHATS, withButtons(Set.of(new Control("field", "Search Signal"), CLEAR_SEARCH),
+            SIGNAL_CHATS, withTabs(Set.of(new Control("field", "Search Signal"), CLEAR_SEARCH),
                 "All", "Unread", "Groups", "Requests"),
             SIGNAL_CONVERSATION, Set.of(SIGNAL_BACK, SIGNAL_MESSAGE, SIGNAL_CAPTION, CLEAR_SEARCH,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
@@ -546,21 +611,23 @@ final class AlphaNativeScreen {
                 new Control("button", "Close search"), new Control("field", "Search events")),
             CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
             CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
-            "calendar-reminder", Set.of(new Control("button", "Back to calendar")),
+            "calendar-reminder", Set.of(CALENDAR_DISMISS, new Control("button", "Back to calendar")),
             "calendar-event-detail", withButtons(Set.of(CALENDAR_DISMISS), "Close event", "Edit event"))),
-        new App(NATIVE_CLOCK, "Clock", Map.of(
-            "clock-alarms", withButtons(CLOCK_TABS, "New alarm"),
-            "clock-timer", withButtons(CLOCK_TABS, "New timer"),
-            "clock-stopwatch", withButtons(CLOCK_TABS, "Start", "Pause", "Resume", "Lap"),
-            "clock-world", withButtons(CLOCK_TABS, "Add city"),
-            CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
-            CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
-            CLOCK_SNOOZE, Set.of(CLOSE_SNOOZE),
-            "clock-new-timer", Set.of(new Control("field", "Timer label"), new Control("button", "Back to timers"),
+        new App(NATIVE_CLOCK, "Clock", Map.ofEntries(
+            Map.entry("clock-alarms", withButtons(CLOCK_TABS, "New alarm")),
+            Map.entry(CLOCK_ALARM_OPTIONS, Set.of(new Control("button", "Edit"))),
+            Map.entry("clock-timer", withButtons(CLOCK_TABS, "New timer")),
+            Map.entry("clock-stopwatch", withButtons(CLOCK_TABS, "Start", "Pause", "Resume", "Lap")),
+            Map.entry("clock-world", withButtons(CLOCK_TABS, "Add city")),
+            Map.entry("clock-city-options", Set.of(new Control("heading", "City options"))),
+            Map.entry(CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT),
+            Map.entry(CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT),
+            Map.entry(CLOCK_SNOOZE, Set.of(CLOSE_SNOOZE)),
+            Map.entry("clock-new-timer", Set.of(new Control("field", "Timer label"), new Control("button", "Back to timers"),
                 new Control("button", "Increase Hours"), new Control("button", "Decrease Hours"),
                 new Control("button", "Increase Minutes"), new Control("button", "Decrease Minutes"),
-                new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds")),
-            "clock-add-city", Set.of(SEARCH_CITIES, CLEAR_SEARCH, new Control("button", "Close add city")))),
+                new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds"))),
+            Map.entry("clock-add-city", Set.of(SEARCH_CITIES, CLEAR_SEARCH, new Control("button", "Close add city"))))),
         new App(NATIVE_CONTACTS, "Contacts", Map.of(
             "contacts-permission", Set.of(new Control("heading", "Contacts off")),
             CONTACTS_LIST, CONTACTS_DIRECTORY,
@@ -586,10 +653,8 @@ final class AlphaNativeScreen {
             Map.entry("reminders-editor-alert", withButtons(REMINDERS_EDITOR_PAGE, "No alert", "At due time", "5 minutes before",
                 "15 minutes before", "30 minutes before", "1 hour before")))),
         new App(NATIVE_TELEGRAM, "Telegram", Map.of(
-            "telegram-chats", Set.of(TELEGRAM_SEARCH, CLEAR_SEARCH, new Control("button", "New chat"),
-                new Control("button", "Saved Messages"),
-                new Control("button", "More Telegram options"), new Control("button", "All"),
-                new Control("button", "Unread"), new Control("button", "Archived")),
+            "telegram-chats", withTabs(withButtons(Set.of(TELEGRAM_SEARCH, CLEAR_SEARCH),
+                "New chat", "Saved Messages", "More Telegram options"), "All", "Unread", "Archived"),
             "telegram-menu", Set.of(new Control("button", "Refresh")),
             "telegram-new-chat", Set.of(new Control("field", "Username (e.g. @alex)"), new Control("button", "Cancel")),
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
@@ -638,8 +703,8 @@ final class AlphaNativeScreen {
                 "Play", "Pause", "Mute", "Unmute"),
             PHOTOS_VIDEO_INFO, Set.of(new Control("button", "Close video info")))),
         new App(NATIVE_SLACK, "Slack", Map.of(
-            "slack-channels", withButtons(Set.of(new Control("field", "Search Slack"), CLEAR_SEARCH),
-                "New message", "More Slack options", "All", "Unread", "Mentions", "Channels", "Direct"),
+            "slack-channels", withTabs(withButtons(Set.of(new Control("field", "Search Slack"), CLEAR_SEARCH),
+                "New message", "More Slack options"), "All", "Unread", "Mentions", "Channels", "Direct"),
             "slack-menu", Set.of(new Control("button", "Refresh")),
             "slack-new-dm", Set.of(new Control("field", "Find a person"), new Control("button", "Close")),
             "slack-conversation", withButtons(Set.of(SLACK_MESSAGE), "Back to channels", "Open thread"),
@@ -728,6 +793,12 @@ final class AlphaNativeScreen {
         return Set.copyOf(extended);
     }
 
+    private static Set<Control> withTabs(Set<Control> controls, String... labels) {
+        var extended = new HashSet<>(controls);
+        for (String label : labels) extended.add(new Control("tab", label));
+        return Set.copyOf(extended);
+    }
+
     private static Set<Control> withField(Set<Control> controls, String label) {
         var extended = new HashSet<>(controls);
         extended.add(new Control("field", label));
@@ -813,7 +884,8 @@ final class AlphaNativeScreen {
 
     private static boolean requiresNativeReview(App app, String layer, Control control) {
         if (NATIVE_NOTES.equals(app.activity().getPackageName())) {
-            return NATIVE_NOTES_FOLDER.equals(layer) || (NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control));
+            return NATIVE_NOTES_FOLDER.equals(layer) || (NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control))
+                || ("notes-editor".equals(layer) && NOTE_EDITOR_EXITS.contains(control));
         }
         if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer) || MAPS_RECENTER.equals(control);
         if (NATIVE_CAMERA.equals(app.activity())) {
@@ -902,6 +974,14 @@ final class AlphaNativeScreen {
             Map.entry(NATIVE_PHONE_RECENTS, "Recent calls"), Map.entry(NATIVE_PHONE_CONTACTS, "Phone contacts"),
             Map.entry(NATIVE_PHONE_KEYPAD, "Keypad"), Map.entry(NATIVE_PHONE_VOICEMAIL, "Voicemail"),
             Map.entry("photos-all", "Photo library"), Map.entry("photos-videos", "Videos"), Map.entry("photos-albums", "Albums"));
+        private static final Set<String> MENU_LAYERS = Set.of(
+            "launcher-home-menu", "browser-menu", "clock-options", "clock-city-options", CLOCK_ALARM_OPTIONS,
+            "files-tools", "files-preview-actions", "files-preview-options",
+            "inbox-menu", "inbox-options", "inbox-message-actions",
+            NATIVE_NOTES_OPTIONS, NATIVE_NOTE_OPTIONS, "notes-options", "notes-editor-actions", "notes-detail-actions",
+            "photos-tools", "photos-albums-tools", "photos-album-tools", "photos-selection-tools", "photos-viewer-actions",
+            REMINDERS_FILTERS, "reminders-sort-filter", "slack-menu", "slack-options", "slack-conversation-options",
+            "telegram-menu", "telegram-options", "telegram-chat-options");
 
         String text() {
             return title == null ? labels : title;
@@ -909,6 +989,7 @@ final class AlphaNativeScreen {
 
         String localAssistantSummary(ScreenRead read) {
             if (read == ScreenRead.SELECTED_TAB) return TAB_UNAVAILABLE;
+            if (read == ScreenRead.OPEN_MENU) return MENU_UNAVAILABLE;
             String panel = switch (layer) {
                 case ASSISTANT_CHAT -> "Chat";
                 case ASSISTANT_ATTACH -> "Actions";
@@ -928,6 +1009,10 @@ final class AlphaNativeScreen {
 
         String summary(ScreenRead read, String app) {
             if (read == ScreenRead.SELECTED_TAB) return tabSummary(app);
+            if (read == ScreenRead.OPEN_MENU) {
+                return layer.startsWith(view + "-") && MENU_LAYERS.contains(layer) && title != null && !title.isBlank()
+                    ? title + " is open." : MENU_UNAVAILABLE;
+            }
             if (read == ScreenRead.TIMER_PRESETS && "clock".equals(view)) {
                 var durations = new ArrayList<String>();
                 if ("clock-timer".equals(layer) || "clock-timers".equals(layer)) {
@@ -1015,13 +1100,7 @@ final class AlphaNativeScreen {
         @SuppressWarnings("deprecation")
         static Offer parse(ComponentName activity, List<DirectAction> actions, long generation) {
             App app = appAt(activity);
-            if (app == null) return null;
-            int controlLimit = switch (app.activity().getPackageName()) {
-                case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
-                case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
-                default -> NATIVE_CLOCK.equals(activity) ? Math.max(CLOCK_ALARM_DRAFT.size() - 1, SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT) : 16;
-            };
-            if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
+            if (app == null || actions == null || actions.isEmpty() || actions.size() > AlphaIpcContract.MAX_SCREEN_CONTROLS) return null;
             SuiteScreenObservation.Profile suiteProfile = SuiteScreenObservation.profileFor(app.activity());
             if (suiteProfile != null) return suiteWeb(app, suiteProfile, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
@@ -1031,6 +1110,7 @@ final class AlphaNativeScreen {
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
             Set<Set<String>> selectedGroups = new HashSet<>();
+            boolean hasSelectedTab = false;
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
             var clockRows = NATIVE_CLOCK.equals(activity) ? new SuiteScreenObservation.ClockRows() : null;
@@ -1049,6 +1129,7 @@ final class AlphaNativeScreen {
                 Bundle extras = action.getExtras();
                 if (extras == null || !PROTOCOL.equals(extras.get("protocol"))
                     || !app.view().equals(extras.get("view")) || !(extras.get("layer") instanceof String place)
+                    || (layer == null && actions.size() > app.controlLimit(place))
                     || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
@@ -1116,10 +1197,15 @@ final class AlphaNativeScreen {
                 }
                 boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
-                if (group != null || workflowChoice) {
+                var tab = new Control("tab", label);
+                boolean isTab = app.layers().getOrDefault(place, Set.of()).contains(tab);
+                if (group != null || workflowChoice || isTab) {
                     boolean selected = "selected".equals(extras.get("role"));
                     if (fields != 6 || (!selected && !"button".equals(extras.get("role")))) return null;
-                    if (group != null) {
+                    if (isTab) {
+                        if (selected && hasSelectedTab) return null;
+                        hasSelectedTab |= selected;
+                    } else if (group != null) {
                         if (selected && !selectedGroups.add(group)) return null;
                     } else if (WORKFLOW_STATUS.contains(label)) {
                         if (selected && workflowStatusSelected) return null;
@@ -1129,7 +1215,7 @@ final class AlphaNativeScreen {
                         if (workflowType != null) return null;
                         workflowType = label;
                     }
-                    var option = new Control("option", label);
+                    var option = isTab ? tab : new Control("option", label);
                     var offered = selected ? new OfferedAction(null, null, null, null, false, "selected")
                         : new OfferedAction(action, null, null, consequence(app, place, option), false, null);
                     if (byControl.put(option, offered) != null) return null;
@@ -1182,8 +1268,9 @@ final class AlphaNativeScreen {
                     }
                 }
                 boolean clockRow = clockRows != null && "button".equals(control.role()) && switch (place) {
-                    case "clock-alarms" -> clockRows.addAlarm(label);
+                    case "clock-alarms" -> clockRows.addAlarm(label) || label.startsWith(ALARM_OPTIONS);
                     case "clock-timer" -> clockRows.addTimer(label);
+                    case "clock-world" -> SuiteScreenObservation.opensClockCityOptions(place, control.role(), label);
                     default -> false;
                 };
                 if ((position || clockRow || quickDay ? fields != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
@@ -1224,9 +1311,14 @@ final class AlphaNativeScreen {
                 }
             }
             if (NATIVE_CLOCK.equals(activity)) {
-                int limit = clockAlarmDraft(layer) ? CLOCK_ALARM_DRAFT.size() - 1
-                    : "clock-timer".equals(layer) ? SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT : 16;
-                if (actions.size() > limit) return null;
+                if ("clock-alarms".equals(layer)) {
+                    for (var control : byControl.keySet()) {
+                        String label = control.label();
+                        if (!label.startsWith(ALARM_OPTIONS)) continue;
+                        String row = label.substring(ALARM_OPTIONS.length());
+                        if (!byControl.containsKey(new Control("button", "Edit alarm" + row))) return null;
+                    }
+                }
                 if (byControl.containsKey(new Control("button", "AM")) && byControl.containsKey(new Control("button", "PM"))) return null;
                 if (CLOCK_SNOOZE.equals(layer) && !byControl.containsKey(CLOSE_SNOOZE)) return null;
                 if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
@@ -1331,6 +1423,7 @@ final class AlphaNativeScreen {
                 case CLOCK_SNOOZE -> "Snooze duration";
                 case CLOCK_NEW_ALARM -> "New alarm";
                 case CLOCK_EDIT_ALARM -> "Edit alarm";
+                case CLOCK_ALARM_OPTIONS -> ALARM_OPTIONS;
                 case "clock-new-timer" -> "New timer";
                 case "clock-add-city" -> "Add city";
                 case "calendar-day" -> "Calendar day";
@@ -1465,7 +1558,7 @@ final class AlphaNativeScreen {
             }
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
-                if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
+                if ("Add checklist".equals(control.label())) return "destructive";
                 if (!"More options".equals(control.label()) && !MOVE_TO_FOLDER.equals(control.label())) return "outward";
             }
             return "notes-list".equals(layer) && "New note".equals(control.label()) ? "outward" : null;
@@ -1656,6 +1749,9 @@ final class AlphaNativeScreen {
                 return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
+                if ("notes".equals(app) && "notes-editor".equals(layer) && NOTE_EDITOR_EXITS.contains(control)) {
+                    return "Notes\n\nClosing the editor can save changes or remove a blank note.";
+                }
                 if ("notes".equals(app) && NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control)) {
                     return "Pin note".equals(control.label())
                         ? "Notes\n\nThis pins the open note and saves the change. An empty note gets a default title."
@@ -2184,7 +2280,8 @@ final class AlphaNativeScreen {
         });
     }
 
-    void localAssistantControl(AssistantCommand command, ScreenRead read, BooleanSupplier live, Consumer<String> reply) {
+    void localAssistantControl(AssistantCommand command, ScreenRead read, BooleanSupplier live, BiConsumer<String, BooleanSupplier> answer) {
+        Consumer<String> reply = text -> answer.accept(text, null);
         Target target = foreground;
         if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant() || readBusy()) {
             reply.accept(ASSISTANT_UNSEEN);
@@ -2197,8 +2294,11 @@ final class AlphaNativeScreen {
                 reply.accept(ASSISTANT_UNSEEN);
                 return;
             }
-            if (command == AssistantNavigation.READ) {
-                reply.accept(offer.localAssistantSummary(read));
+            if (command.readsControls()) {
+                long generation = foregroundGeneration;
+                long expires = SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS;
+                answer.accept(offer.localAssistantSummary(read), () -> generation == foregroundGeneration
+                    && SystemClock.elapsedRealtime() < expires && live.getAsBoolean() && current(target));
                 return;
             }
             OfferedAction action = command.layers().contains(offer.layer()) ? offer.actions().get(command.control()) : null;

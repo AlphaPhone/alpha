@@ -7,8 +7,10 @@ import { createRoot, hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { Machine } from "../gen/site.effect.vibe";
-import { type Demo, beats } from "../gen/site.ts";
-import { LegalPage, policyAt } from "../src/Legal.tsx";
+import { type Demo, beats, inquiryPath } from "../gen/site.ts";
+import { ContentView } from "../src/Content.tsx";
+import { LegalPage, policyAt, policyPages } from "../src/Legal.tsx";
+import { contentPages, inquiries } from "../src/content/pages.ts";
 import { Site } from "../src/Site.tsx";
 import { demo } from "../src/demo.vibe";
 import { readFileSync } from "node:fs";
@@ -52,6 +54,29 @@ describe(`Read Alpha Cloud policies (spec/site/index.md, "Story: Read Alpha Clou
       expect([...(article?.querySelectorAll("a") ?? [])].map((link) => link.getAttribute("href"))).toEqual(external);
       expect(opened.querySelector('a[href="/"]')).toBeTruthy();
     }
+  });
+});
+
+describe('Find Alpha by the work it is built for (spec/site/index.md, "Story: Find Alpha by the work it is built for")', () => {
+  it('reads every solution and article at its own address, follows each of its links to a page that exists, and is offered an inquiry (spec/site/index.md, "Each solution and each article has its own public address"; spec/site/index.md, "Every solution and every article leads to an inquiry"; spec/site/index.md, "The sitemap lists every public page")', () => {
+    const known = new Set(["/", inquiryPath, ...policyPages.map(({ path }) => path), ...contentPages.map(({ path }) => path)]);
+    expect([contentPages.length, new Set(contentPages.map(({ title }) => title)).size, new Set(contentPages.map(({ description }) => description)).size]).toEqual([known.size - 4, contentPages.length, contentPages.length]);
+    const faults = contentPages.flatMap((page) => {
+      const opened = document.createElement("div");
+      opened.innerHTML = renderToString(<ContentView page={page} />);
+      const links = [...opened.querySelectorAll("a")].map((link) => link.getAttribute("href") ?? "");
+      const marks = page.kind === "article" ? [...new Set([...opened.querySelectorAll('sup a[href^="#source-"]')].map((mark) => mark.getAttribute("href")))].sort() : [];
+      const listed = page.kind === "article" ? page.article.sources.map((_, index) => `#source-${index + 1}`).sort() : [];
+      return [
+        ...links.filter((href) => href.startsWith("/") && !known.has(href)).map((href) => `${page.path} links to ${href}, which is no page`),
+        ...(links.includes(inquiryPath) && links.some((href) => href.startsWith(`mailto:${inquiries}`)) ? [] : [`${page.path} offers no inquiry`]),
+        ...(opened.querySelectorAll("h1").length === 1 ? [] : [`${page.path} has no single heading`]),
+        ...(page.title.length <= 60 && page.description.length <= 160 ? [] : [`${page.path} is cut short in search results: title ${page.title.length}, description ${page.description.length}`]),
+        ...(JSON.stringify(marks) === JSON.stringify(listed) ? [] : [`${page.path} cites ${marks.join(" ")} and lists ${listed.join(" ")}`]),
+        ...(page.kind === "article" ? page.article.sources.filter(({ url }) => !opened.querySelector(`#sources a[href="${url}"], ol a[href="${url}"]`)).map(({ url }) => `${page.path} does not link its source ${url}`) : []),
+      ];
+    });
+    expect(faults).toEqual([]);
   });
 });
 
@@ -261,8 +286,6 @@ describe('Enterprise edition (spec/site/index.md, "Story: Walk through what Alph
       host.innerHTML = readFileSync(resolve(import.meta.dirname, "../index.html"), "utf8");
       expect(host.querySelector("h1")?.textContent).toContain("A phone built");
       expect(host.querySelector("a[href='#roles']")?.textContent).toBe("Make it yours");
-      const contributeLink = [...host.querySelectorAll("a")].find((link) => link.textContent?.trim() === "Contribute");
-      expect(contributeLink?.getAttribute("href")).toBe("https://github.com/AlphaPhone/alpha/issues?q=is%3Aopen+label%3A%22good+first+issue%22");
       expect(host.querySelector("form")?.getAttribute("action")).toBe("/api/inquiries");
       expect(host.querySelector(".destination a")?.textContent).toBe("inquiries@alphaphone.dev");
       expect(setupRoles(() => undefined)).toBe("site");

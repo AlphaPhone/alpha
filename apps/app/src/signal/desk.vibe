@@ -101,6 +101,10 @@ export interface SignalUndoableSend {
   readonly expiresAt: number
 }
 
+/** The displayed unread chats and their read limits. A missing limit reports an invalid preview without marking it. */
+type ListedRead = ReadonlyMap<SignalChat["chat"], SignalMessage["id"] | undefined>
+type ListedReadResult = "Retired" | "Unconfirmed" | "Marked"
+
 /** Full state held by the resident Signal desk and rendered by the Signal app. */
 export interface SignalShown {
   readonly status: SignalStatus | undefined
@@ -109,6 +113,7 @@ export interface SignalShown {
   readonly asking: boolean
   readonly actionError: string | undefined
   readonly list: SignalChatListView
+  readonly listedRead: ListedRead
   readonly allChats: readonly SignalChat[]
   readonly conversation: SignalConversationView
   readonly chatUnreadAnchor: number
@@ -196,7 +201,7 @@ export service SignalDesk {
   pinMessage(chat: string, message: number | null, pinnedUntil?: number): void!!
   forwardMessage(fromChat: string, toChat: string, message: number): boolean!!
   setDisappearing(chat: string, seconds: SignalDisappearingTimer): void!!
-  markListedRead(): void!!
+  markListedRead(displayed: ListedRead): ListedReadResult!!
   sendAttachment(chat: string, input: SignalUploadAttachmentInput, caption?: string): SignalChange!!
   getAttachment(id: string): (SignalAttachmentData | undefined)!!
   sendTyping(chat: string, typing: boolean): void!!
@@ -396,6 +401,21 @@ function contextOf(shown: SignalShown): MessagingContextSnapshot {
 export function accountSessionKey(status: SignalStatus | undefined): string {
   if (status === undefined || !signalShowsChats(status.auth.stage)) return ""
   return `${status.profile?.aci ?? ""}:${status.auth.deviceId}:${status.auth.credentialRev}`
+}
+
+// spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+function listedReadOf(chats: readonly SignalChat[], previous: ListedRead | undefined): ListedRead {
+  const next = new Map<SignalChat["chat"], SignalMessage["id"] | undefined>()
+  for (const { chat, unread, requestState, lastMessage: last } of chats) {
+    if (unread <= 0 || requestState !== "Accepted") continue
+    const limit = last && signalMayMarkListed(last.chat === chat, last.id) ? last.id : undefined
+    next.set(chat, next.has(chat) && next.get(chat) !== limit ? undefined : limit)
+  }
+  if (previous === undefined || previous.size !== next.size) return next
+  for (const [chat, limit] of next) {
+    if (!previous.has(chat) || previous.get(chat) !== limit) return next
+  }
+  return previous
 }
 
 function refusalMessage(failure: unknown, fallback: string): string {
@@ -800,27 +820,26 @@ function makeChatAndGroupActions(deps: SignalCoreDeps, getGeneration: () => numb
       try reopenCurrentChat(chat, { seconds })
       try show({})
     },
-    effect markListedRead() {
+    effect markListedRead(displayed): ListedReadResult!! {
       const current = shown.get()
-      if (accountSessionKey(current.status) === "") return
+      if (accountSessionKey(current.status) === "" || displayed !== current.listedRead) return "Retired"
       const generation = getGeneration()
-      const unreadChats = current.list.chats.filter((one) => one.unread > 0 && one.requestState === "Accepted")
       let failed = false
-      try Effect.forEach(unreadChats, effect (chat) => {
+      try Effect.forEach(displayed, effect ([chat, limit]) => {
         if (generation !== getGeneration()) return
-        const last = chat.lastMessage
-        if (last === undefined || !signalMayMarkListed(last.chat === chat.chat, last.id)) {
+        if (limit === undefined || shown.get().listedRead.get(chat) !== limit) {
           failed = true
           return
         }
-        client.markRead(chat.chat, last.id) catch () => {
+        client.markRead(chat, limit) catch () => {
           failed = true
           return undefined
         }
       }, { concurrency: 3, discard: true })
-      if (generation !== getGeneration()) return
+      if (generation !== getGeneration()) return "Unconfirmed"
       try show({ actionError: failed ? "Couldn't mark some listed chats as read." : undefined })
       try look()
+      return failed || generation !== getGeneration() ? "Unconfirmed" : "Marked"
     },
   }
 }
@@ -1403,6 +1422,7 @@ function initialSignalShown(
     asking: false,
     actionError: undefined,
     list,
+    listedRead: new Map(),
     allChats: [],
     conversation,
     chatUnreadAnchor: 0,
@@ -1680,10 +1700,12 @@ const made = effect {
     const nextThumbnails = patch.chatThumbnails ?? { ...wire.getThumbnails() }
     const nextUniqueDirectNames = patch.uniqueDirectNames ?? { ...wire.getUniqueDirectNames() }
     const retireSyncNotice = mergedChats.length > 0 && current.syncNotice === SYNC_REQUESTED_NOTICE && patch.syncNotice === undefined
+    const sameSession = !("status" in patch) || accountSessionKey(patch.status) === accountSessionKey(current.status)
     shown.set({
       ...current,
       ...patch,
       list: listView,
+      listedRead: listedReadOf(listView.chats, sameSession ? current.listedRead : undefined),
       allChats: mergedChats,
       conversation: try chats.view(),
       chatThumbnails: nextThumbnails,

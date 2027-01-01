@@ -2,6 +2,8 @@ package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
+import ai.alphacompute.os.overlay.model.AssistSheetReducer
+import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.storage.InMemoryOverlayStore
 import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import android.content.ServiceConnection
@@ -335,10 +337,11 @@ class AlphaOverlayAgentClientTest {
         client.unbind()
     }
 
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
     @Test
     fun overlayClientPropagatesAskBeforeActingMetadataFlagPerTurn() = runBlocking {
         val broker = FakeBinder(alive = true)
-        val capturedTurnBodies = mutableListOf<String>()
+        val sent = mutableListOf<AlphaOverlayBrokerProtocol.BrokerRequestFrame>()
         val transport = FakeTransport(
             onBind = { conn, _ ->
                 conn.onServiceConnected(null, broker)
@@ -353,7 +356,7 @@ class AlphaOverlayAgentClientTest {
                         ),
                     )
                 } else {
-                    capturedTurnBodies += String(frame.inlineBody ?: ByteArray(0), StandardCharsets.UTF_8)
+                    sent += frame
                     onResponse(
                         AlphaOverlayAgentClient.BinderHttpResponse(
                             status = 200,
@@ -376,9 +379,34 @@ class AlphaOverlayAgentClientTest {
         askBeforeActing = false
         client.sendChat(prompt = "Delete my timer", timeoutMs = 1_000L)
 
-        assertEquals(2, capturedTurnBodies.size)
-        assertTrue(capturedTurnBodies[0].contains("\"askBeforeActing\":true"))
-        assertFalse(capturedTurnBodies[1].contains("askBeforeActing"))
+        assertEquals(2, sent.size)
+        assertTrue(sent[0].bodyUtf8.contains("\"askBeforeActing\":true"))
+        assertFalse(sent[1].bodyUtf8.contains("askBeforeActing"))
+
+        val page = requireNotNull(AlphaOverlayBrokerProtocol.extractAssistContext("https://page.example/", "browser"))
+        val answer = AssistSheetReducer.beginSubmission(
+            AssistSheetState(contexts = listOf(page), brokerConnected = true), "No thanks", AssistSheetReducer.SubmissionOrigin.Choice,
+        ) as AssistSheetReducer.Submission.Broker
+        val prompt = answer.state.turns.last().userPrompt
+        client.sendChatFor(
+            null, prompt, answer.state.effectiveActiveContext, emptyList(), emptyList(), 1, calendarDelivery = true,
+            origin = answer.origin, contextCurrent = { false },
+        )
+        val choice = sent.drop(2).single()
+        val body = JSONObject(choice.bodyUtf8)
+        assertEquals("No thanks", body.getString("text"))
+        assertEquals(setOf("source", "askBeforeActing"), body.getJSONObject("metadata").keys().asSequence().toSet())
+        assertTrue(body.getJSONObject("metadata").getBoolean("askBeforeActing"))
+        val headers = JSONObject(choice.headersJson)
+        assertEquals("1", headers.getString("X-Alpha-Reply-Choice"))
+        assertFalse(headers.has("X-Alpha-Calendar-Completion"))
+        client.sendChat(prompt, activeContext = page)
+        val owner = sent.drop(3).single()
+        assertFalse(JSONObject(owner.headersJson).has("X-Alpha-Reply-Choice"))
+        val metadata = JSONObject(owner.bodyUtf8).getJSONObject("metadata")
+        assertEquals(page.webUri, metadata.getString("webUri"))
+        assertFalse(metadata.has("askBeforeActing"))
+        client.unbind()
 
         val chatWithAsk = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
             conversationId = "selected",

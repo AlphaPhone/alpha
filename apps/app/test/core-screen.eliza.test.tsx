@@ -353,7 +353,23 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const title = "Draft  with Ask Alpha";
     const fill = { type: "screen_fill", label: "Title", value: title } as const;
     card = undefined;
-    const request = `Fill the Title with ${title}`;
+    lease = crypto.randomUUID();
+    const turnsBeforeMissingField = exchanges.length;
+    for (const text of [
+      "Fill the Subject field with Private draft",
+      "Type Private draft into the Subject field",
+      "Can you enter Private draft and press Save in the Title field",
+      "Type Private draft into the Body field in the Title field",
+      "Type Private draft into the Body field in the Title field.",
+    ]) {
+      const id = crypto.randomUUID();
+      sendEvent?.("turn", { id, text, conversation });
+      await onScreen(() => expect(replies.find((entry) => entry.id === id))
+        .toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." }));
+    }
+    expect(exchanges.slice(turnsBeforeMissingField).filter(({ path }) => path.endsWith("/messages/stream"))).toEqual([]);
+    expect(card).toBeUndefined();
+    const request = `Fill the Title field with ${title}`;
     await prompt("approve-note", request, fill);
     const exact = { lease, role: "field", label: "Title", value: title };
     const reviewing = { card: () => card, replies, exchanges };

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.WithholdScreen
 import android.content.Context
 import android.database.sqlite.SQLiteException
 import androidx.compose.foundation.layout.Column
@@ -210,18 +211,21 @@ internal fun SavedMessageDrafts(owner: String, open: (String) -> Unit) = key(own
     if (addresses.isNotEmpty()) {
         val title = if (owner == DEVICE_DRAFTS) "Device drafts" else "Saved drafts"
         TextButton(onClick = { visible = true }) { Text("$title · ${addresses.size}") }
-        if (visible) AlertDialog(
-            onDismissRequest = { visible = false },
-            title = { Text(title) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    addresses.forEach { address ->
-                        TextButton(onClick = { visible = false; open(address) }) { Text(address.ifEmpty { "New conversation" }) }
+        if (visible) {
+            WithholdScreen()
+            AlertDialog(
+                onDismissRequest = { visible = false },
+                title = { Text(title) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        addresses.forEach { address ->
+                            TextButton(onClick = { visible = false; open(address) }) { Text(address.ifEmpty { "New conversation" }) }
+                        }
                     }
-                }
-            },
-            confirmButton = { TextButton(onClick = { visible = false }) { Text("Close") } },
-        )
+                },
+                confirmButton = { TextButton(onClick = { visible = false }) { Text("Close") } },
+            )
+        }
     }
 }
 
@@ -261,6 +265,7 @@ internal fun rememberNewChatEditor(
         if (canSave && restoring == null) editor.edit(encoded, emptyList())
     }
     if (visible) editor.conflict?.let { saved ->
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Choose a new conversation draft") },

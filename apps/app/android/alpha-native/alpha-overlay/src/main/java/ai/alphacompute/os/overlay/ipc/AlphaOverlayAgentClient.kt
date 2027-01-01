@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ipc.pullCalendarCompletion
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.os.overlay.model.ActiveAppContext
+import ai.alphacompute.os.overlay.model.AssistSheetReducer.SubmissionOrigin
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -518,6 +519,7 @@ class AlphaOverlayAgentClient internal constructor(
         timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
         calendarDelivery: Boolean = false,
         calendarOwner: Boolean = false,
+        origin: SubmissionOrigin = SubmissionOrigin.Owner,
         contextCurrent: () -> Boolean = { appContext == null },
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         val call = chatTurns.start()
@@ -529,20 +531,23 @@ class AlphaOverlayAgentClient internal constructor(
         if (session !== ownerSession.value || (session == null && appContext != null)) {
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Alpha is still connecting to your account.")
         }
+        val choice = origin == SubmissionOrigin.Choice
+        val screen = activeContext.takeUnless { choice }
         val askBeforeActing = askBeforeActingProvider()
         val target = resolveDestination(session, selected, minOf(timeoutMs, DEFAULT_TIMEOUT_MS))
         val id = target?.id
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Could not open this chat. Check the conversation.")
         fun current() = broker === remoteBroker && session === ownerSession.value && target === destination.get()
         val canDispatch = {
-            current() && (activeContext == null || !activeContext.isSensitive &&
+            current() && (screen == null || !screen.isSensitive &&
                 (appContext == null || SeeScreenPreferenceSync.readSeeScreenEnabled(appContext)) && contextCurrent())
         }
-        val sent = AlphaOverlayBrokerProtocol.ChatPost(session.takeIf { calendarDelivery }, id, UUID.randomUUID().toString())
+        val sent = AlphaOverlayBrokerProtocol.ChatPost(session.takeIf { calendarDelivery && !choice }, id, UUID.randomUUID().toString())
         suspend fun post(): BinderHttpResponse? {
             val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
-                call(), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
+                call(), id, prompt, screen, images, sharedAttachments, askBeforeActing,
                 clientMessageId = sent.requestId, calendarDelivery = sent.session != null, calendarOwner = calendarOwner,
+                replyChoice = choice,
             )
             return executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = canDispatch)
         }

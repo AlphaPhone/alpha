@@ -751,6 +751,7 @@ class SlackAppTest {
         assertEquals(2, probe.requestTimeouts.count { it.first.endsWith("/search") })
     }
 
+    // spec/app/slack/index.md, "Story: Search my Slack workspace"
     @Test
     fun screenActionsAndAgentOpenWorkWithoutAutoSending() = runTest {
         val probe = FakeSlackProbe().apply { connectedWorkspace = true }
@@ -799,7 +800,10 @@ class SlackAppTest {
         val listContext = SlackContextBuilder.fromState(store.uiState.value)
         assertEquals("Slack conversations", listContext.summary)
         assertTrue(listContext.metadata.isEmpty())
-        val direct = requireNotNull(offer()).targets.single { it.label == "Direct" }
+        val initial = requireNotNull(offer()).targets
+        assertEquals("All", initial.single { it.role == "selected" }.label)
+        assertEquals(false, act("All"))
+        val direct = initial.single { it.label == "Direct" }
         clipped = setOf("Direct")
         assertEquals(false, actions.perform(assistant, frame(), direct.id, ScreenInput.Press))
         assertEquals(SlackSection.ALL, store.uiState.value.section)
@@ -835,6 +839,11 @@ class SlackAppTest {
         assertEquals(true, act("Clear search"))
         assertEquals(true, act("Channels"))
         assertEquals(SlackSection.CHANNELS, store.uiState.value.section)
+        assertEquals("Channels", requireNotNull(offer()).targets.single { it.role == "selected" }.label)
+        assertEquals(false, act("Channels"))
+        clipped = setOf("Direct", "Channels")
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Channels" || it.role == "selected" })
+        clipped = setOf("Direct")
         assertEquals(true, act("More Slack options"))
         assertEquals(listOf("Refresh"), offer()?.targets?.map { it.label })
         assertEquals(true, act("Refresh"))

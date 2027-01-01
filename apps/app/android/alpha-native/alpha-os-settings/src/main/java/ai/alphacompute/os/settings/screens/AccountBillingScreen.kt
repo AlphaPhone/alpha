@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.nativeapp.common.screen.WithholdScreen
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
 import ai.alphacompute.nativeui.components.SettingsCardGroup
@@ -94,6 +95,7 @@ internal fun PlanSwitchDialog(
     val starts = if (review.direction == SubscriptionControl.DOWNGRADE) {
         "The change takes effect on ${formatShortDate(review.effectiveAt)}."
     } else "The change takes effect immediately."
+    WithholdScreen()
     AlertDialog(
         onDismissRequest = { onDecision(review, false) },
         title = { Text("Switch to ${review.offer.name}?") },
@@ -201,6 +203,7 @@ fun AccountBillingScreen(
     }
 
     if (showSignOutConfirm) {
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },
             title = { Text("Sign out of Alpha Cloud?") },
@@ -227,6 +230,7 @@ fun AccountBillingScreen(
 
     val question = cancellation.shown
     if (question != null && state.availableSubscriptionControl == SubscriptionControl.CANCEL) {
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = { cancellation.take(question) },
             title = { Text("Cancel subscription at period end?") },
@@ -252,6 +256,7 @@ fun AccountBillingScreen(
     }
 
     disconnectTarget?.let { account ->
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = { disconnectTarget = null },
             title = { Text("Disconnect Google account?") },

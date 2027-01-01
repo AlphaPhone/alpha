@@ -609,7 +609,8 @@ class NotesLogicTest {
             when (control) {
                 NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CLOSE_OPTIONS, NotesScreenControl.OPTIONS_DRAWN ->
                     menuReceipt.await()?.let { it.state === state && control in it.visible } == true
-                NotesScreenControl.BACK, NotesScreenControl.TITLE, NotesScreenControl.BODY, is NotesScreenControl.ChecklistField ->
+                NotesScreenControl.BACK, NotesScreenControl.LIST_OPTIONS, NotesScreenControl.CLOSE_SEARCH,
+                NotesScreenControl.TITLE, NotesScreenControl.BODY, is NotesScreenControl.ChecklistField ->
                     editReceipt.await()?.let { it.state === state && control in it.visible } == true
                 is NotesScreenControl.Tint -> drawTint && state.editingNote?.tint == control.tint
                 is NotesScreenControl.ChecklistToggle -> control == drawnToggle &&
@@ -837,16 +838,24 @@ class NotesLogicTest {
         assertEquals(setOf("Back", "Checklist item 1"), requireNotNull(offer()).targets.map { it.label }.toSet())
 
         val registeredBack = requireNotNull(offer())
-        assertTrue(perform(registeredBack.id("Back"), ScreenInput.Press))
+        assertEquals(true, afterDraw(registeredBack.id("Back"), ScreenInput.Press) { placed = toolbar })
+        assertNull(store.uiState.value.editingNoteId)
+        assertEquals(settled, persistence.loadAll().single { it.id == noteId })
+        store.openNote(noteId)
+        placed = setOf(NotesScreenControl.BACK, NotesScreenControl.DONE)
+        val done = requireNotNull(offer()).id("Done")
+        assertFalse(perform(done, ScreenInput.Fill("other")))
+        assertEquals(true, afterDraw(done, ScreenInput.Press) { placed = toolbar })
         assertNull(store.uiState.value.editingNoteId)
         assertEquals(settled, persistence.loadAll().single { it.id == noteId })
         placed = setOf(NotesScreenControl.NEW_NOTE)
         assertEquals(true, afterDraw(requireNotNull(offer()).id("New note"), ScreenInput.Press) {
-            placed = setOf(NotesScreenControl.BACK)
+            placed = setOf(NotesScreenControl.BACK, NotesScreenControl.DONE)
         })
         val blankId = requireNotNull(store.uiState.value.editingNoteId)
         assertFalse(perform(registeredBack.id("Back"), ScreenInput.Press))
-        assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
+        assertFalse(perform(done, ScreenInput.Press))
+        assertEquals(true, afterDraw(requireNotNull(offer()).id("Back"), ScreenInput.Press) { placed = toolbar })
         assertFalse(persistence.loadAll().any { it.id == blankId })
     }
 

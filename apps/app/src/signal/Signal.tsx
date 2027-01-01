@@ -5,8 +5,10 @@ import { Banner, Button, EmptyState, Screen, Spinner } from "@repo/ui";
 import { MessageCircle } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { signalShowsChats, signalShowsOnboardingHub } from "../../gen/app__signal.ts";
+import { reportScreenPress } from "../assistant/screen-dom.ts";
 import { CopyToast, backButton, useCopyToast } from "../messaging/back.tsx";
 import { useStore } from "../runtime/ui.tsx";
+import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import {
   SignalDesk,
   type SignalShown,
@@ -70,10 +72,13 @@ function SignalScreenSheets({
   readonly runDesk: (work: (target: SignalDesk.Shape) => Effect.Effect<unknown, never, never>) => void;
   readonly runDeskResult: <A>(work: (target: SignalDesk.Shape) => Effect.Effect<A, never, never>) => Promise<A>;
 }) {
+  const launcherDraft = !useStandaloneAppSurface() && !isSignalShownSensitive(shown) && !shown.unreachable
+    && shown.conversation.state.chat === "" && shown.proposal === undefined;
   return (
     <>
       <NewChatSheet
         open={sheet === "new-chat"}
+        launcherDraft={launcherDraft}
         contacts={directContacts}
         chatThumbnails={shown.chatThumbnails}
         onOpenChange={(open) => { if (!open) onCloseSheet(); }}
@@ -89,6 +94,7 @@ function SignalScreenSheets({
 
       <NewGroupSheet
         open={sheet === "new-group"}
+        launcherDraft={launcherDraft}
         contacts={directContacts}
         chatThumbnails={shown.chatThumbnails}
         onOpenChange={(open) => { if (!open) onCloseSheet(); }}
@@ -361,6 +367,10 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
         <SignalChatsView
           shown={shown}
           canLoadMore={desk.listCan({ type: "loadMore" })}
+          onMarkListedRead={(item) => {
+            const marking = runDeskResult((target) => target.markListedRead(shown.listedRead));
+            reportScreenPress(item, marking.then((result) => result === "Retired" ? false : () => result === "Marked" && !item.isConnected));
+          }}
           onBack={onBack}
           onOpenChat={(chat) => openChat(chat)}
           onOpenNewChat={() => openSheet("new-chat")}

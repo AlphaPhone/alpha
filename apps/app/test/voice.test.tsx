@@ -3134,7 +3134,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, listening);
     for (const [question, focus] of [
       ["What controls are visible right now?", "screen"], ["Which fields are visible?", "fields"],
-      ["Which panel is open and which fields are on it?", "screen"], ["List the visible fields", "fields"],
+      ["Which panel is open and which fields are on it?", "fields"], ["List the visible fields", "fields"],
       ["What fields can you edit here?", "fields"], ["Please list visible buttons.", "buttons"],
     ] as const) {
       const matching = focus === "buttons" ? () => [...document.querySelectorAll("[role='log'] article")]
@@ -3209,15 +3209,21 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(ordinary?.controls.map(({ label }) => label)).not.toContain(field);
     expect(ordinary?.controls.map(({ label }) => label)).not.toContain(toggle);
 
+    const requestField = async (words: string, ticket: number) => {
+      await type(words, ticket);
+      const screen = sent();
+      expect(screen?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
+      expect(JSON.stringify(screen)).not.toContain(value);
+      expect(row(59)?.value).toBe(items[59]?.t);
+    };
+    await requestField(`Type ${value} into the ${field} field`, 2);
+
     world.ask.nextReplyChunks = ["Review the checklist edit on your phone."];
     world.ask.nextActions = () => {
       review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
       return [reviewProposal("crowded-fill")];
     };
-    await type(`Fill ${field} with ${value}`, 2);
-    expect(sent()?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
-    expect(JSON.stringify(sent())).not.toContain(value);
-    expect(row(59)?.value).toBe(items[59]?.t);
+    await requestField(`Fill ${field} with ${value}`, 3);
     await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined()));
     await press("Approve");
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "crowded-fill" })]);

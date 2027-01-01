@@ -7,6 +7,15 @@ import android.net.Uri
 import android.os.Process
 import android.provider.MediaStore
 import androidx.core.content.IntentCompat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -34,7 +43,8 @@ class AlphaIntentUriGrantsTest {
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
     @Test
-    fun systemScreenshotsJoinOneDraftInOrderOnlyForItsCurrentOwner() {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun systemScreenshotsJoinOneDraftInOrderOnlyForItsCurrentOwner() = runBlocking {
         val owner = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1}"""))
         val other = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"b".repeat(64)}","epoch":2}"""))
         for (target in listOf("ai.alphacompute.os.overlay", "ai.alphacompute.native.assistant")) {
@@ -92,6 +102,63 @@ class AlphaIntentUriGrantsTest {
             assertEquals(first, batch.next(recipient, other, 16L))
             recipient.reads.remove(first)
             assertNull(batch.next(recipient, other, 17L))
+            assertFalse(batch.pending)
+            recipient.reads += first
+            for (cancel in listOf(true, false)) {
+                val main = StandardTestDispatcher()
+                val entered = CountDownLatch(1)
+                val release = Semaphore(0)
+                val provider = Job(coroutineContext[Job])
+                val attached = mutableListOf<String>()
+                assertTrue(offer(shot(first)))
+                val stalled = async(main) {
+                    batch.readNext(CoroutineScope(provider), recipient, owner) {
+                        entered.countDown()
+                        release.acquireUninterruptibly()
+                        "old draft"
+                    }?.let { attached += it }
+                }
+                try {
+                    main.scheduler.runCurrent()
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    if (cancel) {
+                        batch.clear()
+                    } else {
+                        main.scheduler.advanceTimeBy(AlphaIntentUriGrants.SavedScreenshots.READ_TIMEOUT_MS)
+                    }
+                    main.scheduler.runCurrent()
+                    assertTrue(stalled.isCompleted)
+                    assertEquals(cancel, stalled.isCancelled)
+                    assertFalse(batch.pending)
+                    assertTrue(offer(shot(first)))
+                    batch.readNext(this@runBlocking, recipient, owner) { "current draft" }?.let { attached += it }
+                    assertEquals(listOf("current draft"), attached)
+                    assertTrue(offer(shot(second)))
+                } finally {
+                    release.release()
+                    provider.complete()
+                    provider.join()
+                    stalled.cancel()
+                    main.scheduler.runCurrent()
+                }
+                assertEquals(listOf("current draft"), attached)
+                assertEquals(second, batch.readNext(this@runBlocking, recipient, owner) { it })
+                assertFalse(batch.pending)
+            }
+            assertTrue(offer(shot(first)))
+            assertTrue(offer(shot(second)))
+            assertNull(batch.readNext(this@runBlocking, recipient, owner) {
+                recipient.reads.remove(first)
+                "permission revoked during read"
+            })
+            assertEquals(second, batch.readNext(this@runBlocking, recipient, owner) { it })
+            assertFalse(batch.pending)
+            recipient.reads += first
+            assertTrue(offer(shot(first)))
+            assertTrue(offer(shot(third)))
+            recipient.reads.remove(first)
+            assertNull(batch.readNext(this@runBlocking, recipient, owner) { it })
+            assertEquals(third, batch.readNext(this@runBlocking, recipient, owner) { it })
             assertFalse(batch.pending)
         }
     }

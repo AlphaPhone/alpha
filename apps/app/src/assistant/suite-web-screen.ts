@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
 import { onImageCheck } from "../shell/index.vibe";
-import { bindScreenControlVisit, bindScreenFill, cameraSettingOf, closedScreenChoice, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, cameraSettingOf, closedScreenChoice, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, sameScreenRoot, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -41,7 +41,7 @@ type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; r
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type SuiteControl = SeenControl & { readonly choice?: ReturnType<typeof closedScreenChoice> };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SuiteControl[] };
-type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root"> };
+type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root" | "panel"> };
 type Readback = {
   readonly id: string;
   readonly expires: number;
@@ -440,7 +440,7 @@ function draftValues(displayed: Displayed): string {
 
 function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
   return screen.anchor === visit.anchor && screen.layer === visit.layer
-    && screen.visit === visit.visit && screen.seen.root === visit.seen.root;
+    && screen.visit === visit.visit && sameScreenRoot(screen.seen, visit.seen);
 }
 
 function notesNeighborsChanged(shelf: Element, button: Element, record: MutationRecord): boolean {
@@ -648,7 +648,7 @@ export function exposeSuiteWebScreen(node: HTMLElement, view: View): (() => void
     if (result.kind === "applied") return "applied";
     if (!latest || !result.confirmed(latest)) return "pending";
     const { anchor, layer, visit, seen } = latest;
-    readback.result = { kind: "applied", visit: { anchor, layer, ...(visit === undefined ? {} : { visit }), seen: { root: seen.root } } };
+    readback.result = { kind: "applied", visit: { anchor, layer, ...(visit === undefined ? {} : { visit }), seen: { root: seen.root, ...(seen.panel && { panel: seen.panel }) } } };
     return "applied";
   };
   const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200, source?: ScreenVisit): Outcome => {

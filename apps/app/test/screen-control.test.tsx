@@ -19,7 +19,7 @@ import type { Mount } from "../src/areas.ts";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import assistant from "../src/assistant/index.tsx";
 import { bindScreenControlVisit, describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
-import { nativePressTarget, nativeScreenShown, screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
+import { nativePressTarget, nativeScreenRequest, nativeScreenShown, screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
 import { DeleteMessageDialog } from "../src/messages/DeleteMessageDialog.tsx";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
@@ -334,6 +334,24 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(list("List the editable fields")).toBe(editable);
     expect(list("Which fields are visible?")).toContain("Comment (field, unavailable)");
     expect(list("Which fields are visible?")).toContain("Locked format (field, unavailable)");
+    const inPanel = list(panel);
+    expect(inPanel).toContain("Swatch editor");
+    expect(inPanel).toContain("Instructions (field)");
+    expect(inPanel).toContain("Locked format (field, unavailable)");
+    expect(inPanel).not.toMatch(/Result|Private|omitted/u);
+    expect(list("Which panel is open, and which fields are on it?")).toBe(inPanel);
+    dialog.setAttribute("role", "menu");
+    dialog.setAttribute("aria-label", "Private menu");
+    const whichMenu = "Which menu is open?";
+    expect(list(whichMenu)).not.toMatch(/Private|Swatch|Result/u);
+    dialog.setAttribute("aria-label", "City options");
+    expect(list(whichMenu)).not.toContain("City options");
+    const inClock = screenReadCommand(whichMenu, screenShown("clock", 3, false, true, false));
+    if (!inClock) throw new Error("Expected a local menu reply");
+    expect(screenReadReply(inClock, true)).toBe("City options is open. Some screen content was omitted.");
+    dialog.setAttribute("data-state", "closed");
+    dialog.setAttribute("data-state", "open");
+    expect(screenReadReply(inClock, true)).not.toContain("City options");
 
     document.body.innerHTML = "";
     const phone = createRoot(mountPage(""));
@@ -1052,8 +1070,34 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     expect(JSON.stringify(privateSent)).not.toContain(privateRecipient);
   });
 
-  it("preserves public flash/light selections and pins lens targets on native Camera layers", () => {
+  it('preserves public flash/light selections and pins native lens and tab targets (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
     const lease = crypto.randomUUID();
+    for (const [view, layer, label, other] of [
+      ["clock", "clock-timer", "Alarms", "New timer"],
+      ["phone", "phone-recents", "Keypad", "Clear search"],
+      ["photos", "photos-all", "Albums", "Open item in position 1"],
+    ]) {
+      const button = { role: "button" as const, label };
+      const offer = { view, layer, revision: 1, lease, actionable: [0, 1], controls: [button, { ...button, label: other }] };
+      const words = `Tap the ${label} tab.`;
+      const operation = { type: "screen_press", label } as const;
+      const captured = nativeScreenShown(offer, view, 1, false, true);
+      expect(captured?.description.controls).toEqual(offer.controls);
+      const named = nativeScreenShown(offer, view, 1, false, true, words);
+      expect(named?.description.controls).toEqual([{ role: "tab", label }, offer.controls[1]]);
+      expect(nativeScreenShown(offer, view, 1, false, true, `Press the ${label} button`)?.description.controls).toEqual(offer.controls);
+      expect(nativeScreenShown({ ...offer, requiresOwnerReview: [0] }, view, 1, false, true, words)?.description.controls).toEqual(offer.controls);
+      expect(screenRunNow(operation, false, screenVisit(named, words))).toBe("ControlRunsNow");
+      expect(nativeScreenRequest(offer, words)).toEqual(operation);
+      if (label === "Alarms") expect(nativeScreenRequest(offer, "Tap the Alarm tab")).toEqual(operation);
+      expect(nativeScreenRequest(offer, `Press the ${label} button`)).toEqual(operation);
+      expect(screenRunNow(operation, false, screenVisit(captured, words))).toBe("ControlRunsNow");
+      expect(nativeScreenRequest(offer, `Tap the ${other} tab`)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, view: "files" }, words)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, layer: `${view}-details` }, words)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, actionable: [1] }, words)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, controls: [button, button] }, words)).toBe("unavailable");
+    }
     const photoOffer = {
       view: "camera",
       layer: "camera-photo",
