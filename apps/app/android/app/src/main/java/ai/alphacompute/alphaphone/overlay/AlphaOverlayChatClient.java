@@ -1044,6 +1044,26 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return source.browserPage.equals(current.browserPage);
     }
 
+    private static boolean browserPageVisible(CoreScreenAccess access, AlphaNativeScreen.Description description) {
+        if (access != null && access.viewAtSubmission() != null && !"browser".equals(access.viewAtSubmission())) return false;
+        if (description == null) return true;
+        var screen = description.metadata().optJSONObject("screen");
+        var observation = description.metadata().optJSONObject("observation");
+        return screen != null && "browser".equals(screen.opt("view")) && "browser-page".equals(screen.opt("layer"))
+            && observation != null && "browser".equals(observation.opt("view")) && Boolean.FALSE.equals(observation.opt("sensitive"))
+            && screen.opt("revision") instanceof Number revision && revision.equals(observation.opt("revision"));
+    }
+
+    private boolean browserPageAllowed(CoreScreenAccess screen) {
+        if (PasswordSurfaces.visible() || AlphaContextRegistryService.hasForegroundSystemSheet()
+            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return false;
+        if (screen == null) return true;
+        return switch (screen.access().get()) {
+            case BLOCKED, REQUESTABLE -> false;
+            case GRANTED, HIDDEN -> true;
+        };
+    }
+
     static ScreenSnapshot mergeFreshBrowserPage(ScreenSnapshot source, String fresh) {
         if (source == null || !source.canShare() || !NATIVE_BROWSER_PACKAGE.equals(source.packageName)
             || fresh == null || fresh.isBlank() || fresh.length() > AlphaIpcContract.MAX_CONTEXT_SNAPSHOT_BYTES) return null;
@@ -2724,22 +2744,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             boolean readScreen = notes != null && consent.getAsBoolean()
                 && (screen == null || screen.prepared == null || coreScreen != null && coreScreen.admittedOwnedApp().getAsBoolean());
             var screenOwner = seeScreen && (readScreen || screen != null) ? servingSession.get() : null;
-            JSONObject peer = readScreen || listener.chatHeight() != null
+            JSONObject peer = readScreen || nativePage || listener.chatHeight() != null
                 ? residentStatus(channel, epoch, readScreen && needsOffer ? CONTROL_TIMEOUT_MS : 750L) : null;
-            boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isEmpty();
+            boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isBlank();
             if (BuildConfig.DEBUG && readScreen && !acceptsContext) Log.d(TAG, "event=screen_read reason=AGENT_UNCONFIRMED");
             AlphaNativeScreen.Description description = acceptsContext && readScreen
                 ? readNativeOffer(notes, consent, needsOffer ? CONTROL_TIMEOUT_MS : SCREEN_CONTEXT_TIMEOUT_MS) : null;
             if (!continueScreenTurn(turnCurrent, origin)) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
             JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
-            boolean pageQuestion = browser && seeScreen && !readingScreen && !hasUserAttachments
-                && screen.browserPage != null && shouldAttachScreenVisual(prompt, screen) && named == null
-                && (shown == null || "browser-page".equals(shown.optString("layer")));
-            BooleanSupplier pageCurrent = () -> leaseSourceCurrent.getAsBoolean() && listener.isSeeScreenEnabled()
-                && sameBrowserPage(screen, AlphaContextRegistryService.currentActiveContextJson())
-                && (coreScreen == null || coreScreen.current().getAsBoolean())
-                && (description == null || description.current().getAsBoolean()) && epoch == channel.policy().servingEpoch();
+            // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+            boolean pageQuestion = nativePage && !hasUserAttachments && shouldAttachScreenVisual(prompt, screen);
+            boolean readPage = nativePage && !readingScreen && named == null && acceptsContext
+                && browserPageVisible(coreScreen, description);
+            BooleanSupplier pageCurrent = () -> consent.getAsBoolean() && leaseSourceCurrent.getAsBoolean()
+                && origin.current() && screenOwner != null && screenOwner.epoch() == epoch && screenOwner.equals(servingSession.get())
+                && (description == null || description.current().getAsBoolean()) && browserPageAllowed(coreScreen)
+                && sameBrowserPage(screen, AlphaContextRegistryService.currentActiveContextJson());
             // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
             String forkContext = null;
             Map<String, Object> preparedHeaders = null;
@@ -2791,7 +2812,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(screenRead, reply, speakReply, turnCurrent, source);
                 return;
             }
-            if (nativePage && !hasUserAttachments && shouldAttachScreenVisual(prompt, screen) && !pageQuestion) {
+            if (pageQuestion && !readPage) {
                 finishLocal(screenRead.reply(SCREEN_UNAVAILABLE), speakReply, turnCurrent);
                 return;
             }
@@ -2810,19 +2831,27 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (forkContext == null) forkContext = takeFork(submission);
             JSONObject payload = null;
             SharedScreen shared = null;
-            if (pageQuestion) {
-                var fresh = pageCurrent.getAsBoolean() ? pageReader.apply(screen) : null;
-                if (fresh != null && pageCurrent.getAsBoolean()) {
-                    payload = existingTurnPayload(prompt, fresh, true, true, userAttachments, quotedText, forkContext);
+            var fresh = readPage && pageCurrent.getAsBoolean() ? pageReader.apply(screen) : null;
+            if (fresh != null && pageCurrent.getAsBoolean()) {
+                var pageTurn = existingTurnPayload(prompt, fresh, true, pageQuestion, userAttachments, quotedText, forkContext);
+                var context = pageTurn == null ? null : pageTurn.optJSONObject("metadata");
+                if (context != null && context.has("browserPage")) {
+                    if (shown != null) {
+                        context.put("screen", shown);
+                        context.getJSONObject("observation").put("revision", shown.get("revision"));
+                    }
+                    payload = pageTurn;
                     shared = new SharedScreen(epoch, pageCurrent);
                 }
-            } else if (!readingScreen && description != null) {
-                if (!expiredOffer && offerCurrent.getAsBoolean() && origin.current()) {
+            } else if (!pageQuestion && !readingScreen && (description != null || readPage)) {
+                var current = readPage ? pageCurrent : offerCurrent;
+                if (!expiredOffer && current.getAsBoolean() && origin.current()) {
+                    var context = description == null ? new JSONObject() : new JSONObject(description.metadata().toString());
                     payload = turnPayload(applyQuoteAndForkContext(prompt, quotedText, forkContext),
-                        new JSONObject(description.metadata().toString()), quotedText, AlphaOverlayAttachments.toTurnImagesJson(userAttachments));
-                    shared = new SharedScreen(epoch, offerCurrent);
+                        context, quotedText, AlphaOverlayAttachments.toTurnImagesJson(userAttachments));
+                    shared = new SharedScreen(epoch, current);
                 }
-            } else if (!readingScreen || !ownedScreen) {
+            } else if (!pageQuestion && (!readingScreen || !ownedScreen)) {
                 BooleanSupplier visibleNow = () -> consent.getAsBoolean() && leaseSourceCurrent.getAsBoolean() && !isActiveContextSensitive();
                 var visible = !browser && !ownedScreen && screen != null && screen.canShare() && !screen.ownedDirectActionApp
                     ? observeExternal(() -> visibleNow.getAsBoolean() ? externalTurnScreen(screen, prompt, hasUserAttachments) : null, null) : null;
@@ -2891,7 +2920,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     sensitiveTurn || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata));
                 configureDeviceTurn(reply, metadata, rawTurnHeaders, screen, leaseSourceCurrent, speakReply,
                     sensitiveTurn || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata),
-                    !readingScreen && !pageQuestion && !imageTurn && quotedText.isBlank() && forkContext.isBlank());
+                    !readingScreen && !pageQuestion && (!browser || readPage) && !imageTurn && quotedText.isBlank() && forkContext.isBlank());
                 var outgoingHeaders = devClient == null ? turnHeaders : devClient.browserTurnHeaders(turnHeaders, reply.filesMode, reply.browserTabs);
                 if (devClient != null && !sensitiveTurn && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata)) {
                     reply.calendarSource = calendarRead;
@@ -3535,7 +3564,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             boolean omitInlineBrowserScreenContext = isBrowserAppPackage(screen.packageName)
                 && metadata.has("browserPage")
                 && !readingScreen
-                && !shouldAttachScreenVisual(prompt, screen);
+                && (hasUserAttachments || !shouldAttachScreenVisual(prompt, screen));
             String context = omitInlineBrowserScreenContext
                 ? ""
                 : (screen.summary == null ? "" : screen.summary);
