@@ -254,11 +254,23 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     private record BrowserArticle(Object active, String snapshotJson, AlphaOverlayChatClient.NotesReader offer) {}
 
+    static Object browserContext(String route, String snapshotJson, boolean sensitive, long updatedAt, long expiresAt) throws Exception {
+        return ReflectionHelpers.callConstructor(
+            Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext"),
+            ReflectionHelpers.ClassParameter.from(String.class, AlphaIpcContract.NATIVE_BROWSER_PACKAGE),
+            ReflectionHelpers.ClassParameter.from(String.class, "browser"),
+            ReflectionHelpers.ClassParameter.from(String.class, route),
+            ReflectionHelpers.ClassParameter.from(String.class, snapshotJson),
+            ReflectionHelpers.ClassParameter.from(boolean.class, sensitive),
+            ReflectionHelpers.ClassParameter.from(long.class, updatedAt),
+            ReflectionHelpers.ClassParameter.from(long.class, expiresAt)
+        );
+    }
+
     private BrowserArticle browserArticle() throws Exception {
         var users = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
         users.setUserForeground(true);
         users.setUserUnlocked(true);
-        Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
         String snapshotJson = new JSONObject()
             .put("screen", "page").put("focusedEntityId", "tab-1")
             .put("summary", "Example Article")
@@ -272,16 +284,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 .put("text", "Private article body"))
             .toString();
         long now = System.currentTimeMillis();
-        Object active = ReflectionHelpers.callConstructor(
-            recordClass,
-            ReflectionHelpers.ClassParameter.from(String.class, "ai.alphacompute.native.browser"),
-            ReflectionHelpers.ClassParameter.from(String.class, "browser"),
-            ReflectionHelpers.ClassParameter.from(String.class, "/browser/tab/1"),
-            ReflectionHelpers.ClassParameter.from(String.class, snapshotJson),
-            ReflectionHelpers.ClassParameter.from(boolean.class, false),
-            ReflectionHelpers.ClassParameter.from(long.class, now),
-            ReflectionHelpers.ClassParameter.from(long.class, now + 60_000L)
-        );
+        Object active = browserContext("/browser/tab/1", snapshotJson, false, now, now + 60_000L);
         var metadata = new JSONObject("""
             {"observation":{"view":"browser","revision":91,"sensitive":false},
              "screen":{"view":"browser","layer":"browser-page","revision":91,

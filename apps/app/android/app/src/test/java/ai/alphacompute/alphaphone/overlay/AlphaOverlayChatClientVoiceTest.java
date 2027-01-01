@@ -3915,7 +3915,12 @@ public final class AlphaOverlayChatClientVoiceTest {
                         case "openedHidden" -> opening = client.captureUnderlyingScreen(true);
                         case "owner", "samePublicationOwner" -> owner.set(new AlphaAgentService.Session(1L, "other"));
                         case "consent" -> assertTrue(registry.clearBrowserContext(source, false));
-                        case "expired" -> ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+                        case "expired" -> {
+                            long expiredAt = System.currentTimeMillis() - 1L;
+                            var expired = AlphaOverlayChatClientReadinessAndOwnedScreenTest.browserContext(
+                                "/browser/sensitive", "{}", true, expiredAt - 1_000L, expiredAt);
+                            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", expired);
+                        }
                         case "otherTab" -> {
                             assertTrue(registry.publishBrowserContext(source, "/browser/tab/tab2", page.replace("tab1", "tab2"), false, 30_000L));
                             assertTrue(registry.publishBrowserContext(source, "/browser/sensitive", "{}", true, 30_000L));
