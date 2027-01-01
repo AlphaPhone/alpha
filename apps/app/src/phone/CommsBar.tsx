@@ -11,6 +11,7 @@ import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as CommsMachine } from "../../gen/app__phone__comms.effect.vibe";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import { openAlphaOverlay } from "../platform/index.vibe";
+import { LayerAssistantTarget } from "../shell/ui.tsx";
 import { StandaloneView, currentSurface } from "../surface.ts";
 import { Dialer, type Dialing } from "./phone.vibe";
 import { CommsPrompts, commsHeld } from "./comms.vibe";
@@ -128,7 +129,10 @@ export function CommsBar({ runtime, closed, person, actions, onBeforeOpen, messa
     }
   };
   const pull = useAssistantBarDrag({ onRelease: ({ direction }) => { if (direction === "up") void open(); } });
-  if (!shell.state || shell.state.assistant === "Sheet" || shell.state.assistant === "Full") return null;
+  const layer = use(LayerAssistantTarget);
+  const raised = shell.state?.assistant === "Sheet" || shell.state?.assistant === "Full";
+  const ownsMenu = messageDraft && layer?.closest('[data-alpha-menu-dialog="messages"]');
+  if (!shell.state || (raised && !ownsMenu)) return null;
   const { view } = shell.state;
   const talk = () => {
     if (standaloneApp) {
@@ -146,8 +150,9 @@ export function CommsBar({ runtime, closed, person, actions, onBeforeOpen, messa
   const phone = view === "Phone";
   const placeholder = phone ? "Call or ask" : person ? `Ask about ${person.label.split(" ")[0]}` : "Ask Alpha";
   return (
-    <div data-alpha-comms-dock="" data-alpha-standalone-draft={draftOnly ? "" : undefined} data-host-chrome="" className={cn("sticky bottom-0 z-dock mx-[3.9%] mt-auto mb-[max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))] flex min-h-[clamp(4rem,18vw,4.625rem)] shrink-0 items-center gap-1 rounded-dock bg-secondary py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark",
-      person && !closed && "shadow-none ring-[1.5px] ring-primary ring-inset dark:shadow-none")} {...(opening ? pull : {})}>
+    <div data-alpha-comms-dock="" data-alpha-standalone-draft={draftOnly ? "" : undefined} data-host-chrome="" hidden={raised} inert={raised}
+      className={cn("sticky bottom-0 z-dock mx-[3.9%] mt-auto mb-[max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))] flex min-h-[clamp(4rem,18vw,4.625rem)] shrink-0 items-center gap-1 rounded-dock bg-secondary py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark",
+        person && !closed && "shadow-none ring-[1.5px] ring-primary ring-inset dark:shadow-none", raised && "hidden")} {...(opening && !ownsMenu ? pull : {})}>
       {!draftOnly && <Button ref={holdButton} size="icon" aria-label="Open Alpha" className="size-11 shrink-0 touch-none overflow-hidden bg-alpha text-alpha-foreground hover:bg-alpha/90" disabled={!opening}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
