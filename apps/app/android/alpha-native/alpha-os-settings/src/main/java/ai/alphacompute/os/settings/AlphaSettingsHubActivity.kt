@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
+import ai.alphacompute.nativeapp.common.screen.WithholdScreen
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -633,6 +634,8 @@ private fun AlphaSettingsNavApp(
                     account.signedIn && !account.credentialId.isNullOrBlank() && account == viewModel.accountState.value.signIn &&
                     current() && !reset.active && viewModel.uiState.value.phoneUse.previewingProfile == null && previewVisit.heading == null
             }
+            val ownerReviewActive = { controls.active || controls.busyNotice || activity.active || reset.active }
+            if (ownerReviewActive()) WithholdScreen()
             PhoneControlDialog(
                 review = controls,
                 epoch = owner?.epoch ?: 0L,
@@ -651,12 +654,11 @@ private fun AlphaSettingsNavApp(
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
                 covered = {
-                    controls.active || controls.busyNotice || activity.active || reset.active ||
-                        viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
+                    ownerReviewActive() || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
                 },
                 readChoices = choices::read,
                 readCovered = {
-                    if (controls.active || controls.busyNotice || activity.active || reset.active) null else previewVisit.frame(
+                    if (ownerReviewActive()) null else previewVisit.frame(
                         viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button,
                     )
                 },
