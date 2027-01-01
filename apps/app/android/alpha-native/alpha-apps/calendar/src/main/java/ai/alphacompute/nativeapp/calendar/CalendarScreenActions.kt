@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
@@ -24,7 +25,7 @@ internal const val CLOSE_CALENDAR_APPROVAL_LABEL = "Done"
 internal const val DISMISS_CALENDAR_STATUS_LABEL = "Dismiss"
 internal const val CLOSE_REMINDER_LABEL = "Back to calendar"
 internal val calendarHourLabels = List(24) { "New event at ${it.toString().padStart(2, '0')}:00" }
-private const val CALENDAR_SCREEN_CONTROL_LIMIT = 60
+private const val CALENDAR_DRAFT_CONTROL_LIMIT = 60
 
 internal data class CalendarWeekTarget(val label: String, val date: LocalDate)
 
@@ -134,7 +135,7 @@ internal fun CalendarStore.calendarScreenSurface(
             if (!draft.canSelectCalendar) return@buildList
             val calendars = state.writableCalendars
             for (choice in frame.visibleDraftControls.filterIsInstance<CalendarDraftControl.Destination>().sortedBy { it.position }) {
-                if (size + controls.size >= CALENDAR_SCREEN_CONTROL_LIMIT) break
+                if (size + controls.size >= CALENDAR_DRAFT_CONTROL_LIMIT) break
                 if (choice.position !in screenRowPositions || calendars.getOrNull(choice.position - 1) != choice.account ||
                     draft.matchesCalendar(choice.account)
                 ) continue
@@ -316,7 +317,7 @@ internal fun CalendarStore.calendarScreenSurface(
         if (state.canOpenVisibleEventRows() && state.syncStatus.readNotice == null) {
             val positions = frame.visibleEventRows.groupingBy { it.position }.eachCount()
             val events = state.events.groupBy { it.id }
-            val limit = CALENDAR_SCREEN_CONTROL_LIMIT - size
+            val limit = SCREEN_CONTROL_LIMIT - size
             frame.visibleEventRows.asSequence().filter { it.position in screenRowPositions && positions[it.position] == 1 }
                 .mapNotNull { row -> events[row.event.id]?.singleOrNull()?.takeIf { it == row.event && it.ordinaryPhoneEvent() }?.let { row to it } }
                 .take(limit).forEach { (row, event) ->

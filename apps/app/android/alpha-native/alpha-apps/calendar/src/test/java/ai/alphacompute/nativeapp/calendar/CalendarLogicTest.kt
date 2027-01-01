@@ -911,8 +911,9 @@ class CalendarLogicTest {
             startEpochMs = start + 14_400_000L,
             endEpochMs = start + 18_000_000L,
         )
+        val events = mutableListOf(morning, afternoon)
         val store = CalendarStore(
-            systemProvider = FakeCalendarSystemProvider(events = mutableListOf(morning, afternoon)),
+            systemProvider = FakeCalendarSystemProvider(events = events),
             zoneProvider = { utc },
             todayProvider = { fixedToday },
         )
@@ -1002,6 +1003,19 @@ class CalendarLogicTest {
         assertEquals(true, press(CalendarViewMode.DAY.label))
         assertEquals("calendar-day", offer().layer)
         assertEquals(fixedToday, store.uiState.value.selectedDate)
+
+        events.clear()
+        repeat(60) { index ->
+            val offset = (index / 6) * 3_600_000L
+            events += morning.copy(id = "device-$index", eventId = "event-$index",
+                startEpochMs = start + offset, endEpochMs = start + offset + 3_600_000L)
+        }
+        store.refreshLocalCalendar()
+        visible = events.mapIndexed { index, event -> CalendarEventRow(index + 1, event, Any()) }
+        mounted = rendered()
+        assertEquals(60, rows().size)
+        assertEquals(true, press("Open event in position 60"))
+        assertEquals(events.last(), store.uiState.value.selectedEvent)
     }
 
     // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"

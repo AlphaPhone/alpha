@@ -304,7 +304,7 @@ final class AlphaNativeScreen {
             if (NATIVE_CLOCK.equals(activity)) {
                 if (clockAlarmDraft(layer)) return CLOCK_ALARM_DRAFT.size() - 1;
                 return switch (layer) {
-                    case "clock-alarms" -> AlphaIpcContract.MAX_SCREEN_CONTROLS;
+                    case "clock-alarms", "clock-world", "clock-add-city" -> AlphaIpcContract.MAX_SCREEN_CONTROLS;
                     case "clock-timer" -> SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT;
                     default -> 16;
                 };
@@ -312,6 +312,7 @@ final class AlphaNativeScreen {
             if (layers.containsKey(layer)) {
                 switch (layer) {
                     case "photos-all", "photos-videos", "photos-albums", "photos-album",
+                        "calendar-day", "calendar-agenda", "calendar-search", WORKFLOWS_LIST,
                         NATIVE_PHONE_CONTACTS, NATIVE_PHONE_RECENTS, NATIVE_MESSAGES_LIST,
                         "maps-main", MAPS_PANE, MAPS_SAVED -> { return AlphaIpcContract.MAX_SCREEN_CONTROLS; }
                 }

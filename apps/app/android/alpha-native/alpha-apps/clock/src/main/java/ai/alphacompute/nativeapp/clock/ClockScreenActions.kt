@@ -31,7 +31,6 @@ internal const val ADD_CITY_LABEL = "Add city"
 internal const val CITY_OPTIONS_LABEL = "City options"
 internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
-private const val CLOCK_CONTROL_LIMIT = 16
 
 internal val RepeatPresets: List<Pair<String, Int>> = listOf(
     "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
@@ -411,7 +410,7 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
             if (SEARCH_CITY_LABEL !in frame.mounts) return@buildList
             val world = frame.mounts[ClockTab.WORLD.label] ?: return@buildList
             for (result in page.results()) {
-                if (size >= CLOCK_CONTROL_LIMIT) break
+                if (size >= SCREEN_CONTROL_LIMIT) break
                 if (!result.enabled) continue
                 button(result.label) {
                     if (frames.current(uiState.value) !== frame) return@button false
@@ -453,7 +452,7 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
             }
             entry?.let(::add)
             for (index in page.cities.indices) {
-                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_WORLD_CITIES) break
+                if (size >= SCREEN_CONTROL_LIMIT || index >= MAX_WORLD_CITIES) break
                 val row = CityRow(page, index)
                 if (row.city.cardKey !in frame.mounts) continue
                 button(row.label) {

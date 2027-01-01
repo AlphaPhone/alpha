@@ -1254,9 +1254,13 @@ class ClockLogicTest {
         rendered(cityControls)
         assertEquals(true, openWorldSearch.await())
         assertEquals("clock-add-city", offer().layer)
+        val catalog = requireNotNull(store.uiState.value.cityPicker).results().take(24)
+        rendered(tabs + cityControls + catalog.map { it.label })
+        val lateResult = offer().targets.single { it.label == "Add city in result position 24" }
         val search = request(SEARCH_CITY_LABEL, ScreenInput.Fill("Tokyo"))
         rendered(cityControls)
         assertEquals(true, search.await())
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), lateResult.id, ScreenInput.Press))
         assertFalse(offer().targets.any { it.label == CLEAR_SEARCH_LABEL })
         rendered(cityControls + CLEAR_SEARCH_LABEL)
         val clear = request(CLEAR_SEARCH_LABEL)
@@ -1382,6 +1386,20 @@ class ClockLogicTest {
             rendered(pinned)
             assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), reordered, ScreenInput.Press))
             assertNull(store.uiState.value.cityOptions)
+
+            for (city in WorldClockCatalog.allCities) {
+                if (store.uiState.value.worldCities.size == MAX_WORLD_CITIES) break
+                store.addWorldCity(city.city, city.region, city.timeZoneId)
+            }
+            val all = store.uiState.value.worldCities
+            val visible = tabs + ADD_CITY_LABEL + all.map { it.cardKey } + all.indices.map { "City options in position ${it + 1}" }
+            rendered(visible)
+            val openLast = request("City options in position 24")
+            val last = requireNotNull(store.uiState.value.cityOptions)
+            rendered(visible + last.marker)
+            assertEquals(true, openLast.await())
+            assertEquals(all.last(), last.city)
+            store.closeCityOptions(last)
         }
         exerciseCityOptions()
 
