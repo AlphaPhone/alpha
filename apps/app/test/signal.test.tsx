@@ -16,9 +16,11 @@ import type {
 } from "@elizaos/plugin-signal-client";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Prefs } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
-import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import assistant from "../src/assistant/index.tsx";
+import { screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { MessagingBridge, boundedMessagingContext } from "../src/messaging/bridge.vibe";
 import { From } from "../src/runtime/index.vibe";
 import { signalAvatarSrc } from "../src/signal/helpers.ts";
@@ -1040,6 +1042,24 @@ async function openSignalApp(
   return { ...opened, world };
 }
 
+async function observeSignal(alpha: Awaited<ReturnType<typeof openSignalApp>>["alpha"]) {
+  const asking = assistant.runtime(alpha);
+  await until(alpha, asking, Conversation, ({ context, observing }) => observing && context.showing.tag === "App" && context.showing.view === "Signal");
+  const conversation = await asking.runPromise(Conversation);
+  const shown = (words?: string) => {
+    const { context, observing } = asking.runSync(conversation.get());
+    return screenShown("signal", context.revision, context.sensitive, observing, false, words);
+  };
+  const press = async (label: string, visit: ReturnType<typeof screenVisit>, reviewed = false) => {
+    const run = () => asking.runPromise(screenAction({ type: "screen_press", label }, () => Promise.resolve(true), reviewed, visit));
+    let receipt: ReturnType<typeof run> | undefined;
+    await drawn(() => { receipt = run(); });
+    await later(alpha, 150);
+    return receipt;
+  };
+  return { shown, press };
+}
+
 describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Protect the local Signal bridge and agent send proposals"; spec/app/signal/index.md, "Story: Open Signal from its notice"; spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views")', () => {
   it("marks only listed, accepted Signal chats through a message belonging to that row", async () => {
     const now = 1_700_000_100_000;
@@ -1284,7 +1304,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
 
   it("handles Home request label, search, requests, Safety Number shielding, send error draft retention, edit, react, message info, delete choices, and disappearing timer", async () => {
     const state = createFakeSignalState(1_700_000_400_000, true, "PrimaryDevice");
-    const { alpha } = await openSignalApp(state, 1_700_000_400_000, { openImmediately: false });
+    const { alpha } = await openSignalApp(state, 1_700_000_400_000, { openImmediately: false, extraMounts: ["assistant"] });
     const bridge = () => alpha.runtime.runSync(MessagingBridge);
 
     await vi.waitFor(() => expect(shownText()).toContain("1 request"));
@@ -1304,7 +1324,13 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await fill("Search Signal", "");
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Messages"]')).toBeNull());
 
-    await selectTab(/^Requests/);
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const ask = await observeSignal(alpha);
+    for (const label of ["Unread", "Requests"]) {
+      const words = `Press the ${label} tab`;
+      expect(await ask.press(label, screenVisit(ask.shown(words), words))).toEqual({ kind: "applied" });
+      await vi.waitFor(() => expect(ask.shown()?.description.tab).toBe(label));
+    }
     await vi.waitFor(() => expect(shownText()).toContain("Samira Patel"));
     await press(/Samira Patel/);
     await vi.waitFor(() => expect(document.querySelector("[data-signal-request-banner]")).not.toBeNull());
@@ -1753,6 +1779,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     state.chats = [
       makeChat("aci:old-unpinned", "Older Direct", {
         pinned: false,
+        unread: 1,
         lastMessage: makeMsg(1, "aci:old-unpinned", "Earlier message", { timestamp: now - 60_000 }),
       }),
       makeChat("aci:old-pinned", "Older Pinned", {
@@ -1773,7 +1800,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
       }),
     ];
 
-    await openSignalApp(state, now);
+    const { alpha } = await openSignalApp(state, now, { extraMounts: ["assistant"] });
     await vi.waitFor(() => expect(shownText()).toContain("Newest Direct"));
 
     const rowLabels = Array.from(document.querySelectorAll('main[aria-label="Signal chats"] ul > li > div > button'))
@@ -1788,13 +1815,50 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     })).toEqual(["Newest Pinned", "Older Pinned", "Newest Direct", "Older Direct", "No History Yet"]);
 
     expect(button("Ask Alpha in Signal")).toBeUndefined();
-    await drawn(() => button("Signal options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const ask = await observeSignal(alpha);
+    const openMenu = (label: string) => drawn(() => button(label)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const whichMenu = () => {
+      const read = screenReadCommand("Which menu is open?", ask.shown());
+      if (!read) throw new Error("Expected a local Signal menu reply");
+      return read;
+    };
+    await openMenu("Signal options");
     const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim() ?? "");
     expect(menuItems.length).toBeGreaterThan(0);
     expect(menuItems.some((label) => /ask alpha/i.test(label))).toBe(false);
-    await drawn(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    const options = whichMenu();
+    expect(screenReadReply(options, true)).toBe("Signal options is open.");
 
-    await choose("Actions for Newest Direct", "Archive");
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    const desk = alpha.runtime.runSync(SignalDesk);
+    const mark = { type: "screen_press", label: "Mark listed chats read" } as const;
+    const review = () => screenVisit(ask.shown(), "Press " + mark.label);
+    const marking = review();
+    expect(screenRunNow(mark, false, marking)).toBe("ControlNeedsReview");
+    const delayed = desk.markListedRead(desk.shown.get().listedRead);
+    await drawn(() => alpha.runtime.runPromise(desk.look()));
+    expect(screenRunNow(mark, true, marking)).toBe("ControlRunsNow");
+
+    const arrival = makeMsg(5, "aci:old-unpinned", "New since review", { timestamp: now });
+    state.chats = state.chats.map((chat) => chat.chat === arrival.chat ? { ...chat, unread: 2, lastMessage: arrival } : chat);
+    await drawn(() => alpha.runtime.runPromise(desk.look()));
+    await vi.waitFor(() => expect(shownText()).toContain("New since review"));
+    expect(screenReadReply(options, true)).toBe("Signal options is open.");
+    expect(screenRunNow(mark, true, marking)).toBe("ControlNotRun");
+    expect(await ask.press(mark.label, marking, true)).toMatchObject({ kind: "refused" });
+    await drawn(() => alpha.runtime.runPromise(delayed));
+    expect(state.readMarks).toEqual([]);
+    expect(await ask.press(mark.label, review(), true)).toEqual({ kind: "applied" });
+    await vi.waitFor(() => expect(state.readMarks).toEqual([{ chat: arrival.chat, upTo: arrival.id }]));
+
+    await openMenu("Actions for Newest Direct");
+    expect(screenReadReply(options, true)).not.toContain("Signal options");
+    expect(whichMenu().kind).toBe("unavailable");
+    const actions = ask.shown()?.description;
+    expect(actions?.layer).toBe("Chat actions");
+    expect(JSON.stringify(actions)).not.toMatch(/Newest Direct|aci:new-unpinned/u);
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === "Archive")?.click());
     await vi.waitFor(() => expect(state.archivePaths).toEqual(["/api/signal/account/chats/aci:new-unpinned/archive"]));
     expect(shownText()).not.toContain("does not carry that route");
     await vi.waitFor(() => expect(shownText()).not.toContain("Newest Direct"));

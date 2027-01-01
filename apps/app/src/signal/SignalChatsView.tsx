@@ -41,6 +41,7 @@ import {
   Users,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { bindScreenControlVisit } from "../assistant/screen-dom.ts";
 import {
   compareSignalChats,
   formatDisappearingShort,
@@ -116,6 +117,7 @@ function emptyChatsCopy(tab: SignalTabFilter, searchQuery: string): { readonly t
 
 function SignalChatsHeader({
   syncing,
+  listedRead,
   onBack,
   onSyncFromPhone,
   onOpenNewGroup,
@@ -124,11 +126,12 @@ function SignalChatsHeader({
   onOpenSettings,
 }: {
   readonly syncing: boolean;
+  readonly listedRead: SignalShown["listedRead"];
   readonly onBack?: (() => void) | undefined;
   readonly onSyncFromPhone: () => void;
   readonly onOpenNewGroup: () => void;
   readonly onOpenLinkedDevices: () => void;
-  readonly onMarkListedRead: () => void;
+  readonly onMarkListedRead: (item: HTMLElement) => void;
   readonly onOpenSettings: () => void;
 }) {
   return (
@@ -160,7 +163,14 @@ function SignalChatsHeader({
             <Laptop aria-hidden className="size-4" />
             Linked devices
           </MenuItem>
-          <MenuItem onSelect={onMarkListedRead}>
+          <MenuItem
+            data-consequence="outward"
+            data-screen-press-receipt=""
+            ref={(item) => item ? bindScreenControlVisit(item, listedRead) : undefined}
+            onSelect={(event) => {
+              if (event.target instanceof HTMLElement) onMarkListedRead(event.target);
+            }}
+          >
             <CheckCheck aria-hidden className="size-4" />
             Mark listed chats read
           </MenuItem>
@@ -304,7 +314,7 @@ function SignalChatListRow({
               <Ellipsis aria-hidden className="size-4" />
             </Button>
           </MenuTrigger>
-          <MenuContent align="end">
+          <MenuContent align="end" aria-label="Chat actions">
             <MenuItem onSelect={onPin}>
               <Pin aria-hidden className="size-4" />
               {chat.pinned ? "Unpin" : "Pin"}
@@ -328,6 +338,7 @@ function SignalChatListRow({
 export function SignalChatsView({
   shown,
   canLoadMore,
+  onMarkListedRead,
   onBack,
   onOpenChat,
   onOpenNewChat,
@@ -339,6 +350,7 @@ export function SignalChatsView({
 }: {
   readonly shown: SignalShown;
   readonly canLoadMore: boolean;
+  readonly onMarkListedRead: (item: HTMLElement) => void;
   readonly onBack?: (() => void) | undefined;
   readonly onOpenChat: (chat: SignalChat) => void;
   readonly onOpenNewChat: () => void;
@@ -395,11 +407,12 @@ export function SignalChatsView({
     >
       <SignalChatsHeader
         syncing={shown.syncing}
+        listedRead={shown.listedRead}
         onBack={onBack}
         onSyncFromPhone={() => runDesk((desk) => desk.syncFromPhone())}
         onOpenNewGroup={onOpenNewGroup}
         onOpenLinkedDevices={onOpenLinkedDevices}
-        onMarkListedRead={() => runDesk((desk) => desk.markListedRead())}
+        onMarkListedRead={onMarkListedRead}
         onOpenSettings={onOpenSettings}
       />
 
@@ -420,7 +433,7 @@ export function SignalChatsView({
             {visibleTabs.map((tab) => {
               const count = tab.value === "UnreadChats" ? unreadTotal : tab.value === "RequestsChats" ? requestCount : 0;
               return (
-                <TabsTrigger key={tab.value} value={tab.value} className="shrink-0 gap-1.5 px-3 text-xs whitespace-nowrap">
+                <TabsTrigger key={tab.value} value={tab.value} data-screen-label={tab.label} className="shrink-0 gap-1.5 px-3 text-xs whitespace-nowrap">
                   <span>{tab.label}</span>
                   {count > 0 ? (
                     <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-bold text-primary-foreground tabular-nums">

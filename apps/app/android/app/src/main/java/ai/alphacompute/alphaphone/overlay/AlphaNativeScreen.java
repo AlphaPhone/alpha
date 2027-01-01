@@ -425,18 +425,17 @@ final class AlphaNativeScreen {
         private static final List<String> FIELD_SUFFIXES = List.of(" field", "");
         private static final Pattern BUTTON = Pattern.compile("(?i)(?:the )?(.+?) button");
         private static final Pattern SPACING = Pattern.compile("[\\p{Z}\\p{Cc}]+");
-        private static final Pattern POLITE = Pattern.compile("(?i)^(?:(?:can|could|would) you (?:please )?|please,? )(?=fill |type |enter )");
         private static final Pattern TYPING = Pattern.compile("(?i)(?:type|enter) ");
         private static final Pattern DESTINATION = Pattern.compile("(?i) in(?:to)? ((?:" + String.join("|", FIELD_PREFIXES)
             + ")(?:" + String.join("|", BROWSER.layers().values().stream().flatMap(Set::stream)
                 .filter(control -> "field".equals(control.role())).map(control -> Pattern.quote(control.label())).toList())
-            + ")(?:" + String.join("|", FIELD_SUFFIXES) + "))(?!\\p{L})");
+            + "))(?!\\p{L})(?: field[.!?]*)?");
         private static final Pattern UNSAFE_LITERAL = Pattern.compile(
             "(?i)^\\p{Z}|\\p{Z}$|[\\p{Cc}\\p{Zl}\\p{Zp}\"“”]| in(?:to)? "
                 + "|\\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\\b");
 
         static AlphaOverlayChatClient.NamedPhoneUse localRequest(String request) {
-            String command = POLITE.matcher(request).replaceFirst("");
+            String command = AlphaIpcContract.localFieldCommand(request);
             var typing = TYPING.matcher(command);
             if (!typing.lookingAt()) return AlphaOverlayChatClient.namedPhoneUse(command);
             var destination = DESTINATION.matcher(command);
@@ -449,8 +448,9 @@ final class AlphaNativeScreen {
 
         static boolean targetsDraft(String request) {
             String unquoted = request.replaceAll("[\"'“”‘’]", "");
-            String normalized = POLITE.matcher(SPACING.matcher(unquoted).replaceAll(" ").stripLeading()).replaceFirst("");
-            if (TYPING.matcher(normalized).lookingAt()) return DESTINATION.matcher(normalized).find();
+            String normalized = SPACING.matcher(unquoted).replaceAll(" ").stripLeading();
+            String command = AlphaIpcContract.localFieldCommand(normalized);
+            if (TYPING.matcher(command).lookingAt()) return DESTINATION.matcher(command).find();
             for (var controls : BROWSER.layers().values()) {
                 for (Control control : controls) {
                     if (!"field".equals(control.role())) continue;

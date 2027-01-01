@@ -96,7 +96,7 @@ function validInboxReader({ view, layer, text, controls, truncated }: ScreenDesc
 }
 
 function screenWords(text: string): string {
-  return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)(?=(?:press|tap|click|fill|type|enter) )/iu, "");
+  return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please[ ,]+)?)(?=(?:press|tap|click|fill|type|enter) )/iu, "");
 }
 
 const unsafeTypedValue = /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|[\p{Cc}\p{Zl}\p{Zp}"“”]| in(?:to)? |[.!?]$/iu;

@@ -195,7 +195,8 @@ public final class AlphaIpcContract {
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
         "(?i:please )?(?:(?i:press|tap|click) (\\S.{0,119})|(?i:fill) (\\S.{0,119}?) (?i:with) (\\S.*))"
     );
-    private static final Pattern POLITE_COMMAND = Pattern.compile("(?i)^(?:please[ ,]+|(?:can|could|would) you (?:please )?)");
+    private static final Pattern POLITE_COMMAND = Pattern.compile("(?i)^(?:please[ ,]+|(?:can|could|would) you (?:please[ ,]+)?)");
+    private static final Pattern FIELD_PREFIX = Pattern.compile(POLITE_COMMAND.pattern() + "(?=fill |type |enter )");
     private static final Pattern TYPED_FIELD_REQUEST = Pattern.compile("(?i)(?:type|enter) .+? in(?:to)? (?:the )?.{1,120} field[.!?]*");
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
     private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:(?:please )?(?:press release|tap into|fill me in))\\b");
@@ -223,14 +224,17 @@ public final class AlphaIpcContract {
         return literal == null ? localDraft(request, "Message Alpha" + SHEET_SUFFIX) : literal;
     }
 
+    /** Remove a single courtesy prefix only from a field command, preserving its literal. */
+    public static String localFieldCommand(String request) {
+        return FIELD_PREFIX.matcher(request).replaceFirst("");
+    }
+
     /** A local fill's exact literal, empty for a missing or invalid separator, null for a different request. */
     public static String localDraft(String request, String field) {
-        String command = request.stripLeading();
-        String polite = "Please ";
-        int start = command.regionMatches(true, 0, polite, 0, polite.length()) ? polite.length() : 0;
+        String command = localFieldCommand(request.stripLeading());
         String prefix = "Fill " + field + " with";
-        if (!command.regionMatches(true, start, prefix, 0, prefix.length())) return null;
-        int end = start + prefix.length();
+        if (!command.regionMatches(true, 0, prefix, 0, prefix.length())) return null;
+        int end = prefix.length();
         if (end == command.length()) return "";
         int separator = command.codePointAt(end);
         if (separator == ' ') return command.substring(end + 1);
