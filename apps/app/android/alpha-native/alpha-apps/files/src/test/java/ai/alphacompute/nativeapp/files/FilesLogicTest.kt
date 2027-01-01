@@ -1177,32 +1177,35 @@ class FilesLogicTest {
         assertNull(store.uiState.value.previewState)
         val pdf = sampleEntries[1].copy(previewIdentity = pdfId)
         val image = sampleEntries[3].copy(previewIdentity = pdfId.copy(inode = 8, size = sampleEntries[3].sizeBytes))
-        for (selected in listOf(text, pdf, image, text.copy(previewIdentity = null))) {
-            store.replaceEntries(listOf(selected))
-            assertTrue(store.toggleSelection(selected))
-            assertEquals(true, act(FILES_DETAILS_LABEL))
-            val offer = actions.offer(caller, frame(setOf(FILES_PREVIEW_LABEL)))
-            if (selected.previewIdentity == null) {
-                assertNull(offer)
-                assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
-                assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL))
-                continue
+        suspend fun previewSelectedFiles() {
+            for (selected in listOf(text, pdf, image, text.copy(previewIdentity = null))) {
+                store.replaceEntries(listOf(selected))
+                assertTrue(store.toggleSelection(selected))
+                assertEquals(true, act(FILES_DETAILS_LABEL))
+                val offer = actions.offer(caller, frame(setOf(FILES_PREVIEW_LABEL)))
+                if (selected.previewIdentity == null) {
+                    assertNull(offer)
+                    assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+                    assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL))
+                    continue
+                }
+                assertEquals("files-info", requireNotNull(offer).layer)
+                assertFalse(offer.toString().contains(selected.name))
+                val preview = offer.targets.single()
+                assertEquals(false, actions.perform(caller, frame(emptySet()), preview.id, ScreenInput.Press))
+                replacement = selected.copy(previewIdentity = null)
+                assertEquals(false, act(FILES_PREVIEW_LABEL))
+                assertTrue(store.uiState.value.selectedInfoEntry === selected)
+                replacement = null
+                assertEquals(true, act(FILES_PREVIEW_LABEL))
+                assertNull(store.uiState.value.selection)
+                assertNull(store.uiState.value.selectedInfoEntry)
+                assertTrue(store.uiState.value.previewState?.entry === selected)
+                assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
+                assertEquals(documents, store.uiState.value.currentDirectoryPath)
             }
-            assertEquals("files-info", requireNotNull(offer).layer)
-            assertFalse(offer.toString().contains(selected.name))
-            val preview = offer.targets.single()
-            assertEquals(false, actions.perform(caller, frame(emptySet()), preview.id, ScreenInput.Press))
-            replacement = selected.copy(previewIdentity = null)
-            assertEquals(false, act(FILES_PREVIEW_LABEL))
-            assertTrue(store.uiState.value.selectedInfoEntry === selected)
-            replacement = null
-            assertEquals(true, act(FILES_PREVIEW_LABEL))
-            assertNull(store.uiState.value.selection)
-            assertNull(store.uiState.value.selectedInfoEntry)
-            assertTrue(store.uiState.value.previewState?.entry === selected)
-            assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
-            assertEquals(documents, store.uiState.value.currentDirectoryPath)
         }
+        previewSelectedFiles()
         val listed = listOf(sampleEntries.first(), pdf, image, sampleEntries[2])
         store.replaceEntries(listed)
         val rows = setOf(imageRow, pdfRow, firstFolder, filtered, "Open PDF in position 4", "Open image in position 2")
