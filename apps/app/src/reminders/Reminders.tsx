@@ -214,7 +214,6 @@ const ReminderRow = memo(function ReminderRow({
   onToggleFlag,
   onDelete,
   onEdit,
-  privateRow,
   screen,
 }: ReminderRowHandlers & {
   readonly item: ReminderItemRecord;
@@ -224,14 +223,12 @@ const ReminderRow = memo(function ReminderRow({
   readonly canComplete: boolean;
   readonly canModify: boolean;
   readonly canDelete: boolean;
-  readonly privateRow?: boolean;
   readonly screen?: ReminderRowPosition;
 }) {
   const overdue = isItemOverdue(item, nowMs);
   const dueText = formatRelativeDue(item.dueDate, item.dueMinute, nowMs, overdue);
   const snoozed = item.snoozedUntilMs !== null && item.snoozedUntilMs > nowMs;
   const action = screen !== undefined && screen.index < 999_999_999 ? screen : undefined;
-  const withheld = privateRow || screen !== undefined ? "" : undefined;
   const mark = action?.visit.mark;
   const group = action?.group;
   const index = action?.index;
@@ -251,7 +248,7 @@ const ReminderRow = memo(function ReminderRow({
     <div className="flex items-start gap-2 px-2 py-2" data-alpha-suite-row={screen === undefined ? undefined : ""}>
       <button
         type="button"
-        data-screen-withheld={withheld}
+        data-screen-withheld=""
         disabled={!canComplete}
         aria-label={item.completed ? `Reopen ${item.title}` : `Complete ${item.title}`}
         aria-pressed={item.completed}
@@ -295,7 +292,7 @@ const ReminderRow = memo(function ReminderRow({
         }}
         className={cn(focusRing, "flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-1 rounded-md py-1 text-left")}
       >
-        <span data-screen-withheld={withheld} className="flex items-baseline gap-1.5">
+        <span data-screen-withheld="" className="flex items-baseline gap-1.5">
           <PriorityMark priority={item.priority} />
           <span className={cn("truncate text-base font-medium", item.completed ? "text-muted-foreground line-through" : "text-foreground")}>
             {item.title}
@@ -303,10 +300,10 @@ const ReminderRow = memo(function ReminderRow({
         </span>
 
         {item.notes ? (
-          <span data-screen-withheld={withheld} className="line-clamp-1 text-sm text-muted-foreground">{item.notes}</span>
+          <span data-screen-withheld="" className="line-clamp-1 text-sm text-muted-foreground">{item.notes}</span>
         ) : null}
 
-        <span data-screen-withheld={withheld} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span data-screen-withheld="" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {dueText ? (
             <span className={cn("inline-flex items-center gap-1 font-medium", overdue && "text-destructive")}>
               <CalendarDays aria-hidden className="size-3" />
@@ -364,6 +361,8 @@ const ReminderRow = memo(function ReminderRow({
 });
 
 type QuickDraft = { readonly title: string; readonly preset: "default" | "today" | "tomorrow"; readonly revision: number; readonly edit: number };
+type QuickAddContent = (blank: boolean) => ReactElement;
+type QuickAdd = (children: QuickAddContent) => ReactElement;
 
 function QuickAddBar({
   nowMs,
@@ -382,7 +381,7 @@ function QuickAddBar({
   readonly hasTodayList: boolean;
   readonly visit?: Pick<ListEditorReturn, "marker" | "current"> & { readonly version: string };
   readonly onAdd: (title: string, dueDate: string | null) => Promise<boolean>;
-  readonly children?: (blank: boolean) => ReactElement;
+  readonly children: QuickAddContent;
 }) {
   const [draft, setDraft] = useState<QuickDraft>({ title: "", preset: "default", revision: 0, edit: 0 });
   const [submitting, setSubmitting] = useState(false);
@@ -432,6 +431,7 @@ function QuickAddBar({
   }
 
   const blank = draft.title === "" && draft.preset === "default" && !submitting;
+  const content = useMemo(() => children(blank), [children, blank]);
   return <>
     <div data-alpha-reminders-quick-add={blank ? "ready" : "draft"}
       data-alpha-suite-ready={active?.version}
@@ -460,7 +460,7 @@ function QuickAddBar({
           pressed={draft.preset === "tomorrow"} onPressedChange={(on) => change({ preset: on ? "tomorrow" : "default" })}>Tomorrow</Chip>
       </div>
     </div>
-    {children?.(blank)}
+    {content}
   </>;
 }
 
@@ -491,13 +491,11 @@ function detailGroups(items: readonly ReminderItemRecord[], view: RemindersState
 function ReminderItemsCard({
   group,
   showListBadge,
-  privateRows,
   rowVisit,
   ...shared
 }: ReminderListItemProps & {
   readonly group: ReminderItemsGroup;
   readonly showListBadge: boolean;
-  readonly privateRows?: boolean;
   readonly rowVisit?: SavedReminderListVisit;
 }) {
   const { key, heading, withholdHeading, items, start } = group;
@@ -518,7 +516,6 @@ function ReminderItemsCard({
           onToggleFlag={shared.onToggleFlag}
           onDelete={shared.onDelete}
           onEdit={shared.onEdit}
-          privateRow={privateRows}
           screen={rowVisit === undefined ? undefined : { index: start + index, group: key, visit: rowVisit }}
         />
       ))}
@@ -552,7 +549,7 @@ function RemindersOverview({
   readonly rowVisit?: SavedReminderListVisit;
   readonly snapshot: RemindersSnapshot;
   readonly hiddenIds: ReadonlySet<string>;
-  readonly quickAdd: (children: (blank: boolean) => ReactElement) => ReactElement;
+  readonly quickAdd: QuickAdd;
   readonly canCreateList: boolean;
   readonly canRenameList: (list: ReminderListRecord) => boolean;
   readonly canDeleteList: (list: ReminderListRecord) => boolean;
@@ -598,7 +595,6 @@ function RemindersOverview({
         <ReminderItemsCard
           group={activeGroup}
           showListBadge={hasCustomLists}
-          privateRows
           rowVisit={blank ? rowVisit : undefined}
           {...shared}
         />
@@ -693,7 +689,7 @@ function RemindersDetail({
   readonly activeList: ReminderListRecord | undefined;
   readonly groups: readonly ReminderItemsGroup[];
   readonly completedCount: number;
-  readonly quickAdd: ReactElement;
+  readonly quickAdd: QuickAdd;
   readonly canClearCompleted: boolean;
   readonly canRenameActive: boolean;
   readonly canDeleteActive: boolean;
@@ -703,10 +699,25 @@ function RemindersDetail({
   readonly rowVisit?: SavedReminderListVisit;
 }) {
   const isCompletedView = viewTag === "Smart" && smartView === "CompletedView";
-  const isSmart = viewTag === "Smart";
+  const cards = (visit: SavedReminderListVisit | undefined) => groups.length === 0 ? (
+    <EmptyState
+      icon={smartView ? <SmartGlyph view={smartView} /> : <ListChecks aria-hidden />}
+      title={isCompletedView ? "No completed" : "All clear"}
+    />
+  ) : (
+    <>{groups.map((group) => (
+      <ReminderItemsCard
+        key={group.key}
+        group={group}
+        showListBadge={viewTag === "Smart" && smartView !== "AllView"}
+        rowVisit={visit}
+        {...shared}
+      />
+    ))}</>
+  );
   return (
     <>
-      {!isCompletedView ? quickAdd : completedCount > 0 ? (
+      {isCompletedView && completedCount > 0 ? (
         <div className="flex justify-end">
           <Button type="button" variant="secondary" size="sm" className="min-h-11" disabled={!canClearCompleted} onClick={onClearCompleted}>
             <Trash2 aria-hidden className="size-4.5" />
@@ -715,21 +726,7 @@ function RemindersDetail({
         </div>
       ) : null}
 
-      {groups.length === 0 ? (
-        <EmptyState
-          icon={smartView ? <SmartGlyph view={smartView} /> : <ListChecks aria-hidden />}
-          title={isCompletedView ? "No completed" : "All clear"}
-        />
-      ) : groups.map((group) => (
-        <ReminderItemsCard
-          key={group.key}
-          group={group}
-          showListBadge={isSmart && smartView !== "AllView"}
-          privateRows={isSmart}
-          rowVisit={rowVisit}
-          {...shared}
-        />
-      ))}
+      {isCompletedView ? cards(rowVisit) : quickAdd((blank) => cards(blank ? rowVisit : undefined))}
 
       {viewTag === "CustomList" && activeList && !activeList.isDefault ? (
         <div className="flex justify-end pt-1">
@@ -866,6 +863,7 @@ function RemindersHeader({
   drilledIn,
   searching,
   activeTitle,
+  withholdTitle,
   canLeave,
   thinBack,
   canCreateItem,
@@ -885,6 +883,7 @@ function RemindersHeader({
   readonly drilledIn: boolean;
   readonly searching: boolean;
   readonly activeTitle: string;
+  readonly withholdTitle: boolean;
   readonly canLeave: boolean;
   readonly thinBack?: string;
   readonly canCreateItem: boolean;
@@ -910,6 +909,7 @@ function RemindersHeader({
       <AppHeader
         detail
         title={activeTitle}
+        withholdTitle={withholdTitle}
         className={cn("shrink-0", launcherInnerHeader)}
         leading={(
           <Button
@@ -1141,7 +1141,6 @@ function RemindersSearchView({ standalone, results, rowVisit, ...shared }: Remin
         <ReminderItemsCard
           group={results}
           showListBadge
-          privateRows
           rowVisit={rowVisit}
           {...shared}
         />
@@ -1376,7 +1375,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const quickReady = drilledIn
     ? (activeView.tag === "Smart" || shownCustomList) && readyOrRefreshing
     : searchBindings !== undefined && searchDraft.query === "";
-  const quickAdd = (children?: (blank: boolean) => ReactElement) => (
+  const quickAdd: QuickAdd = (children) => (
     <QuickAddBar key={state.owner} nowMs={nowMs} defaultDate={defaultQuickDue} canCreate={canCreateItem} layer={listLayer}
       hasTodayList={!drilledIn && counts.TodayView > 0}
       visit={quickReady && readiness !== undefined && state.owner > 0 ? {
@@ -1423,6 +1422,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           drilledIn={drilledIn}
           searching={searching}
           activeTitle={activeTitle}
+          withholdTitle={standalone && activeView.tag === "CustomList"}
           canLeave={can({ type: "showLists" })}
           thinBack={readiness !== undefined && drilledIn ? listMark({ ...state, view: { tag: "Overview" } }) : undefined}
           canCreateItem={canCreateItem}
@@ -1481,7 +1481,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           ) : (
             <RemindersDetail
               viewTag={activeView.tag} smartView={activeView.tag === "Smart" ? activeView.view : null} activeList={activeList}
-              groups={groups} completedCount={counts.CompletedView} quickAdd={quickAdd()} canClearCompleted={canClearCompleted}
+              groups={groups} completedCount={counts.CompletedView} quickAdd={quickAdd} canClearCompleted={canClearCompleted}
               canRenameActive={activeList ? canRenameListRecord(activeList) : false}
               canDeleteActive={activeList ? canDeleteListRecord(activeList) : false}
               onClearCompleted={reviewClear}

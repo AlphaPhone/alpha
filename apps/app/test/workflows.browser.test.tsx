@@ -626,6 +626,13 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   const time = clock.getByLabelText("Alarm time", { exact: true });
   await expect.element(openClock).toBeVisible();
   await expect.poll(() => fields()?.controls.some(({ label }) => label === "Clock alarms")).toBe(true);
+  if (!signedIn) {
+    const reminder = page.getByText("Phone reminder", { exact: true });
+    await perform("More options");
+    await expect.element(reminder).toBeVisible();
+    await perform("Fewer options");
+    await expect.element(reminder).not.toBeVisible();
+  }
   const retiredOpener = handle("Clock alarms");
   await perform("Clock alarms");
   await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
