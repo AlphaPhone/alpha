@@ -95,7 +95,7 @@ const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the cur
 const readAgenda = /^(?:(?:please )?(?:read|describe) (?:the |my )?(?:home )?agenda card|what does (?:the |my )?(?:home )?agenda card(?: on (?:my |the )?home(?: screen)?)? say)[.!?]?$/iu
 const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)([.!?]*)$/iu
 const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
-const explicitTyping = /^(?:(?:can|could|would) you (?:please )?|please[ ,]+)?(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field[.!?]*$/isu
+const explicitTyping = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field[.!?]*$/isu
 
 function typedField(words: string) {
   const typed = explicitTyping.exec(words)
@@ -235,7 +235,7 @@ const menuNames = new Map<string, readonly string[]>([
   ["files", ["Files tools", "File actions"]], ["inbox", ["Mail options", "Message actions"]],
   ["notes", ["Notes options", "Note actions"]], ["photos", ["Photos tools", "Photo actions"]],
   ["reminders", ["Sort and filter"]], ["slack", ["Slack options", "Conversation options"]],
-  ["telegram", ["Telegram options", "Chat options"]], ["messages", ["Message actions"]],
+  ["telegram", ["Telegram options", "Chat options"]], ["signal", ["Signal options"]], ["messages", ["Message actions"]],
 ])
 
 function publicMenu(view: string, place: DomScreenPlace, title: string | undefined): boolean {

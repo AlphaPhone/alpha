@@ -528,15 +528,16 @@ function sensitiveBrowserDraft(value) {
 }
 
 const browserFields = [HOME_SEARCH, "Address", "Find in page"];
-const destination = "(?:(?:the|my|this) )?(" + browserFields.join("|") + ")(?: field)?";
+const browserField = "(?:(?:the|my|this) )?(" + browserFields.join("|") + ")";
+const destination = browserField + "(?: field)?";
 const browserFill = new RegExp("^fill " + destination + " with (\\S.*)$", "iu");
-const browserType = new RegExp("^(?:type|enter) (\\S(?:.*?\\S)?) in(?:to)? " + destination + "$", "iu");
+const browserType = new RegExp("^(?:type|enter) (\\S(?:.*?\\S)?) in(?:to)? " + browserField + "(?: field[.!?]*)?$", "iu");
 const draftTarget = new RegExp("^(?:fill " + destination + " with(?!\\p{L})|(?:type|enter).*? in(?:to)? " + destination + "(?!\\p{L}))", "iu");
 P.acceptBrowserFill = (label, value) => browserFields.includes(label) &&
   typeof value === "string" && value.length <= 4000 && !!value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && !sensitiveBrowserDraft(value);
 
 P.browserDraft = text => {
-  const command = words => words.trimStart().replace(/^(?:(?:can|could|would) you (?:please )?|please,? )/iu, "");
+  const command = words => P.screenCommandWords(words.trimStart());
   if (!draftTarget.test(command(text.replace(/["'“”‘’]/gu, "").replace(/[\p{Z}\p{Cc}]+/gu, " ")))) return;
   const fill = browserFill.exec(command(text));
   const typed = fill ? undefined : browserType.exec(command(text));

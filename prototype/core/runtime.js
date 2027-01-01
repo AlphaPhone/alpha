@@ -1,6 +1,7 @@
 (() => {
 const P = (window.AlphaProto = window.AlphaProto || {});
 P.nativeSuite = new URLSearchParams(window.location.search).get("build") === "native";
+P.screenCommandWords = text => text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please[ ,]+)?)(?=(?:press|tap|click|fill|type|enter) )/iu, "");
 
 /** Alpha's 20 built-in views */
 const VIEW_ORDER = [
@@ -932,7 +933,7 @@ function bootPrototype(config = {}) {
     const menuQuestion = /^(?:which|what) menu is (?:open|visible|in front)(?: right now)?[?.!]?$/iu.test(text);
     const read = presets || tabQuestion || menuQuestion || topic || /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?[?.!]?$/i.test(text);
-    const command = text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)/iu, "");
+    const command = P.screenCommandWords(text);
     const press = /^(?:press|tap|click) (.+)$/i.exec(command);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
     const typing = S.view !== "Browser" && /^(?:type|enter) .+? in(?:to)? /iu.test(command) && /\bfield\b/iu.test(command);
