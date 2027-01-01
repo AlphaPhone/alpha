@@ -838,11 +838,14 @@ function bootPrototype(config = {}) {
       Phone: ["Recent calls", "Phone contacts"],
       Messages: ["Messages"],
       Maps: ["Maps", "Saved places", "Search Maps"],
+      Calendar: ["Calendar day", "Calendar schedule", "Search events"],
+      Clock: ["World Clock", "Add city"],
+      Workflows: ["Workflows"],
     })[S.view]?.includes(fixedTitle);
     const limit = rowsOffered ? 80 : { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16,
       Clock: fixedTitle === "Alarms" ? 80 : fixedTitle === "Timers" ? 16 : undefined }[S.view];
     const rowLimit = S.view === "Contacts" ? 11 : S.view === "Maps" && fixedTitle === "Map search results" ? 12 : limit;
-    const last = rowsOffered ? el => / in position \d+$/.test(el.dataset.nativeControl)
+    const last = rowsOffered ? el => / in (?:result )?position \d+$/.test(el.dataset.nativeControl)
       : native && S.view === "Clock" && fixedTitle === "Alarms" ? el => el.dataset.act === "clk-alarm-menu" : undefined;
     const ordered = last ? [...candidates].sort((a, b) => Number(last(a)) - Number(last(b))) : candidates;
     for (const el of ordered) {
@@ -891,6 +894,9 @@ function bootPrototype(config = {}) {
         if (clockRow?.action !== action || clockRow.item.id !== el.dataset.id || clockRow.label !== el.dataset.nativeControl) continue;
       }
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
+      const capture = native && (action === "cal-open-event" ? P.captureEvent : action === "wf-open-detail" ? P.captureRoutine : undefined);
+      const pick = capture && capture(S, el);
+      if (capture && !pick) continue;
       let openedPlace;
       if (native && S.view === "Maps" && el.hasAttribute("data-saved-position")) {
         const anchor = fixedTitle === "Saved places" ? "Close saved places" : "Search";
@@ -922,7 +928,7 @@ function bootPrototype(config = {}) {
         continue;
       }
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
-      controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media, openedPlace });
+      controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media, openedPlace, pick });
     }
     const names = new Set(controls.map(control => control.name.toLowerCase()));
     const assigned = new Set();
@@ -1078,7 +1084,7 @@ function bootPrototype(config = {}) {
         (value.length > 255 || ["", ".", ".."].includes(value.trim()) || /[\\/\p{Cc}]/u.test(value))) {
       return "That value doesn’t fit this field.";
     }
-    const apply = ({ el, label, chooser, clockRow, browserTab, media, openedPlace }) => {
+    const apply = ({ el, label, chooser, clockRow, browserTab, media, openedPlace, pick }) => {
       S.assistantDetent = "Bar";
       if (press) {
         const before = seen.page.innerHTML;
@@ -1087,11 +1093,11 @@ function bootPrototype(config = {}) {
         const preset = el.dataset.act === "rem-ed-preset" && S.rem.editor;
         const resume = el.dataset.act === "cal-draft-resume";
         const resumed = resume && P.captureCalendarResume(S, el);
-        if (resume && !resumed) return "The screen changed. Ask again.";
+        if ((resume && !resumed) || (pick && !pick.current())) return "The screen changed. Ask again.";
         if (browserTab) browserTab.press();
         else el.click();
         const after = screenControls();
-        if (openedPlace && !openedPlace(after)) return "I couldn’t confirm that action.";
+        if ((openedPlace && !openedPlace(after)) || (pick && !pick.arrived(after))) return "I couldn’t confirm that action.";
         if (media && !media.arrived(after?.page)) return "I couldn’t confirm that action.";
         if (browserTab && !browserTab.arrived(after)) return "I couldn’t confirm that action.";
         if (seen.native && (el.dataset.act === "cam-set-zoom" || el.dataset.act === "note-tint") &&

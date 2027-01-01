@@ -1074,6 +1074,13 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await button("Back to timers").click();
   expect(await button("Pause").count()).toBe(2);
   await submit("Press World");
+  const cities = await ask("What buttons are visible");
+  expect(cities).toContain("City options in position 2");
+  expect(cities).not.toMatch(/London|Tokyo|New York/);
+  await submit("Press City options in position 2");
+  await receipt("City options in position 2");
+  expect(await ask("What controls are visible")).not.toMatch(/Move up|Move down|Remove|Add city/);
+  await button("London options").click();
   await submit("Press Add city");
   const city = phone.getByRole("textbox", { name: "Search cities" });
   await submit("Type London into the Search cities field");
@@ -1089,6 +1096,11 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
     expect(await ask(request)).toContain("couldn’t find");
     expect(await city.inputValue()).toBe("London");
   }
+  expect(await ask("Press Add city in result position 1")).toContain("couldn’t find");
+  await submit("Fill Search cities with Berlin");
+  await submit("Press Add city in result position 1");
+  await receipt("Add city in result position 1");
+  await button("Berlin options").waitFor();
 });
 
 it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -1970,6 +1982,13 @@ it('Reviews schedule choices in the current native workflow draft and cancels wi
   const approve = review.getByRole("button", { name: "Approve" });
   const date = phone.getByRole("textbox", { name: "Date (YYYY-MM-DD)" });
   const name = phone.getByRole("textbox", { name: "Name", exact: true });
+  const controls = await ask("What buttons are visible");
+  expect(controls).toContain("Open routine in position 1");
+  expect(controls).not.toMatch(/Daily Morning Brief|Receipt Note Archiver|Evening Inbox Triage/);
+  await submit("Press Open routine in position 1");
+  await phone.locator('[data-proto-id="view-wf-detail"]').getByText("Daily Morning Brief", { exact: true }).first().waitFor();
+  await submit("Press Back");
+  expect(await rows.count()).toBe(before);
   await submit("Press Add to Workflows");
   await submit("Press Automation");
   expect(await ask("What controls are visible")).not.toContain("Date (YYYY-MM-DD)");
