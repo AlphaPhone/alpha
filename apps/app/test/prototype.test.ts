@@ -1145,8 +1145,13 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
   await phone.locator('[data-proto-id="fl-storage-internal"]').click();
-  await phone.getByRole("button", { name: "Files options" }).click();
+  const options = phone.getByRole("button", { name: "Files options" });
+  await options.click();
   await phone.locator('[data-proto-id="fl-tool-select"]').click();
+  const root = await ask("What controls are visible");
+  expect(root).toContain("Cancel selection");
+  expect(root).not.toMatch(/Toggle item|Select all|Documents/);
+  expect(await ask("Press Toggle item in position 1")).toContain("couldn’t find");
   await phone.locator('[data-act="fl-toggle-select"]').first().click();
   await phone.getByRole("button", { name: "Rename", exact: true }).click();
   const name = phone.getByRole("textbox", { name: "Name", exact: true });
@@ -1173,6 +1178,47 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await approve.click();
   await name.waitFor({ state: "hidden" });
   await phone.getByText(original, { exact: true }).first().waitFor();
+  await submit("Press Open folder in position 1");
+  const folder = phone.getByRole("textbox", { name: "Folder name" });
+  for (let i = 1; i <= 15; i++) {
+    await options.click();
+    await phone.getByRole("button", { name: "New folder", exact: true }).click();
+    await folder.fill(`Orchard ${i}`);
+    await folder.press("Enter");
+  }
+  const open = "Open PDF in position 17";
+  expect(await ask(`Press ${open}`)).toContain("couldn’t find");
+  await page.setViewportSize({ width: 375, height: 1800 });
+  const listing = await ask("What controls are visible");
+  expect(listing).toContain(open);
+  expect(listing).not.toMatch(/Orchard|Release-Spec|Bank-Statement/);
+  await submit("Press Files options");
+  await submit("Press Select");
+  const toggle = "Toggle item in position 17";
+  const selecting = await ask("What controls are visible");
+  expect(selecting).toContain(toggle);
+  expect(selecting).not.toMatch(/Details|Orchard|Release-Spec|Bank-Statement/);
+  await page.setViewportSize({ width: 375, height: 600 });
+  const revealPdf = () => phone.getByText("Q4-Release-Spec.pdf", { exact: true }).evaluate(row => row.scrollIntoView({ block: "center" }));
+  await revealPdf();
+  const scrolled = await ask("What controls are visible");
+  expect(scrolled).toContain(toggle);
+  expect(scrolled).not.toMatch(/Toggle item in position 1\b/);
+  await page.evaluate(() => {
+    document.addEventListener("click", function scrollAway(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== "fl-toggle-select") return;
+      document.removeEventListener("click", scrollAway, true);
+      event.target.closest(".screen-scroll")?.scrollTo(0, 0);
+    }, true);
+  });
+  await submit(`Press ${toggle}`);
+  const details = phone.getByRole("button", { name: "Details", exact: true });
+  expect(await details.isDisabled()).toBe(true);
+  await revealPdf();
+  await submit(`Press ${toggle}`);
+  expect(await details.isEnabled()).toBe(true);
+  await submit("Press Details");
+  await phone.getByRole("dialog").filter({ hasText: "Q4-Release-Spec.pdf" }).getByRole("button", { name: "Close", exact: true }).waitFor();
 });
 
 it('Lets Ask Alpha inspect local PDFs and images and return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -1246,6 +1292,22 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
   await submit("Press Open folder in position 1");
   expect(await ask("Press Open PDF in position 1")).toContain("couldn’t find");
   await inspect("PDF", "Q4-Release-Spec.pdf");
+  await submit("Press Files options");
+  await submit("Press Select");
+  const selection = await ask("What controls are visible");
+  expect(selection).toContain("Cancel selection");
+  expect(selection).toContain("Select all");
+  expect(selection).toContain("Toggle item in position 2");
+  expect(selection).not.toMatch(/\.pdf|\.txt|Documents|Rename|Share|Delete|Details/);
+  await submit("Press Toggle item in position 2");
+  expect(await ask("What controls are visible")).toContain("Details");
+  await submit("Press Details");
+  await phone.getByRole("dialog").filter({ hasText: "Q4-Release-Spec.pdf" }).getByRole("button", { name: "Close", exact: true }).waitFor();
+  await submit("Press Close");
+  await submit("Press Select all");
+  expect(await ask("What controls are visible")).not.toMatch(/Select all|Details/);
+  await submit("Press Cancel selection");
+  expect(await ask("What controls are visible")).toContain("Open PDF in position 2");
   await submit("Press Parent folder");
   await submit("Press Open folder in position 3");
   await options.click();
@@ -1992,8 +2054,8 @@ it('Keeps my draft when declining, answering and hanging up (spec/app/phone/comm
   }
 });
 
-it('Restores a contact draft between native calls from the same number (spec/app/phone/index.md, "Story: Know when a call is live"; spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
-  const { phone, page, scenario } = await preview("index");
+it('Restores a contact draft between native calls from the same number and opens visible directory entries (spec/app/phone/index.md, "Story: Know when a call is live"; spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha"; spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/contacts/index.md, "Story: Look at one contact"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, page, scenario, submit, ask } = await preview("index");
   await selectNativeBuild(page);
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
   await scenario("phone-log");
@@ -2017,6 +2079,29 @@ it('Restores a contact draft between native calls from the same number (spec/app
   expect(await name.inputValue()).toBe("Unsaved contact");
   expect(await number.inputValue()).toBe("5550188");
   expect(await draft.locator('[data-native-control="Name"]').count()).toBe(1);
+  const save = draft.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Contacts");
+  for (let position = 6; position <= 12; position++) {
+    await button("New contact").click();
+    await name.fill(`Orchid ${position}`);
+    await save.click();
+  }
+  const open = "Open contact in position 12";
+  await page.setViewportSize({ width: 375, height: 600 });
+  expect(await ask(`Press ${open}`)).toContain("couldn’t find");
+  await page.setViewportSize({ width: 375, height: 1800 });
+  const directory = await ask("What controls are visible");
+  expect(directory).toContain(open);
+  expect(directory).not.toMatch(/Orchid|Unsaved contact|5550188/);
+  await submit(`Press ${open}`);
+  await phone.getByRole("heading", { name: "Orchid 12" }).waitFor();
+  await submit("Press Back to contacts");
+  await submit("Fill Search contacts with Unsaved contact");
+  expect(await phone.getByRole("textbox", { name: "Search contacts" }).inputValue()).toBe("Unsaved contact");
+  expect(await ask(`Press ${open}`)).toContain("couldn’t find");
+  await submit("Press Open contact in position 1");
+  await phone.getByRole("heading", { name: "Unsaved contact" }).waitFor();
 });
 
 it('Returns to the active native call after taking notes (spec/app/phone/index.md, "Story: Know when a call is live")', async () => {

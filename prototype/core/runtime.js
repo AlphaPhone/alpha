@@ -783,9 +783,10 @@ function bootPrototype(config = {}) {
   const signedViews = new Set(["Calendar", "Clock", "Contacts", "Reminders", "Wallet", "Browser", "Camera", "Photos", "Files", "Notes", "Maps", "Workflows", "Signal", "Phone", "Messages", "Slack", "Telegram", "Inbox", "Home", "Settings"]);
   let resting;
   function restingScreen() {
-    if (!P.nativeSuite || !["Clock", "Calendar", "Workflows"].includes(S.view)) return;
+    if (!P.nativeSuite || !["Clock", "Calendar", "Contacts", "Files", "Workflows"].includes(S.view)) return;
     const dock = root.querySelector(".asst-dock-pill-wrap,.asst-stowed-wrap,.asst-dock-shell");
     if (!dock) return;
+    if (S.view === "Contacts" || S.view === "Files") return { view: S.view, dock: dock.getBoundingClientRect() };
     const dockInset = dock.parentElement.getBoundingClientRect().bottom - dock.getBoundingClientRect().top;
     if (S.view !== "Clock") return { view: S.view, dockInset };
     const { cityPicker, cities } = S.clk;
@@ -839,6 +840,8 @@ function bootPrototype(config = {}) {
     const photoGrid = !native && !front && S.view === "Photos" ? P.capturePhotoGrid(S, page) : undefined;
     const rows = clock && (!front || alarmMenu || picker) ? P.clockRows(clock) : [];
     const list = resting ?? restingScreen();
+    const dock = list?.view === S.view && list.dock;
+    const clearOfDock = rect => dock && (rect.bottom <= dock.top || rect.top >= dock.bottom || rect.right <= dock.left || rect.left >= dock.right);
     const current = clock && list?.rows && rows.length === list.rows.length && rows.every(({ item, action, endpoint, menu }, index) => {
       const previous = list.rows[index];
       return item === previous.item && action === previous.action && endpoint === previous.endpoint && menu === previous.menu;
@@ -848,6 +851,8 @@ function bootPrototype(config = {}) {
     const rowsOffered = native && ({
       Photos: ["Photo library", "Videos", "Albums", "Album"],
       Phone: ["Recent calls", "Phone contacts"],
+      Contacts: ["Contacts"],
+      Files: ["Files", "Filter files", "File selection"],
       Messages: ["Messages"],
       Maps: ["Maps", "Saved places", "Search Maps"],
       Calendar: ["Calendar day", "Calendar schedule", "Search events"],
@@ -856,8 +861,8 @@ function bootPrototype(config = {}) {
     })[S.view]?.includes(fixedTitle);
     const limit = rowsOffered ? 80 : { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16,
       Clock: fixedTitle === "Alarms" ? 80 : fixedTitle === "Timers" ? 16 : undefined }[S.view];
-    const rowLimit = S.view === "Contacts" ? 11 : S.view === "Maps" && fixedTitle === "Map search results" ? 12 : limit;
-    const last = rowsOffered ? el => / in (?:result )?position \d+$/.test(el.dataset.nativeControl)
+    const rowLimit = S.view === "Maps" && fixedTitle === "Map search results" ? 12 : limit;
+    const last = rowsOffered ? el => el.dataset.act !== "fl-open-crumb" && / in (?:result )?position \d+$/.test(el.dataset.nativeControl)
       : native && S.view === "Clock" && fixedTitle === "Alarms" ? el => el.dataset.act === "clk-alarm-menu" : undefined;
     const ordered = last ? [...candidates].sort((a, b) => Number(last(a)) - Number(last(b))) : candidates;
     for (const el of ordered) {
@@ -913,14 +918,19 @@ function bootPrototype(config = {}) {
       }
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
       const capture = native && (action === "cal-open-event" ? P.captureEvent : action === "wf-open-detail" ? P.captureRoutine : undefined);
+      const fileSelection = native && S.view === "Files" && ["fl-start-select", "fl-cancel-select", "fl-select-all", "fl-toggle-select", "fl-sel-details"].includes(action);
+      if ((row && (S.view === "Contacts" || S.view === "Files") || fileSelection) && !clearOfDock(bounds)) continue;
       if (capture) {
         const item = action === "wf-open-detail" ? el.closest(".list-row") : el;
         if (!item || list?.view !== S.view) continue;
         const frame = item.getBoundingClientRect();
         if (!fullyPlaced(item, viewport, frame) || frame.bottom > viewport.bottom - list.dockInset) continue;
       }
-      const pick = capture && capture(S, el);
-      if (capture && !pick) continue;
+      const pick = fileSelection ? P.captureFileSelection(S, el, () => {
+        const frame = el.getBoundingClientRect();
+        return clearOfDock(frame) && fullyPlaced(el, viewport, frame);
+      }) : capture && capture(S, el);
+      if ((fileSelection || capture) && !pick) continue;
       let openedPlace;
       if (native && S.view === "Maps" && el.hasAttribute("data-saved-position")) {
         const anchor = fixedTitle === "Saved places" ? "Close saved places" : "Search";
@@ -973,6 +983,7 @@ function bootPrototype(config = {}) {
     if (fixed && !controls.length && !fixedTitle) return;
     if (alarmMenu && !controls.some(c => c.clockRow?.menu === alarmMenu && !c.disabled)) return;
     if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
+    if (native && S.view === "Files" && title === "File selection" && !assigned.has("cancel selection")) return;
     return { page, title, controls, native, presets, response, driveTab: driveSection || drivePage };
   }
 
