@@ -222,9 +222,9 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return unavailable;
   const target = choice.control.label;
   const role = choice.control.role === "toggle" ? "button" : choice.control.role;
-  if (named && role !== named[2].toLowerCase()
-    && !(named[2].toLowerCase() === "tab" && nativeSectionButton(screen, choice.control))) return unavailable;
-  const pluralTab = named && choice.control.role === "tab" && target.toLowerCase() === label.toLowerCase() + "s";
+  const section = named?.[2].toLowerCase() === "tab" && (role === "tab" || nativeSectionButton(screen, choice.control));
+  if (named && role !== named[2].toLowerCase() && !section) return unavailable;
+  const pluralTab = section && target.toLowerCase() === label.toLowerCase() + "s";
   const uniqueSearch = typed && /^search$/iu.test(label) && /^search(?: |$)/iu.test(target)
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
   if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;

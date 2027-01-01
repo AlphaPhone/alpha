@@ -2146,6 +2146,8 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press 2", reply: /^Done\.$/u, after: keypad(true) },
       { prompt: "Press Backspace", reply: /^Done\.$/u, after: keypad(false) },
       { prompt: "Press Recents", reply: /^Done\.$/u, after: emptyRecents },
+      { prompt: "Tap the Keypad tab", reply: /^Done\.$/u, after: keypad(false) },
+      { prompt: "Tap the Recents tab", reply: /^Done\.$/u, after: emptyRecents },
     ],
   },
   {

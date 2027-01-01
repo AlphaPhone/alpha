@@ -134,19 +134,16 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
     && (offer.layer === "camera-mode" || offer.layer === "camera-photo" || offer.layer === "camera-video")
     && /^switch to (?:front|back) camera$/u.test(requested)
   const choice = chooseScreenControl(offer.controls, requested, false)
-  const pluralTab = named?.[2] === "tab" && choice.kind === "one" && choice.control.role === "tab"
-    && normalLabel(choice.control.label) === requested + "s"
-  if (choice.kind !== "one" || (!pluralTab && normalLabel(choice.control.label) !== requested)) {
-    return named || lens || names(label) || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
-  }
+  const unmatched = named || lens || names(label) || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
+  if (choice.kind !== "one") return unmatched
   const { control } = choice
   const role = control.role === "toggle" ? "button" : control.role
-  if (named && role !== named[2]) {
-    const section = named[2] === "tab" && control.role === "button" && offer.tab === undefined
-      && offer.actionable?.includes(offer.controls.indexOf(control)) === true
-      && nativeTabButtons.some(({ view, layers, labels }) => view === offer.view && layers.includes(offer.layer) && labels.includes(control.label))
-    if (!section) return "unavailable"
-  }
+  const section = named?.[2] === "tab" && (role === "tab" || (control.role === "button" && offer.tab === undefined
+    && offer.actionable?.includes(offer.controls.indexOf(control)) === true
+    && nativeTabButtons.some(({ view, layers, labels }) => view === offer.view && layers.includes(offer.layer) && labels.includes(control.label))))
+  if (named && role !== named[2] && !section) return "unavailable"
+  const target = normalLabel(control.label)
+  if (target !== requested && !(section && target === requested + "s")) return unmatched
   if (control.disabled || offer.controls.some((other) => other !== control && other.role !== "field"
     && normalLabel(other.label) === normalLabel(control.label))) return "unavailable"
   if (control.value === "selected" && (control.role === "tab"

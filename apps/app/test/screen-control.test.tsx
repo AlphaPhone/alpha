@@ -1084,6 +1084,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       const captured = nativeScreenShown(offer, view, 1, false, true);
       expect(captured?.description.controls).toEqual(offer.controls);
       expect(nativeScreenRequest(offer, words)).toEqual(operation);
+      if (label === "Alarms") expect(nativeScreenRequest(offer, "Tap the Alarm tab")).toEqual(operation);
       expect(nativeScreenRequest(offer, `Press the ${label} button`)).toEqual(operation);
       expect(screenRunNow(operation, false, screenVisit(captured, words))).toBe("ControlRunsNow");
       expect(nativeScreenRequest(offer, `Tap the ${other} tab`)).toBe("unavailable");

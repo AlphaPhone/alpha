@@ -3866,6 +3866,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask("List the tabs", section)).toMatchObject({ text: `[answer] Button “${label}”.`, toolCalls: [] });
           expect(await ask("Name one available tab", section)).toMatchObject({ text: `[answer] ${label}`, toolCalls: [] });
           expect(await ask(tap, section)).toMatchObject(proposal({ type: "screen_press", label }));
+          if (label === "Alarms") expect(await ask("Tap the Alarm tab", section)).toMatchObject(proposal({ type: "screen_press", label }));
           await expectUnavailable(`Tap the ${other} tab`, section);
           await expectUnavailable(tap, { ...section, view: "files" });
           await expectUnavailable(tap, { ...section, reading: { layer: `${view}-details`, text } });
