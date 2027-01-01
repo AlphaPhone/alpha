@@ -248,11 +248,13 @@ type PublicFocus = "screen" | "tab" | "menu" | ScreenList
 type ScreenFocus = PublicFocus | "sections" | "agenda"
 
 const menuNames = new Map<string, readonly string[]>([
-  ["home", ["Home menu"]], ["browser", ["Browser menu"]], ["clock", ["Clock options", "City options"]],
-  ["files", ["Files tools", "File actions"]], ["inbox", ["Mail options", "Message actions"]],
+  ["home", ["Home menu"]], ["browser", ["Browser menu"]], ["calendar", ["Event actions"]],
+  ["clock", ["Clock options", "City options"]], ["files", ["Files tools", "Files options", "File actions"]],
+  ["inbox", ["Mail options", "Mail folders", "More actions", "Message actions", "Draft actions"]],
   ["notes", ["Notes options", "Note actions"]], ["photos", ["Photos tools", "Photo actions"]],
   ["reminders", ["Sort and filter"]], ["slack", ["Slack options", "Conversation options"]],
   ["telegram", ["Telegram options", "Chat options"]], ["signal", ["Signal options"]], ["messages", ["Message actions"]],
+  ["workflows", ["Workflow actions", "More automation actions"]],
 ])
 
 function publicMenu(view: string, place: DomScreenPlace, title: string | undefined): boolean {

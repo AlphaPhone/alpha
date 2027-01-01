@@ -5,6 +5,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as View } from "../gen/app__calendar.effect.vibe";
 import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { screenReadCommand, screenReadReply, screenShown } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import assistant from "../src/assistant/index.tsx";
 import calendar from "../src/calendar/index.tsx";
@@ -54,6 +55,10 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
   await page.getByRole("button", { name: /^Design review,/ }).click();
   await page.getByRole("button", { name: "Event actions", exact: true }).click();
   await expect.poll(() => seeScreen(document)?.layer).toBe("Event actions");
+  const read = screenReadCommand("Which menu is open?", screenShown("calendar", 1, false, true, false));
+  if (!read) throw new Error("Expected a local Calendar menu answer");
+  expect(screenReadReply(read, true)).toBe("Event actions is open.");
+  expect(screenReadReply(read, false)).not.toContain("Event actions");
   const menu = page.getByRole("menu", { name: "Event actions", exact: true });
   expect(menu.element().querySelector("[data-alpha-menu-dock], [data-alpha-assistant-in-layer]")).toBeNull();
   const menuScreen = seeScreen(document);
@@ -63,6 +68,7 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
   ]));
   await menu.getByRole("menuitem", { name: "Edit event", exact: true }).click();
   await expect.element(menu).not.toBeInTheDocument();
+  expect(screenReadReply(read, true)).not.toContain("Event actions");
   const titleField = page.getByRole("textbox", { name: "Title", exact: true });
   await expect.element(titleField).toHaveValue(title);
   const formComposer = page.getByRole("textbox", { name: "Message Alpha" });

@@ -10,7 +10,9 @@ import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.NativeSettingsScreen;
+import ai.alphacompute.ipc.SuiteScreenObservation;
 import android.app.DirectAction;
 import android.content.ComponentName;
 import android.os.Bundle;
@@ -464,6 +466,31 @@ public final class NativeAppScreensTest {
         var openMenu = AlphaIpcContract.screenRead("What menu is in front right now?");
         assertEquals("City options is open.", cityMenu.summary(openMenu, "Clock"));
         assertEquals(AlphaNativeScreen.MENU_UNAVAILABLE, cities.summary(openMenu, "Clock"));
+        record SuitePanel(String layer, Control item, String title, boolean menu) {}
+        for (var shown : List.of(
+            new SuitePanel("calendar-event-actions", button("Edit event"), "Event actions", true),
+            new SuitePanel("inbox-folders", new Control("option", "Starred"), "Mail folders", true),
+            new SuitePanel("messages-attachments", button("Close message attachments"), "Add to message", false),
+            new SuitePanel("reminders-task-list", button("Back"), "List", false),
+            new SuitePanel("workflows-actions", button("Change"), "Workflow actions", true))) {
+            String view = shown.layer().substring(0, shown.layer().indexOf('-'));
+            var activity = new ComponentName("ai.alphacompute." + view, AlphaSuitePolicy.SUITE_ACTIVITY);
+            var extras = new Bundle();
+            extras.putString(SuiteScreenObservation.OFFER, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":5,
+                 "controls":[{"role":"%s","label":"%s","id":"2adf3847-d962-41ef-8270-8a5fe31d2d5c"}]}
+                """.formatted(view, shown.layer(), shown.item().role(), shown.item().label()));
+            var carrier = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+            var opened = AlphaNativeScreen.Offer.parse(activity, List.of(carrier), 5);
+            assertEquals(shown.title(), screen(opened).getString("text"));
+            assertEquals(shown.menu() ? shown.title() + " is open." : AlphaNativeScreen.MENU_UNAVAILABLE, opened.summary(openMenu, view));
+        }
+        var attachments = parse("messages", "messages-attachments", button("Close attachments"));
+        assertEquals("Attachments", screen(attachments).getString("text"));
+        assertEquals(AlphaNativeScreen.MENU_UNAVAILABLE, attachments.summary(openMenu, "Messages"));
+        var picker = parse("reminders", "reminders-editor-list", button("Back"), button("Select list in position 2"));
+        assertEquals("List", screen(picker).getString("text"));
+        assertEquals(AlphaNativeScreen.MENU_UNAVAILABLE, picker.summary(openMenu, "Reminders"));
         assertNull(cityMenu.measured(AlphaNativeScreen.Operation.parse(openCity)));
         assertNull(parse("clock", "clock-city-options", new Control("heading", "Tokyo options")));
         assertNull(parse("clock", "clock-city-options", menu, firstCity));

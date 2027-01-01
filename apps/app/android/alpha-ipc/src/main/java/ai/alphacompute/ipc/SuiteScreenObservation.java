@@ -857,6 +857,10 @@ public final class SuiteScreenObservation {
                 return layer.startsWith(profile.app().id() + "-") && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), status) : null;
             }
+            if ("calendar-event-actions".equals(layer)) {
+                return signedCalendarApp(profile)
+                    ? singleButtonOffer(revision.longValue(), layer, controls, "Edit event", "Event actions") : null;
+            }
             if ("calendar-calendars".equals(layer) || "calendar-reminder-discard".equals(layer)) {
                 boolean discard = "calendar-reminder-discard".equals(layer);
                 String label = discard ? "Cancel" : "Close calendars";
@@ -1242,6 +1246,7 @@ public final class SuiteScreenObservation {
                 case INBOX_MESSAGE -> "Message details";
                 case INBOX_MESSAGE_ACTIONS -> "Message actions";
                 case "inbox-attachment" -> "Attachment";
+                case "inbox-folders" -> "Mail folders";
                 case "inbox-options" -> "Mail options";
                 case "inbox-search" -> "Search mail";
                 case "messages-list" -> "Messages";

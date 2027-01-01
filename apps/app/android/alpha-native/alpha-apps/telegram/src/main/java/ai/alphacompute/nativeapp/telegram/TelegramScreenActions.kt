@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 
@@ -18,6 +19,39 @@ internal const val TELEGRAM_MENU_LABEL = "More Telegram options"
 internal const val TELEGRAM_CHAT_SEARCH_LABEL = "Search in chat"
 internal const val TELEGRAM_CHAT_QUERY_LABEL = "Search messages in chat"
 internal const val TELEGRAM_USERNAME_LABEL = "Username (e.g. @alex)"
+internal const val TELEGRAM_NEW_CHAT_CANCEL_LABEL = "Cancel"
+
+internal sealed interface TelegramNewChatMount {
+    data object Chats : TelegramNewChatMount
+    data class Sheet(val edit: Any) : TelegramNewChatMount
+}
+
+internal class TelegramMounts(changed: () -> Unit) {
+    val frames = TelegramScreenFrameCache()
+    val filterTabs = ScreenPlacements(TelegramChatFilter.ALL, changed)
+    val savedRows = ScreenPlacements("", changed)
+    val messageFields = ScreenPlacements(0L, changed)
+    val newChat = ScreenPlacements<TelegramNewChatMount>(TelegramNewChatMount.Chats, changed)
+
+    fun frame(state: TelegramUiState?, chatVisit: Long?, bottom: Float): TelegramScreenFrame? {
+        if (state == null) return frames.frame(null)
+        fun <G : Any> ScreenPlacements<G>.aboveDock(group: G) = visible(group) { _, bounds -> bounds.bottom <= bottom }
+        val message = chatVisit?.takeIf {
+            state.activeChatId != null && TELEGRAM_MESSAGE_FIELD_LABEL in messageFields.aboveDock(it)
+        }
+        if (state.activeChatId != null || state.chatsMenuOpen) return frames.frame(state, messageVisit = message)
+        if (state.newChatDialogOpen) {
+            return frames.frame(state, visibleNewChat = newChat.aboveDock(TelegramNewChatMount.Sheet(state.newChatEdit)))
+        }
+        val saved = state.status?.user?.id?.let { "user:$it" }?.takeIf { TELEGRAM_SAVED_LABEL in savedRows.aboveDock(it) }
+        return frames.frame(
+            state,
+            mountedSavedPeer = saved,
+            visibleFilters = filterTabs.aboveDock(state.filter),
+            visibleNewChat = newChat.aboveDock(TelegramNewChatMount.Chats),
+        )
+    }
+}
 
 class TelegramScreenFrame internal constructor(
     internal val state: TelegramUiState,
@@ -26,6 +60,7 @@ class TelegramScreenFrame internal constructor(
     internal val search: DrawnSearchPill<TelegramUiState>? = null,
     internal val messageVisit: Long? = null,
     internal val visibleFilters: Set<String> = emptySet(),
+    internal val visibleNewChat: Set<String> = emptySet(),
 )
 
 internal class TelegramScreenFrameCache {
@@ -38,6 +73,7 @@ internal class TelegramScreenFrameCache {
         mountedSavedPeer: String? = null,
         messageVisit: Long? = null,
         visibleFilters: Set<String> = emptySet(),
+        visibleNewChat: Set<String> = emptySet(),
     ): TelegramScreenFrame? {
         val safe = state?.takeIf { it.canOfferScreen() }
         val open = safe?.takeUnless { it.newChatDialogOpen || it.chatsMenuOpen }
@@ -51,9 +87,9 @@ internal class TelegramScreenFrameCache {
         val message = messageVisit?.takeIf { open?.activeChat?.canPost == true && !open.sendingMessage && !open.draftingReply }
         val previous = presented
         if (previous?.state !== safe || previous?.search !== search || previous?.savedPeer != saved ||
-            previous?.messageVisit != message || previous?.visibleFilters != filters
+            previous?.messageVisit != message || previous?.visibleFilters != filters || previous?.visibleNewChat != visibleNewChat
         ) {
-            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), saved, search, message, filters) }
+            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), saved, search, message, filters, visibleNewChat) }
         }
         return presented
     }
@@ -83,17 +119,26 @@ internal fun TelegramStore.telegramScreenSurface(
     val state = frame.state
     if (state !== uiState.value || !state.canOfferScreen()) return null
     suspend fun confirm(matches: (TelegramUiState) -> Boolean) = confirmFrame { matches(it.state) }
+    suspend fun confirmNewChat(label: String, matches: (TelegramUiState) -> Boolean): Boolean? {
+        val edit = uiState.value.newChatEdit
+        return confirmFrame {
+            it.state.newChatEdit === edit && label in it.visibleNewChat && matches(it.state)
+        }?.takeIf { it }
+    }
     if (state.newChatDialogOpen) {
-        return ScreenSurface("telegram", "telegram-new-chat", listOf(
+        val controls = listOf(
             ScreenControl.Field(TELEGRAM_USERNAME_LABEL) { value ->
+                if (uiState.value !== state || OtpRedactionGuard.containsCredential(value)) return@Field false
                 updateNewChatUsername(value)
-                confirm { it.newChatDialogOpen && it.newChatUsername == value }
+                confirmNewChat(TELEGRAM_USERNAME_LABEL) { it.newChatDialogOpen && it.newChatUsername == value }
             },
-            ScreenControl.Button("Cancel") {
+            ScreenControl.Button(TELEGRAM_NEW_CHAT_CANCEL_LABEL) {
+                if (uiState.value !== state) return@Button false
                 setNewChatDialogOpen(false)
-                confirm { !it.newChatDialogOpen && it.activeChatId == state.activeChatId }
+                confirmNewChat(TELEGRAM_NEW_CHAT_LABEL) { !it.newChatDialogOpen && it.activeChatId == null }
             },
-        ))
+        ).filter { it.label in frame.visibleNewChat }
+        return if (controls.isEmpty()) null else ScreenSurface("telegram", "telegram-new-chat", controls)
     }
     val active = state.activeChat
     suspend fun search(pill: DrawnSearchPill<TelegramUiState>, value: String): Boolean? {
@@ -175,10 +220,13 @@ internal fun TelegramStore.telegramScreenSurface(
                         it.activeChat?.let(it::isSavedMessages) == true && chatVisit == visit && it.canOfferScreen() }
                 })
             }
-            add(ScreenControl.Button(TELEGRAM_NEW_CHAT_LABEL) {
-                setNewChatDialogOpen(true)
-                confirm { it.activeChatId == null && it.newChatDialogOpen }
-            })
+            if (TELEGRAM_NEW_CHAT_LABEL in frame.visibleNewChat) {
+                add(ScreenControl.Button(TELEGRAM_NEW_CHAT_LABEL) {
+                    if (uiState.value !== state) return@Button false
+                    setNewChatDialogOpen(true)
+                    confirmNewChat(TELEGRAM_USERNAME_LABEL) { it.activeChatId == null && it.newChatDialogOpen }
+                })
+            }
             add(ScreenControl.Button(TELEGRAM_MENU_LABEL) {
                 setChatsMenuOpen(true)
                 confirm { it.activeChatId == null && it.chatsMenuOpen }
