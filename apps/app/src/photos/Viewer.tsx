@@ -733,10 +733,6 @@ function useClipThinBindings({
     return prepareEdit(button, source, event, (edit) => button.getAttribute("aria-pressed") === String(edit.cropped)
       && Math.abs(Number.parseFloat(source.player.style.width) - width * clipScale(edit.cropped) / clipScale(state.edit.cropped)) < 0.01);
   };
-  const pressReceipt = async (button: HTMLButtonElement, event: ClipPress): Promise<false | (() => boolean)> => {
-    const plan = preparePress(button, event);
-    return plan !== undefined && await plan.run() ? plan.confirmed : false;
-  };
   const bindEdit = (event: ClipPress): RefCallback<HTMLButtonElement> | undefined => ordinaryOwnerClip && thinEditReady && allows(event)
     ? (button) => button === null ? undefined : suiteScreenConfirmation(button, clipEditVisit, async (press) => {
       const plan = preparePress(button, event);
@@ -745,7 +741,10 @@ function useClipThinBindings({
       return await attempt.sent === true ? plan.confirmed : false;
     }) : undefined;
   const ownerPress = (event: ClipPress) => canEditClip && allows(event) ? (button: HTMLButtonElement) => {
-    if (!claimScreenPress(button, () => pressReceipt(button, event))) void runEdit(event);
+    if (!claimScreenPress(button, async () => {
+      const plan = preparePress(button, event);
+      return plan !== undefined && await plan.run() ? { destination: "same-view" as const, confirmed: plan.confirmed } : false;
+    })) void runEdit(event);
   } : undefined;
   const prepareTrim = (control: HTMLElement, trim: ClipTrimRequest): OwnedScreenFill | undefined => {
     const source = mountedClip(control);
