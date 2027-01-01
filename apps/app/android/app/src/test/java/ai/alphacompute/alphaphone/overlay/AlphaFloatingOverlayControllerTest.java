@@ -4873,6 +4873,7 @@ public final class AlphaFloatingOverlayControllerTest {
             keepPrivate.accept(protectedCommand);
             keepPrivate.accept(scoped);
             keepPrivate.accept("Would you fill Message Alpha" + onSheet + " with " + literal);
+            keepPrivate.accept("Can you please, fill Message Alpha" + onSheet + " with " + literal);
 
             overlay.setSeeScreenEnabledForTest(true);
             setField(session, "coreAssistVisit", null);

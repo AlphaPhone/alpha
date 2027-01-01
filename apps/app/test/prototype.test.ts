@@ -580,7 +580,7 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   await submit("Could you please type tea  with roses into the Search Google or type a URL field");
   expect(await search.inputValue()).toBe("tea  with roses");
-  await submit("Please enter tea  with roses. in the Search Google or type a URL field?");
+  await submit("Please,enter tea  with roses. in the Search Google or type a URL field?");
   expect(await search.inputValue()).toBe("tea  with roses.");
   expect(await offer()).not.toContain("roses");
   await submit("Press Clear search");
@@ -2265,7 +2265,7 @@ it.each(["Core", "split"])('Fills only the current typed %s sheet draft and keep
   expect(await draft.inputValue()).toBe(fill + " retired");
   expect(await transcript.allTextContents()).toEqual(original);
   const literal = "  <private> & notes  ";
-  for (const prefix of ["  Please ", "Would you please "]) {
+  for (const prefix of ["  Please ", "Would you please, "]) {
     await draft.fill(prefix + "fill Message Alpha on the Ask Alpha sheet with " + literal);
     await send.click();
     expect(await draft.inputValue()).toBe(literal);

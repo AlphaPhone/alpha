@@ -537,7 +537,7 @@ P.acceptBrowserFill = (label, value) => browserFields.includes(label) &&
   typeof value === "string" && value.length <= 4000 && !!value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && !sensitiveBrowserDraft(value);
 
 P.browserDraft = text => {
-  const command = words => words.trimStart().replace(/^(?:(?:can|could|would) you (?:please )?|please,? )/iu, "");
+  const command = words => P.screenCommandWords(words.trimStart());
   if (!draftTarget.test(command(text.replace(/["'“”‘’]/gu, "").replace(/[\p{Z}\p{Cc}]+/gu, " ")))) return;
   const fill = browserFill.exec(command(text));
   const typed = fill ? undefined : browserType.exec(command(text));

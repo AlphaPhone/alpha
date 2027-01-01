@@ -3601,6 +3601,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const typedCity = { type: "screen_fill", label: "Search cities", value: "New  York" } as const;
         expect(await ask(enterCity, city)).toMatchObject(proposal(typedCity));
         expect(await ask(enterCity + "?", city)).toMatchObject(proposal(typedCity));
+        expect(await ask("Could you please, enter New  York in the Search cities field?", city)).toMatchObject(proposal(typedCity));
         expect(await ask(enterCity, { ...city, hosted: true })).toMatchObject(hostedFill(typedCity.label, typedCity.value));
         expect(await ask(typeLondon, { ...city, displayed: [...city.displayed, { role: "field", label: "Search countries" }] }))
           .toMatchObject(proposal({ ...typedCity, value: "London" }));

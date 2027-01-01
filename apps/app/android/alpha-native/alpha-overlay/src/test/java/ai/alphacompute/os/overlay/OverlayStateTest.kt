@@ -802,7 +802,7 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(edited) { true })
         assertEquals(retained, visit.submit(edited) { true })
 
-        for (prefix in listOf("  Please ", "Please, ", "Could you please ", "Would you ", "Can you ")) {
+        for (prefix in listOf("  Please ", "Please, ", "Could you please ", "Would you please, ", "Can you ")) {
             val polite = visit.edit(base, prefix + "fill Message Alpha with $literal")
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(polite) { true })
         }

@@ -457,6 +457,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         for (String request : List.of("Can you fill this Address with tea  with roses.",
             "Could you please fill the Address field with tea  with roses.",
             "Would you type tea  with roses. into my Address field?",
+            "Please,type tea  with roses. into the Address field?",
+            "Can you please, enter tea  with roses. in Address field?",
             "Would you type tea  with roses. into my Address field", "Please enter tea  with roses. in Address")) {
             assertNull(AlphaOverlayChatClient.namedPhoneUse(request));
             assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));

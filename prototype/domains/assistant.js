@@ -598,8 +598,8 @@ function renderVoiceWaveform(V) {
 
 function nativeFill(text) {
   if (!P.nativeSuite) return;
-  const command = text.trimStart();
-  const prefix = /^(?:please[ ,]+|(?:can|could|would) you (?:please )?)?fill (?:message alpha(?: on the ask alpha sheet)?|((?:message alpha|voice prompt|search messages) in the assistant app)) with(?!\p{L})/iu.exec(command);
+  const command = P.screenCommandWords(text.trimStart());
+  const prefix = /^fill (?:message alpha(?: on the ask alpha sheet)?|((?:message alpha|voice prompt|search messages) in the assistant app)) with(?!\p{L})/iu.exec(command);
   if (!prefix) return;
   const end = prefix[0].length;
   return { app: Boolean(prefix[1]), literal: command[end] === " " ? command.slice(end + 1) : "" };
