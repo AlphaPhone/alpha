@@ -1980,6 +1980,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(viewer.test("Video viewer\nVisible controls include Close video, Play, Video position.")).toBe(true);
   expect(viewer.test("Photo viewer\nVisible controls include Close photo, Play, Video position.")).toBe(false);
   expect(viewer.test("Video viewer\nVisible controls include Close video, Play, Video position, AlphaSeekLab5594.mp4.")).toBe(false);
+  const gallery = (...names: string[]) => liveUi("ai.alphacompute.native.photos", names.map((name) => liveNode(name)).join(""));
+  const albums = Array.from({ length: 18 }, (_, index) => "Row" + String(18 - index).padStart(2, "0"));
+  const albumList = "Albums\nVisible controls include Photos tools, Library, Videos, "
+    + albums.map((_, i) => "Open album in position " + (i + 1)).join(", ") + ".";
+  const readAlbums = liveStep("photos-dense", 1);
+  expect(readAlbums.reply.test(albumList)).toBe(true);
+  expect(readAlbums.reply.test(albumList.replace("Open album in position 17, ", ""))).toBe(false);
+  expect(readAlbums.reply.test(albumList.replace("position 17", "position 17 Row02"))).toBe(false);
+  const openAlbum = liveStep("photos-dense", 2, gallery("Albums", ...albums));
+  expect(openAlbum.after(gallery("Back to albums", "Row02", "Tile02.png"))).toBe(true);
+  expect(openAlbum.after(gallery("Back to albums", "Row17", "Tile17.png"))).toBe(false);
+  expect(openAlbum.after(gallery("Back to albums", "Row02", "Tile17.png"))).toBe(false);
   const current = (nodes: string) => liveUi("ai.alphacompute.native.clock", liveNode("Add city") + liveNode("London") + nodes);
   const picker = current(liveField("Search cities", "London") + liveNode("Close add city") + liveNode("Clear search"));
   const fields = liveStep("clock-city", 5);
