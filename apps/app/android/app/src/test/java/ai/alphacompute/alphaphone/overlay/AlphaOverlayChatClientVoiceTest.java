@@ -3933,8 +3933,9 @@ public final class AlphaOverlayChatClientVoiceTest {
                         default -> page;
                     };
                     if (!scenario.equals("hidden")) assertTrue(registry.publishBrowserContext(source, route, returned, false, 30_000L));
-                    client.setPageReaderForTest(screen -> AlphaOverlayChatClient.mergeFreshBrowserPage(screen,
-                        page.replace("\"title\":", "\"text\":\"Fresh article\",\"title\":")));
+                    var fresh = new JSONObject(returned);
+                    fresh.getJSONObject("browserPage").put("text", "Fresh article");
+                    client.setPageReaderForTest(screen -> AlphaOverlayChatClient.mergeFreshBrowserPage(screen, fresh.toString()));
                     var release = new CountDownLatch(1);
                     ExecutorService worker = ReflectionHelpers.getField(client, "worker");
                     worker.submit(() -> release.await(5, TimeUnit.SECONDS));

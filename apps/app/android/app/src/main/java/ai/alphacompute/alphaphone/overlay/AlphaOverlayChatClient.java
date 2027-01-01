@@ -841,7 +841,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (owned) {
             if (NATIVE_BROWSER_PACKAGE.equals(pkg)) return ownedSnapshot(pkg, label, seeScreen ? activeContextJson : null);
             int target = seeScreen && hasLivePrimaryWindow ? obs.primaryWindowId : -1;
-            return new ScreenSnapshot(pkg, label, null, false, false, "", 0, true, null, "", target, obs.activityName, null);
+            return new ScreenSnapshot(pkg, label, null, false, false, "", 0, true, null, "", target, obs.activityName, null, null);
         }
         ScreenSnapshot emptyExternal = new ScreenSnapshot(pkg, label, null, false, false, "", 0);
         return seeScreen && isBrowserAppPackage(pkg) ? applyActiveContext(emptyExternal, activeContextJson) : emptyExternal;
