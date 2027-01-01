@@ -160,7 +160,7 @@ function SignalChatsHeader({
             <Laptop aria-hidden className="size-4" />
             Linked devices
           </MenuItem>
-          <MenuItem onSelect={onMarkListedRead}>
+          <MenuItem data-consequence="outward" onSelect={onMarkListedRead}>
             <CheckCheck aria-hidden className="size-4" />
             Mark listed chats read
           </MenuItem>
@@ -420,7 +420,7 @@ export function SignalChatsView({
             {visibleTabs.map((tab) => {
               const count = tab.value === "UnreadChats" ? unreadTotal : tab.value === "RequestsChats" ? requestCount : 0;
               return (
-                <TabsTrigger key={tab.value} value={tab.value} className="shrink-0 gap-1.5 px-3 text-xs whitespace-nowrap">
+                <TabsTrigger key={tab.value} value={tab.value} data-screen-label={tab.label} className="shrink-0 gap-1.5 px-3 text-xs whitespace-nowrap">
                   <span>{tab.label}</span>
                   {count > 0 ? (
                     <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-bold text-primary-foreground tabular-nums">
