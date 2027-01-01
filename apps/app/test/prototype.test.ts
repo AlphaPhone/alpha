@@ -1265,11 +1265,14 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
-it('Maps Gas searches for a gas station (spec/app/maps/index.md, "Story: Search for a place")', async () => {
-  const { phone } = await preview("index");
+it('Maps Gas searches for a gas station (spec/app/maps/index.md, "Story: Search for a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, ask } = await preview("index");
   await phone.getByRole("button", { name: "Maps", exact: true }).click();
+  const controls = () => ask("What controls are visible");
+  expect(await controls()).toContain("Search Maps");
   const search = phone.getByRole("searchbox", { name: "Search Maps" });
   await search.click();
+  expect(await controls()).not.toMatch(/Home|Blue Bottle|Mission Dolores|Valencia|Mint St/);
   await phone.getByRole("button", { name: "Gas", exact: true }).click();
   expect(await search.inputValue()).toBe("gas station");
 });
@@ -1294,6 +1297,17 @@ it('Maps opens a saved place by position and its number on the keypad for review
   expect(await offer()).not.toMatch(/Open saved place|Blue Bottle|Mint St/);
   await submit("Press Close place detail");
   await clip.evaluate(style => { style.remove(); });
+  await submit("Press Search Maps");
+  expect(await offer()).toContain("Raise the search");
+  await submit("Press Raise the search");
+  const suggestions = phone.locator('[data-proto-id="maps-results-body"]');
+  await suggestions.evaluate(row => { row.scrollTop = row.scrollHeight; });
+  const visible = await offer();
+  expect(visible).toContain(first);
+  expect(visible).not.toMatch(/Home|Blue Bottle|Mission Dolores|Valencia|Mint St/);
+  await submit("Press " + first);
+  await phone.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await submit("Press Close place detail");
   await phone.getByRole("button", { name: "Saved places", exact: true }).click();
   const sheet = await offer();
   expect(sheet).toContain(first);

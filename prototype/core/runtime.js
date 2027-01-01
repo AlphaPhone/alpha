@@ -837,11 +837,11 @@ function bootPrototype(config = {}) {
       Photos: ["Photo library", "Videos", "Albums", "Album"],
       Phone: ["Recent calls", "Phone contacts"],
       Messages: ["Messages"],
-      Maps: ["Maps", "Saved places", "Map search results"],
+      Maps: ["Maps", "Saved places", "Search Maps"],
     })[S.view]?.includes(fixedTitle);
     const limit = rowsOffered ? 80 : { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16,
       Clock: fixedTitle === "Alarms" ? 80 : fixedTitle === "Timers" ? 16 : undefined }[S.view];
-    const rowLimit = S.view === "Contacts" ? 11 : S.view === "Maps" && !page.querySelector("[data-saved-position]") ? 12 : limit;
+    const rowLimit = S.view === "Contacts" ? 11 : S.view === "Maps" && fixedTitle === "Map search results" ? 12 : limit;
     const last = rowsOffered ? el => / in position \d+$/.test(el.dataset.nativeControl)
       : native && S.view === "Clock" && fixedTitle === "Alarms" ? el => el.dataset.act === "clk-alarm-menu" : undefined;
     const ordered = last ? [...candidates].sort((a, b) => Number(last(a)) - Number(last(b))) : candidates;

@@ -463,6 +463,8 @@
   pointer-events: none;
 }
 
+.mw-maps-top[data-proto-id="maps-top-bar"],
+.mw-maps-top[data-proto-id="maps-directions-top"],
 .mw-maps-top > * { pointer-events: auto; }
 
 .mw-maps-searchbar {
