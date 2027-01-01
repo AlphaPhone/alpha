@@ -1565,6 +1565,36 @@ it('Ask Alpha to seek a paused video with its controls showing (spec/app/photos/
   expect(player.currentTime).toBeCloseTo(1.2, 2);
 });
 
+function holdRotation(original: HTMLVideoElement) {
+  const originalStyle = original.style;
+  let heldTransform: string | undefined;
+  const delayedStyle = vi.spyOn(original, "style", "get").mockReturnValue(new Proxy(originalStyle, {
+    get(style, name): unknown {
+      const property: unknown = Reflect.get(style, name);
+      return typeof property === "function" ? property.bind(style) : property;
+    },
+    set(style, name, value: unknown) {
+      if (name === "transform" && typeof value === "string") {
+        heldTransform = value;
+        return true;
+      }
+      return Reflect.set(style, name, value);
+    },
+  }));
+  onTestFinished(() => delayedStyle.mockRestore());
+  return {
+    async pending() {
+      await expect.poll(() => heldTransform).toContain("rotate(90deg)");
+      expect(originalStyle.transform).toContain("rotate(0deg)");
+    },
+    publish() {
+      delayedStyle.mockRestore();
+      if (heldTransform === undefined) throw new Error("The rotation preview never reached the player");
+      originalStyle.transform = heldTransform;
+    },
+  };
+}
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
   const world = { ...scene(), phone: true, image: true };
@@ -1599,7 +1629,15 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
     }) as unknown]) as unknown);
   };
 
-  await send("Press Rotate video", () => bindDirect(world, review));
+  const player = document.querySelector("video");
+  if (!player) throw new Error("The launcher trim needs its mounted player");
+  const rotation = holdRotation(player);
+  await send("Press Rotate video", () => bindDirect(world, review), async () => {
+    await rotation.pending();
+    await later(alpha, 300);
+    expect(review.receipts).toEqual([]);
+    rotation.publish();
+  });
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "rotate-visible-clip", outcome: "applied" }) as unknown]);
   await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
   expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "photos", text: expect.stringContaining("Edit video") as unknown, controls: expect.arrayContaining([
@@ -1609,8 +1647,8 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   ]) as unknown } });
   expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Photo actions" }) as unknown]) as unknown);
 
-  const player = document.querySelector("video");
-  if (!player) throw new Error("The launcher trim needs its mounted player");
+  expect(document.querySelector("video")).toBe(player);
+  expect(player.style.transform).toContain("rotate(90deg)");
   await expect.poll(() => player.seeking).toBe(false);
   const heldSeeks: number[] = [];
   const writeTime = vi.spyOn(player, "currentTime", "set").mockImplementation((seconds) => { heldSeeks.push(seconds); });
@@ -1915,32 +1953,12 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
 
   await expect.poll(() => offeredId("Rotate video")).toBeDefined();
   const rotateId = offeredId("Rotate video") ?? "";
-  const originalStyle = original.style;
-  let heldTransform: string | undefined;
-  const delayedStyle = vi.spyOn(original, "style", "get").mockReturnValue(new Proxy(originalStyle, {
-    get(style, name): unknown {
-      const property: unknown = Reflect.get(style, name);
-      return typeof property === "function" ? property.bind(style) : property;
-    },
-    set(style, name, value: unknown) {
-      if (name === "transform" && typeof value === "string") {
-        heldTransform = value;
-        return true;
-      }
-      return Reflect.set(style, name, value);
-    },
-  }));
-  try {
-    expect(bridge?.perform(rotateId)).toBe("pending");
-    await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1 && state.preview.showing && state.preview.shown === state.preview.revision);
-    await expect.poll(() => heldTransform).toContain("rotate(90deg)");
-    expect(originalStyle.transform).toContain("rotate(0deg)");
-    expect(bridge?.status(rotateId)).toBe("pending");
-  } finally {
-    delayedStyle.mockRestore();
-  }
-  if (heldTransform === undefined) throw new Error("The rotation preview never reached the player");
-  originalStyle.transform = heldTransform;
+  const rotation = holdRotation(original);
+  expect(bridge?.perform(rotateId)).toBe("pending");
+  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1 && state.preview.showing && state.preview.shown === state.preview.revision);
+  await rotation.pending();
+  expect(bridge?.status(rotateId)).toBe("pending");
+  rotation.publish();
   await expect.poll(() => bridge?.status(rotateId)).toBe("applied");
   expect(document.querySelector("video")).toBe(original);
   expect(original.style.transform).toContain("rotate(90deg)");

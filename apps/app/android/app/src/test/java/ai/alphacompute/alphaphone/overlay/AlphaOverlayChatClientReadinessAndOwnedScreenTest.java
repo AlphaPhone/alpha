@@ -829,6 +829,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 for (var step : List.of(
                     new Step("Press Clear address", AlphaScreenContextActivity.Access.HIDDEN),
                     new Step("Fill Address with Sunflowers", AlphaScreenContextActivity.Access.GRANTED),
+                    new Step("Can you please enter London in the Search cities field", AlphaScreenContextActivity.Access.GRANTED),
                     new Step("What controls are visible?", AlphaScreenContextActivity.Access.GRANTED),
                     new Step("Press Clear address", AlphaScreenContextActivity.Access.BLOCKED)
                 )) {
@@ -839,7 +840,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                     client.sendPrompt(step.prompt(), null, true, false, offer, access);
                     assertTrue(settled.await(5, TimeUnit.SECONDS));
                 }
-                assertEquals(List.of(unconfirmed, unconfirmed, "Edit address",
+                assertEquals(List.of(unconfirmed, unconfirmed, unconfirmed, "Edit address",
                     "Screen access is off. Check Android’s digital assistant settings."), listener.replies);
                 assertTrue(listener.errors.isEmpty());
                 assertTrue(requests.isEmpty());
@@ -913,20 +914,25 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     public void ownedScreenKeepsTheQuoteAndConsumesTheForkOnThisTurnEvenOnPreflightFallback() throws Exception {
         var metadata = new JSONObject().put("screen", new JSONObject().put("view", "notes")
             .put("controls", new JSONArray().put(new JSONObject().put("role", "button").put("label", "Edit"))));
-        AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
-            new AlphaNativeScreen.Description(metadata, "Notes", current));
         String expected = "[Prior conversation context]\nEarlier\n[/Prior conversation context]\n\n"
             + "[Replying to]\nQuoted\n[/Replying to]\n\nExplain";
-        for (boolean refused : List.of(false, true)) {
+        enum Outcome { FINISHED, UNAVAILABLE, EXPIRED_BEFORE_SEND }
+        for (var outcome : Outcome.values()) {
+            boolean refused = outcome != Outcome.FINISHED;
+            var visible = new AtomicBoolean(true);
+            AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+                new AlphaNativeScreen.Description(metadata, "Notes", () -> current.getAsBoolean() && visible.get()));
             var requests = new CopyOnWriteArrayList<JSONObject>();
             var handed = new CopyOnWriteArrayList<String>();
             var channel = newTestChannel("Ordinary", requests);
             var listener = new RecordingListener();
             assertTrue(channel.open(1, "owned-quote", Path.of("/tmp/owned-quote.sock")));
-            try (var client = new AlphaOverlayChatClient(app, listener)) {
+            var owner = new AlphaAgentService.Session(1L, "owner");
+            try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, () -> owner)) {
                 client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
                     handed.add(turn.input().optString("text"));
+                    if (outcome == Outcome.EXPIRED_BEFORE_SEND) visible.set(false);
                     turn.end(refused ? AlphaCoreScreenTurn.End.UNAVAILABLE : AlphaCoreScreenTurn.End.FINISHED, "Owned");
                 }, () -> null);
                 client.resetConversationForFork("Earlier");
@@ -939,6 +945,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 if (refused) {
                     assertEquals(expected, requests.get(0).getString("text"));
                     assertEquals("Quoted", requests.get(0).getJSONObject("metadata").getString("quote"));
+                    assertEquals(visible.get(), requests.get(0).getJSONObject("metadata").has("screen"));
                 }
                 var next = new CountDownLatch(1);
                 listener.nextSettled.set(next);
@@ -986,7 +993,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     // spec/app/assistant/composer.md, "Story: Write in the conversation showing"
     @Test
-    public void commandsWithAnImageReachOrdinaryChatOnceWithoutOperatingTheScreen() throws Exception {
+    public void ownedCommandsRequireTheirOfferWhileCommandsWithAnImageReachOrdinaryChatOnce() throws Exception {
         var requests = new CopyOnWriteArrayList<JSONObject>();
         var channel = newTestChannel("Image received", requests);
         var listener = new RecordingListener();
@@ -999,8 +1006,25 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertTrue(channel.open(1, "image-command", Path.of("/tmp/image-command.sock")));
         try (var client = new AlphaOverlayChatClient(app, listener)) {
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            String type = "Type London into the Search cities field";
+            for (var prompt : List.of(type, type + ".", "Please enter London in Search cities field", "Could you type London into the Search cities field",
+                "Would you please enter New  York in the Search cities field", "Press New timer")) {
+                var admitted = new AtomicBoolean(true);
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, admitted::get, () -> false,
+                    turn -> { throw new AssertionError("A retired app cannot receive a control request"); }, () -> null);
+                var done = new CountDownLatch(1);
+                listener.nextSettled.set(done);
+                client.sendPrompt(prompt, null, true, false, (current, reply) -> {
+                    admitted.set(false);
+                    reply.accept(null);
+                }, access);
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of("I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.replies);
+                listener.replies.clear();
+                assertTrue(requests.isEmpty());
+            }
             record Send(String text, boolean home, boolean enabled) {}
-            for (var send : List.of(new Send("Press New timer", false, true), new Send("Press New timer", false, false),
+            for (var send : List.of(new Send(type, false, true), new Send("Press New timer", false, true), new Send("Press New timer", false, false),
                 new Send("Press Apps list", true, true), new Send("Fill Search apps with Calendar", true, true))) {
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> !send.home(), send::home,
                     turn -> { throw new AssertionError("An image cannot authorize a direct action"); }, () -> null);

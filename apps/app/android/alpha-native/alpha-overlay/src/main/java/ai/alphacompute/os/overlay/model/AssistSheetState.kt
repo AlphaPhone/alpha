@@ -272,11 +272,11 @@ internal class OwnerComposerVisit {
  * `/api/chat` replies. Never fabricates tool receipts or fake success answers when offline.
  */
 object AssistSheetReducer {
-    internal enum class SubmissionOrigin { Owner, Launch, ReviewedEmail }
+    internal enum class SubmissionOrigin { Owner, Launch, Choice, ReviewedEmail }
 
     internal sealed interface Submission {
         data class Local(val state: AssistSheetState) : Submission
-        data class Broker(val state: AssistSheetState, val turnId: Int) : Submission
+        data class Broker(val state: AssistSheetState, val turnId: Int, val origin: SubmissionOrigin) : Submission
     }
 
     fun updateComposer(state: AssistSheetState, text: String): AssistSheetState =
@@ -596,8 +596,12 @@ object AssistSheetReducer {
     }
 
     internal fun answersScreenReadLocally(state: AssistSheetState, prompt: String, origin: SubmissionOrigin): Boolean =
-        origin != SubmissionOrigin.ReviewedEmail && AlphaIpcContract.isExplicitScreenRead(prompt) && (origin == SubmissionOrigin.Launch ||
-            state.attachedScreenshots.isEmpty() && state.sharedAttachments.none { it.isNotBlank() })
+        when (origin) {
+            SubmissionOrigin.Choice, SubmissionOrigin.ReviewedEmail -> false
+            SubmissionOrigin.Launch -> AlphaIpcContract.isExplicitScreenRead(prompt)
+            SubmissionOrigin.Owner -> state.attachedScreenshots.isEmpty() && state.sharedAttachments.none { it.isNotBlank() } &&
+                AlphaIpcContract.isExplicitScreenRead(prompt)
+        }
 
     /** Appends a pending user turn (or rewinds/replaces when editing) before invoking `POST /api/chat`. */
     internal fun beginSubmission(
@@ -606,8 +610,12 @@ object AssistSheetReducer {
         origin: SubmissionOrigin = SubmissionOrigin.Owner,
     ): Submission? {
         if (state.screenshotRead != null || state.isSending ||
-            origin == SubmissionOrigin.ReviewedEmail && (!state.canSwitchChat || state.attachSheetOpen)
+            (origin == SubmissionOrigin.ReviewedEmail || origin == SubmissionOrigin.Choice) &&
+                (!state.canSwitchChat || state.attachSheetOpen)
         ) return null
+        if ((origin == SubmissionOrigin.Owner || origin == SubmissionOrigin.Launch) &&
+            AlphaIpcContract.localComposerDraft(rawPrompt) != null
+        ) return Submission.Local(if (state.composerText.isEmpty()) updateComposer(state, rawPrompt) else state)
         val trimmed = rawPrompt.trim()
         val screenshots = state.attachedScreenshots
         if (trimmed.isEmpty() && screenshots.isEmpty()) return null
@@ -677,7 +685,7 @@ object AssistSheetReducer {
             isSending = true,
             statusMessage = null,
         )
-        return Submission.Broker(nextState, nextId)
+        return Submission.Broker(nextState, nextId, origin)
     }
 
     /** Settles a pending turn with a live `/api/chat` response from Alpha Core. */

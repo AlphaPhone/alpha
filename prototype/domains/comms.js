@@ -436,7 +436,7 @@ function renderPhoneTabs(S, activeTab, rightActions = "", offered = false) {
 }
 
 function renderCommsBar(S, opts = {}) {
-  if (!opts.keepComposer && (S.assistantDetent === "Sheet" || S.assistantDetent === "Full")) return "";
+  if (!opts.keepComposer && S.assistantDetent !== "Bar") return "";
   const { placeholder = "Ask Alpha", value = "", inputKey = "comms-dock-query", enterAct = "comms-dock-ask", person = null, customInner = "" } = opts;
   const inner = customInner || `
     <input class="comms-dock-input" type="text" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" value="${esc(value)}" data-input="${esc(inputKey)}" data-enter="${esc(enterAct)}" data-proto-id="comms-dock-input" />

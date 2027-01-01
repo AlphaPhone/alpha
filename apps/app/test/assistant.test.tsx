@@ -28,7 +28,7 @@ import { savedKey, written } from "../src/home/saved.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
 import { answerChoice } from "../src/assistant/assistant.vibe";
-import type { ScreenOperation } from "../src/assistant/screen-control.vibe";
+import { screenReadCommand, screenReadCurrent, screenReadReply, screenShown, type ScreenOperation } from "../src/assistant/screen-control.vibe";
 import { openingReceipt, screenViewIds } from "../src/assistant/views.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
 import { MediaReview } from "../src/assistant/media-review.vibe";
@@ -1160,6 +1160,9 @@ it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assista
   await openOptions();
   const firstMenu = menu();
   const revision = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).context.revision;
+  const noteMenu = screenReadCommand("Which menu is open?", screenShown("notes", revision, false, true, false));
+  if (!noteMenu) throw new Error("Expected a local Notes menu reading");
+  expect(screenReadReply(noteMenu, true)).toBe("Notes options is open.");
   world.ask.holdAfterTools = true;
   world.ask.nextReplyChunks = ["Opening the folder editor."];
   world.ask.nextActions = propose;
@@ -1172,6 +1175,8 @@ it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assista
   await vi.waitFor(() => expect(menu()).toBeUndefined());
   await openOptions();
   expect(menu()).not.toBe(firstMenu);
+  expect(screenReadCurrent(noteMenu)).toBe(false);
+  expect(screenReadReply(noteMenu, true)).not.toContain("Notes options");
   expect((await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).context.revision).toBe(revision);
   await drawn(() => { for (const resolve of world.ask.turns.values()) resolve(); });
   await until(alpha, runtime, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");

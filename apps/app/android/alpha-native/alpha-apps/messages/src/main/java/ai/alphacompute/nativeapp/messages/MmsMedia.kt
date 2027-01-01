@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.WithholdScreen
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -57,6 +58,7 @@ internal fun MmsMedia(media: MessageMedia) {
         var error by remember(media) { mutableStateOf(false) }
         TextButton(onClick = { confirm = true }) { Text("Download MMS") }
         if (confirm) {
+            WithholdScreen()
             AlertDialog(
                 onDismissRequest = { confirm = false },
                 title = { Text("Download multimedia message?") },
@@ -89,6 +91,7 @@ internal fun MmsMedia(media: MessageMedia) {
         } ?: TextButton(onClick = { expanded = part }) { Text(description) }
     }
     expanded?.let { part ->
+        WithholdScreen()
         Dialog(onDismissRequest = { expanded = null }) {
             val bitmap by produceState<Bitmap?>(null, part) {
                 value = withContext(Dispatchers.IO) { loadMmsImage(context, part, 1600) }

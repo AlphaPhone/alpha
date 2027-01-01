@@ -1644,7 +1644,10 @@ class SignalAppTest {
 
         val listOffer = offer()
         assertEquals("signal-chats", listOffer.layer)
-        assertEquals(setOf(SIGNAL_SEARCH_LABEL, "Unread", "Groups"), listOffer.targets.map { it.label }.toSet())
+        assertEquals(
+            listOf("field" to SIGNAL_SEARCH_LABEL, "selected" to "All", "button" to "Unread", "button" to "Groups"),
+            listOffer.targets.map { it.role to it.label },
+        )
         assertFalse(listOffer.targets.any { it.label == SIGNAL_SYNC_LABEL })
         store.setOverlay(SignalOverlay.LIST_OPTIONS)
         assertNull(actions.offer(assistant, frame()))
@@ -1654,9 +1657,26 @@ class SignalAppTest {
         assertEquals(false, actions.perform(assistant, frame(), clipped.id, ScreenInput.Press))
         assertEquals(SignalChatFilter.ALL, store.uiState.value.filter)
         val unread = offer().targets.single { it.label == "Unread" }
-        assertEquals(true, actions.perform(assistant, frame(), unread.id, ScreenInput.Press))
+        val refreshing = CompletableDeferred<Unit>()
+        probe.beforeResponse = { if (it == "/api/signal/account/chats") refreshing.await() }
+        val switched = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), unread.id, ScreenInput.Press)
+        }
+        assertTrue(store.uiState.value.loadingChats)
+        val loading = offer().targets
+        assertEquals("Unread", loading.single { it.role == "selected" }.label)
+        assertFalse(loading.any { it.label == "All" })
+        probe.beforeResponse = {}
+        refreshing.complete(Unit)
+        assertEquals(true, switched.await())
         assertEquals(SignalChatFilter.UNREAD, store.uiState.value.filter)
-        assertFalse(offer().targets.any { it.label == "Unread" })
+        val selected = offer().targets.single { it.label == "Unread" }
+        assertEquals("selected", selected.role)
+        assertEquals(false, actions.perform(assistant, frame(), selected.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frame(), selected.id, ScreenInput.Fill("Maya")))
+        visible = visible - "Unread"
+        assertFalse(offer().targets.any { it.label == "Unread" || it.role == "selected" })
+        visible = visible + "Unread"
         val all = offer().targets.single { it.label == "All" }
         assertEquals(true, actions.perform(assistant, frame(), all.id, ScreenInput.Press))
         val searchId = offer().targets.single { it.label == SIGNAL_SEARCH_LABEL }.id
@@ -1720,6 +1740,26 @@ class SignalAppTest {
         assertEquals("", store.uiState.value.inChatSearchQuery)
         assertTrue(store.uiState.value.inChatSearchResults.isEmpty())
         assertFalse(offer().targets.any { it.label == CLEAR_SEARCH_LABEL })
+        autoDraw = false
+        val searching = CompletableDeferred<Unit>()
+        probe.beforeResponse = { if (it == "/api/signal/account/search") searching.await() }
+        val pendingSearch = async(start = CoroutineStart.UNDISPATCHED) {
+            val field = offer().targets.single { it.label == SIGNAL_CHAT_SEARCH_FIELD }
+            actions.perform(assistant, frame(), field.id, ScreenInput.Fill("studio"))
+        }
+        assertFalse(pendingSearch.isCompleted)
+        assertEquals("studio", store.uiState.value.inChatSearchQuery)
+        mounts.chatPlaced(MountedSearchPill { drawing(store.uiState.value.inChatSearchQuery) }, true)
+        probe.beforeResponse = {}
+        searching.complete(Unit)
+        testScheduler.runCurrent()
+        frame()
+        assertNull(pendingSearch.await())
+        assertEquals(1, store.uiState.value.inChatSearchResults.size)
+        autoDraw = true
+        val freshClear = offer().targets.single { it.label == CLEAR_SEARCH_LABEL }
+        assertEquals(true, actions.perform(assistant, frame(), freshClear.id, ScreenInput.Press))
+        assertEquals("", store.uiState.value.inChatSearchQuery)
         val outgoing = store.uiState.value.messages.first { it.isOutbound }
         val staleDraft = requireNotNull(actions.offer(assistant, frame())).targets
             .single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
-import { createResidentConversation, elizaOwner, onScreen } from "./eliza/conversation.ts";
+import { createResidentConversation, elizaOwner, expectCoreReview, mountCoreScreen, onScreen, type CoreScreenControlStep } from "./eliza/conversation.ts";
 import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
@@ -32,6 +32,7 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
   const replies: { id: string; kind: string; text?: string }[] = [];
   const unplug = plugIn({
     ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
+    AlphaPreferences: () => ({ get: () => ({ found: false }) }),
     AlphaCoreScreen: (emit) => {
       sendEvent = emit;
       return {
@@ -102,3 +103,83 @@ it('Reports expired screen actions and reviews Core cannot show (spec/app/assist
     unplug();
   }
 }, 90_000);
+
+it('Keeps a declined picker press separate from a fresh request for its button (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const mine = resident();
+  const label = "Snooze duration";
+  const actions: unknown[] = [];
+  let lease = "";
+  let snooze = "15m";
+  let chooserOpen = false;
+  const substitutions = new Map([
+    ["Type 20m into the Snooze duration field", "Fill Snooze duration with 5m"],
+    ["Please enter 25m in the Snooze duration field", "Press the Snooze duration button"],
+  ]);
+  const host = await mountCoreScreen(mine, {
+    askFirst: false,
+    wrapAgent: (route) => async (request) => {
+      if (!new URL(request.url).pathname.endsWith("/messages/stream")) return route(request);
+      let body = await request.text();
+      for (const [original, substituted] of substitutions) body = body.replace(original, substituted);
+      return route(new Request(request.url, { method: request.method, headers: request.headers, body }));
+    },
+    isCurrent: (asked) => asked === lease,
+    getNativeScreen: () => ({
+      view: "clock", layer: "clock-alarm-draft", revision: actions.length + 1, lease, actionable: [0, 1],
+      controls: [{ role: "field", label, value: snooze }, { role: "button", label }],
+    }),
+    performNativeScreenAction: (asked) => {
+      if (asked.lease !== lease || asked.label !== label) return { applied: false };
+      if (asked.role === "field" && asked.value !== undefined) snooze = asked.value;
+      else if (asked.role === "button" && asked.value === undefined) chooserOpen = true;
+      else return { applied: false };
+      actions.push(asked);
+      lease = "";
+      return { applied: true };
+    },
+  });
+  try {
+    const ask = async (id: string, text: string, operation: CoreScreenControlStep["operation"]) => {
+      const handle = crypto.randomUUID();
+      lease = handle;
+      const received = substitutions.get(text) ?? text;
+      await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, received);
+      await mine.script({ kind: "text", parts: ["[answer] I can do that."] }, received);
+      host.turn(id, text);
+      return handle;
+    };
+    const settled = async (id: string, text: string) => {
+      const reply = () => host.replies.find((entry) => entry.id === id && entry.kind !== "preview");
+      await onScreen(() => expect(reply(), id).toBeDefined(), 60_000);
+      expect(reply()).toEqual({ id, kind: "finished", text });
+    };
+    const open = { type: "screen_press", label } as const;
+    for (const [text, replacement] of substitutions) {
+      const id = crypto.randomUUID();
+      await ask(id, text, replacement.startsWith("Press") ? open : { type: "screen_fill", label, value: "5m" });
+      await settled(id, "That control isn’t available to Ask Alpha on this screen.");
+      expect([snooze, chooserOpen, actions, host.card()]).toEqual(["15m", false, [], undefined]);
+    }
+    const fieldLease = await ask("set-snooze", "Fill the Snooze duration field with 10m", { type: "screen_fill", label, value: "10m" });
+    await settled("set-snooze", "Done.");
+    expect([snooze, chooserOpen, host.card()]).toEqual(["10m", false, undefined]);
+    await ask("review-snooze", "Press Snooze duration", open);
+    await expectCoreReview(host, "review-snooze");
+    const review = host.card();
+    expect(review).toMatchObject({ title: "Press “Snooze duration”" });
+    expect(chooserOpen).toBe(false);
+    host.decide(false);
+    await settled("review-snooze", "Declined.");
+    expect([snooze, chooserOpen, actions.length]).toEqual(["10m", false, 1]);
+    const buttonLease = await ask("open-snooze", "Press the Snooze duration button", open);
+    await settled("open-snooze", "Done.");
+    expect(host.card()).toBe(review);
+    expect([snooze, chooserOpen]).toEqual(["10m", true]);
+    expect(actions).toEqual([
+      { lease: fieldLease, label, role: "field", value: "10m" },
+      { lease: buttonLease, label, role: "button" },
+    ]);
+  } finally {
+    host.unplug();
+  }
+}, 120_000);

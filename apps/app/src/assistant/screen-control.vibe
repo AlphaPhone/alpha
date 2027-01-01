@@ -6,7 +6,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { type Agent, performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, closedScreenChoice, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, privateScreenMounted, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, closedScreenChoice, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, privateScreenMounted, sameScreenRoot, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -55,6 +55,7 @@ interface ExposedControl {
 interface DomScreenPlace {
   readonly kind: "dom"
   readonly root: Element
+  readonly panel?: NonNullable<SeenScreen["panel"]>
   readonly layer: SeenScreen["layer"]
   readonly tab: SeenScreen["tab"]
   readonly heading: SeenScreen["heading"]
@@ -85,8 +86,8 @@ export interface ScreenVisit {
 const explicitScreenRead = /^(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?$/iu
 const controlQuestion = /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
 const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu
-const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and what (?:is the (?:exact )?label of its (?:text )?field|are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu
-const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/iu
+const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and (?:which fields are on it|what is the (?:exact )?label of its (?:text )?field|what are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu
+const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?[?.!]?$/iu
 const listControls = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu
 const timerPresets = /^(?:please )?(?:(?:which|what) (?:(?:timer )?preset durations|timer presets) (?:can I choose|are available)|(?:list|name) (?:the )?(?:available )?(?:(?:timer )?preset durations|timer presets))(?: here)?[?.!]?$/iu
 const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
@@ -94,13 +95,32 @@ const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the cur
 const readAgenda = /^(?:(?:please )?(?:read|describe) (?:the |my )?(?:home )?agenda card|what does (?:the |my )?(?:home )?agenda card(?: on (?:my |the )?home(?: screen)?)? say)[.!?]?$/iu
 const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)([.!?]*)$/iu
 const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
+const explicitTyping = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field[.!?]*$/isu
+
+function typedField(words: string) {
+  const typed = explicitTyping.exec(words)
+  if (!typed) return undefined
+  const [, value, label] = typed
+  if (value.length > 4_000 || value !== value.trim() || label !== label.trim()
+    || /[\p{Cc}\p{Zl}\p{Zp}"“”]|__ELIZA_(?:SECRET|CONTACT)_/u.test(words)
+    || / in(?:to)? /iu.test(label)
+    || /[.!?]$|\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\b/iu.test(value)) return "unavailable"
+  return { label, value }
+}
 
 function normalLabel(words: string): string {
   return words.trim().replace(/\s+/gu, " ").toLowerCase()
 }
 
-/** Pin a literal press to its offered control. Titles and camera destinations must never fall through to a similar name. */
-export function nativePressTarget(offer: NativeScreenOffer, words: string): ScreenControl | "unavailable" | undefined {
+const nativeTabButtons = [
+  { view: "clock", layers: ["clock-alarms", "clock-timer", "clock-timers", "clock-stopwatch", "clock-world"],
+    labels: ["Alarms", "Timers", "Stopwatch", "World"] },
+  { view: "phone", layers: ["phone-recents", "phone-contacts", "phone-keypad", "phone-voicemail"],
+    labels: ["Recents", "Contacts", "Keypad", "Voicemail"] },
+  { view: "photos", layers: ["photos-all", "photos-albums", "photos-videos"], labels: ["Library", "Albums", "Videos"] },
+]
+
+function nativePressMatch(offer: NativeScreenOffer, words: string): { control: ScreenControl; section: boolean } | "unavailable" | undefined {
   const press = explicitPress.exec(words.trim())
   if (press === null) return undefined
   const names = (name: string) => offer.controls.some((control) => normalLabel(control.label) === name)
@@ -113,20 +133,30 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
     && (offer.layer === "camera-mode" || offer.layer === "camera-photo" || offer.layer === "camera-video")
     && /^switch to (?:front|back) camera$/u.test(requested)
   const choice = chooseScreenControl(offer.controls, requested, false)
-  const pluralTab = named?.[2] === "tab" && choice.kind === "one" && choice.control.role === "tab"
-    && normalLabel(choice.control.label) === requested + "s"
-  if (choice.kind !== "one" || (!pluralTab && normalLabel(choice.control.label) !== requested)) {
-    return named || lens || names(label) || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
-  }
+  const unmatched = named || lens || names(label) || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
+  if (choice.kind !== "one") return unmatched
   const { control } = choice
   const role = control.role === "toggle" ? "button" : control.role
-  if (named && role !== named[2]) return "unavailable"
+  const index = offer.controls.indexOf(control)
+  const section = named?.[2] === "tab" && (role === "tab" || (control.role === "button" && offer.tab === undefined
+    && offer.actionable?.includes(index) === true && !offer.reviewable?.includes(index) && !offer.requiresOwnerReview?.includes(index)
+    && control.value !== "selected" && screenControlRun(control, false) === "ControlRunsNow"
+    && nativeTabButtons.some(({ view, layers, labels }) => view === offer.view && layers.includes(offer.layer) && labels.includes(control.label))))
+  if (named && role !== named[2] && !section) return "unavailable"
+  const target = normalLabel(control.label)
+  if (target !== requested && !(section && target === requested + "s")) return unmatched
   if (control.disabled || offer.controls.some((other) => other !== control && other.role !== "field"
     && normalLabel(other.label) === normalLabel(control.label))) return "unavailable"
   if (control.value === "selected" && (control.role === "tab"
-    || (control.role === "option" && offer.actionable?.includes(offer.controls.indexOf(control)) === false))) return "unavailable"
-  if (lens && (control.role !== "button" || offer.actionable?.includes(offer.controls.indexOf(control)) === false)) return "unavailable"
-  return control
+    || (control.role === "option" && offer.actionable?.includes(index) === false))) return "unavailable"
+  if (lens && (control.role !== "button" || offer.actionable?.includes(index) === false)) return "unavailable"
+  return { control, section }
+}
+
+/** Pin a literal press to its offered control. Titles and camera destinations must never fall through to a similar name. */
+export function nativePressTarget(offer: NativeScreenOffer, words: string): ScreenControl | "unavailable" | undefined {
+  const match = nativePressMatch(offer, words)
+  return match === "unavailable" ? match : match?.control
 }
 
 /** Bind a whole named command to its offered control and the owner's literal, leaving conversational requests to the resident. */
@@ -135,19 +165,38 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   if (press === "unavailable") return press
   if (press !== undefined) return { type: "screen_press", label: press.label }
   const command = words.trimStart()
+  const typed = typedField(command)
+  if (typed === "unavailable") return typed
+  if (typed) {
+    const choice = chooseScreenControl(offer.controls, typed.label, true)
+    if (choice.kind !== "one") return "unavailable"
+    const field = choice.control
+    const search = /^search$/iu.test(typed.label) && /^search(?: |$)/iu.test(field.label)
+      && offer.controls.filter((control) => control.role === "field" && /\bsearch\b/iu.test(control.label)).length === 1
+    if (field.role !== "field" || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false
+      || (!search && field.label.toLowerCase() !== typed.label.toLowerCase())
+      || offer.controls.some((other) => other !== field && other.role === "field"
+        && other.label.toLowerCase() === field.label.toLowerCase())) return "unavailable"
+    return { type: "screen_fill", label: field.label, value: typed.value }
+  }
   const body = explicitFill.exec(command)?.[1]
   let request = command
   if (body !== undefined) {
-    const fields = (lead: string) => offer.controls.filter(({ role, label }) => {
-      const prefix = `${lead}${label} with `
-      return role === "field" && body.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+    const qualified = /^(?:the|my|this) /iu.exec(body)?.[0]
+    const fields = (lead: string) => offer.controls.flatMap((control) => {
+      const end = lead.length + control.label.length
+      if (body.slice(lead.length, end).toLowerCase() !== control.label.toLowerCase()) return []
+      if (control.role === "button" && offer.controls.some((other) => other.role === "field" && other.label === control.label)) return []
+      const connector = /^( field)? with /iu.exec(body.slice(end))
+      return connector ? [{ control, start: end + connector[0].length, suffix: !!connector[1], lead }] : []
     })
-    const literal = fields("")
-    const lead = literal.length === 0 ? /^(?:the|my|this) /iu.exec(body)?.[0] : undefined
-    const [field, other] = lead === undefined ? literal : fields(lead)
-    if (!field) return undefined
-    if (other || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false) return "unavailable"
-    request = `Fill ${field.label}${body.slice((lead?.length ?? 0) + field.label.length)}`
+    const matches = [...fields(""), ...(qualified ? fields(qualified) : [])]
+    const match = matches.find(({ suffix }) => !suffix) ?? matches[0]
+    if (!match) return / field with /iu.test(body) ? "unavailable" : undefined
+    const { control: field, start, lead, suffix } = match
+    if (field.role !== "field" || field.disabled || offer.actionable?.includes(offer.controls.indexOf(field)) === false
+      || matches.some((other) => other.start !== start || (other !== match && other.lead === lead && other.suffix === suffix))) return "unavailable"
+    request = `Fill ${field.label} with ${body.slice(start)}`
   }
   const fill = literalScreenFill(offer.controls, request)
   if (fill === undefined) return body === undefined ? undefined : "unavailable"
@@ -184,17 +233,34 @@ function controlsForPress(seen: SeenScreen, press: string | undefined): readonly
 function requestedControl(seen: SeenScreen, words: string, press: string | undefined): SeenControl | undefined {
   if (seen.partial) return undefined
   const fill = press === undefined ? explicitFill.exec(words.trim())?.[1] : undefined
-  if (press === undefined && fill === undefined) return undefined
-  const requested = normalLabel(press ?? fill ?? "")
-  const names = (label: string) => press !== undefined ? requested === normalLabel(label) : requested.startsWith(`${normalLabel(label)} with `)
-  const [match, ambiguous] = seen.controls.filter(({ control, sharedLabel }) => (control.role === "field") === (fill !== undefined)
+  const typed = press === undefined && fill === undefined ? typedField(words.trimStart()) : undefined
+  if (typed === "unavailable" || (press === undefined && fill === undefined && !typed)) return undefined
+  const requested = normalLabel(press ?? fill ?? typed?.label ?? "")
+  const names = (label: string) => fill === undefined ? requested === normalLabel(label) : requested.startsWith(`${normalLabel(label)} with `)
+  const [match, ambiguous] = seen.controls.filter(({ control, sharedLabel }) => (control.role === "field") === (press === undefined)
     && (names(control.label) || sharedLabel !== undefined && names(sharedLabel)))
   return match !== undefined && ambiguous === undefined && match.near && !match.control.disabled
     ? match : undefined
 }
 
 type ScreenList = { readonly role: "field" | "button" | "preset" | "control"; readonly enabledOnly: boolean }
-type ScreenFocus = "screen" | "tab" | "sections" | "agenda" | ScreenList
+type PublicFocus = "screen" | "tab" | "menu" | ScreenList
+type ScreenFocus = PublicFocus | "sections" | "agenda"
+
+const menuNames = new Map<string, readonly string[]>([
+  ["home", ["Home menu"]], ["browser", ["Browser menu"]], ["clock", ["Clock options", "City options"]],
+  ["files", ["Files tools", "File actions"]], ["inbox", ["Mail options", "Message actions"]],
+  ["notes", ["Notes options", "Note actions"]], ["photos", ["Photos tools", "Photo actions"]],
+  ["reminders", ["Sort and filter"]], ["slack", ["Slack options", "Conversation options"]],
+  ["telegram", ["Telegram options", "Chat options"]], ["signal", ["Signal options"]], ["messages", ["Message actions"]],
+])
+
+function publicMenu(view: string, place: DomScreenPlace, title: string | undefined): boolean {
+  if (!title || !menuNames.get(view)?.includes(title)) return false
+  const root = place.panel?.element ?? place.root
+  return root.matches('[role="menu"],[data-alpha-menu-dialog]')
+    || (view === "browser" && root.matches('[role="dialog"][aria-label="Browser menu"][data-state="open"]'))
+}
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
   readonly kind: "describe"
@@ -210,7 +276,8 @@ function hasScreenWords(description: ScreenDescription): boolean {
 }
 
 /** Whole questions that the mounted screen can answer without enrolling for device actions. */
-export function publicScreenFocus(request: string, view: string | undefined): ScreenList | "screen" | "tab" | undefined {
+export function publicScreenFocus(request: string, view: string | undefined): PublicFocus | undefined {
+  if (/^(?:which|what) menu is (?:open|visible|in front)(?: right now)?[?.!]?$/iu.test(request)) return "menu"
   if (/^(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:here|right now))?[?.!]?$/iu.test(request)) return "tab"
   if ((view === undefined || view === "clock") && timerPresets.test(request)) return { role: "preset", enabledOnly: true }
   if (editableFields.test(request)) return { role: "field", enabledOnly: true }
@@ -236,15 +303,16 @@ export function screenReadCommand(words: string, captured: CapturedScreen | unde
   else if (listSections.test(request) || (pair && !listNotes)) focus = "sections"
   else if (!listNotes && direct === undefined) return undefined
   if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
-  if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
+  if (captured === undefined || (focus !== "menu" && !hasScreenWords(captured.description))) return { kind: "unavailable" }
   if (focus === "agenda" && (captured.description.view !== "home" || captured.description.layer !== undefined)) return { kind: "unavailable" }
   if (captured.place?.kind !== "dom") return undefined
+  if (focus === "menu" && !publicMenu(captured.description.view, captured.place, captured.place.layer)) return { kind: "unavailable" }
   return { kind: "describe", focus, view: captured.description.view, revision: captured.description.revision, place: captured.place,
     subviews: screenSubviews(captured.place.root) }
 }
 
 function sameScreenPlace(seen: SeenScreen | undefined, place: DomScreenPlace): seen is SeenScreen {
-  return seen !== undefined && seen.root === place.root && seen.layer === place.layer && seen.tab === place.tab && seen.heading === place.heading
+  return seen !== undefined && sameScreenRoot(seen, place) && seen.layer === place.layer && seen.tab === place.tab && seen.heading === place.heading
     && (place.layerVisit === undefined || place.layerVisit === layerVisit(place.root))
 }
 
@@ -252,6 +320,7 @@ function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): See
   const page = frontDocument()
   const seen = page === undefined ? undefined : seeScreen(page)
   if (!sameScreenPlace(seen, read.place)) return undefined
+  if (read.focus === "menu" && !publicMenu(read.view, read.place, seen.panelTitle)) return undefined
   const subviews = screenSubviews(read.place.root)
   return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
     ? forAssistant(seen) : undefined
@@ -449,7 +518,12 @@ export function screenReadReply(read: ScreenRead, allowed: boolean): string {
   const unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
   if (read.kind === "unavailable" || !allowed) return unavailable
   const seen = currentScreenRead(read)
-  if (seen === undefined || (!seen.controls.length && !seen.text.trim())) return unavailable
+  if (seen === undefined) return unavailable
+  if (read.focus === "menu") {
+    const partial = describeScreen(seen, read.view, read.revision).truncated
+    return `${seen.panelTitle} is open.${partial ? " Some screen content was omitted." : ""}`
+  }
+  if (!seen.controls.length && !seen.text.trim()) return unavailable
   const heading = read.view === "home" ? "Home" : parseView(read.view)
   if (typeof read.focus === "object") return screenListReply(read.focus, seen, read.view, read.revision, heading)
   const description = describeScreen(seen, read.view, read.revision)
@@ -583,7 +657,7 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
     const controlVisit = screenControlVisit(element)
     if (controlVisit !== false) exposed.set(element, { control, controlVisit, subviews: controlSubviews(element), choiceOwner: choice?.owner })
   }
-  return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
+  return { description, place: { kind: "dom", root, ...(seen.panel && { panel: seen.panel }), layer, tab, heading, exposed, layerVisit: open,
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
 
@@ -624,11 +698,14 @@ const publicNativeChoices: readonly {
 ]
 
 /** Describes the app's admitted native controls and public selections without sending Android action handles, leases or field values. */
-export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
+export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean, ownerWords?: string): CapturedScreen | undefined {
   if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view, offer.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  const press = ownerWords === undefined ? undefined : nativePressMatch(offer, ownerWords)
+  const section = press !== "unavailable" && press?.section ? press.control : undefined
   const choices = publicNativeChoices.filter((choice) => choice.view === view && choice.layer === offer.layer)
   const controls = offer.controls.map((seen) => {
     const { value, ...control } = seen
+    if (seen === section && control.role === "button") return { ...control, role: "tab" as const }
     if (control.role === "tab" && control.label === offer.tab && value === "selected") return seen
     const choice = choices.some(({ role, labels }) => role === control.role && (labels === undefined || labels.has(control.label)))
     const state = control.role === "toggle" ? value === "on" || value === "off" : value === "selected"

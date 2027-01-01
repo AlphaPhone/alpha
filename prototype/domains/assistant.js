@@ -598,8 +598,8 @@ function renderVoiceWaveform(V) {
 
 function nativeFill(text) {
   if (!P.nativeSuite) return;
-  const command = text.trimStart();
-  const prefix = /^(?:please )?fill (?:message alpha(?: on the ask alpha sheet)?|((?:message alpha|voice prompt|search messages) in the assistant app)) with(?!\p{L})/iu.exec(command);
+  const command = P.screenCommandWords(text.trimStart());
+  const prefix = /^fill (?:message alpha(?: on the ask alpha sheet)?|((?:message alpha|voice prompt|search messages) in the assistant app)) with(?!\p{L})/iu.exec(command);
   if (!prefix) return;
   const end = prefix[0].length;
   return { app: Boolean(prefix[1]), literal: command[end] === " " ? command.slice(end + 1) : "" };
@@ -667,15 +667,16 @@ function talkCurrent(S) {
 function sendVoiceTurn(S) {
   const V = S.voice;
   if (!talkCurrent(S) || V.phase !== "listening" || V.micMuted || !V.interimUser.trim()) return false;
-  if (V.draftOnly) {
+  const local = nativeFill(V.interimUser);
+  if (V.draftOnly || (S.scenario === "split-sheet" && local && !local.app)) {
     stopTalk(S);
     if (!S.assistant.draftText && !S.assistant.attachments.length) {
-      S.assistant.draftText = V.interimUser.trim();
+      S.assistant.draftText = local ? V.interimUser : V.interimUser.trim();
       S.assistantDetent = "Sheet";
     }
     return;
   }
-  if (S.scenario !== "split-sheet" && nativeFill(V.interimUser)) {
+  if (S.scenario !== "split-sheet" && local) {
     V.interimUser = "";
     return;
   }
@@ -1628,6 +1629,8 @@ P.registerDomain("assistant", {
       if (A.mailShareDialog || !agentReady(S) || turnBusy(A) || S.voice.active || S.dictation.active) return false;
       const fill = nativeFill(A.draftText);
       if (fill) return fillComposer(S, el, fill);
+      const browser = P.nativeSuite && S.view === "Browser" ? P.browserDraft(A.draftText || "") : undefined;
+      if (browser === null || browser && (A.attachments.length || A.quotedMessage || A.editingMessageId)) return false;
       const text = (A.draftText || "").trim();
       if (!text && A.attachments.length === 0) return false;
       const mail = A.attachments.find((a) => a.kind === "mail");
@@ -1657,7 +1660,7 @@ P.registerDomain("assistant", {
       const userMsg = {
         id: `m-${Date.now()}`,
         role: "user",
-        text: text || "Shared attachments",
+        text: browser ? "Fill " + browser.label : text || "Shared attachments",
         time: "Now",
         quote: A.quotedMessage ? { ...A.quotedMessage } : undefined,
         attachments: A.attachments.length ? A.attachments.map(({ id, kind, label }) => ({ id, kind, label })) : undefined,
@@ -1670,7 +1673,7 @@ P.registerDomain("assistant", {
       if (S.assistantDetent === "Typing") S.assistantDetent = "Sheet";
 
       // Ask peer domains first, then fall back to built-in assistant commands
-      const peerRes = ctx.findReply(text);
+      const peerRes = ctx.findReply(browser ? "Fill " + browser.label + " with " + browser.value : text);
       const replyObj = peerRes !== undefined
         ? (typeof peerRes === "string" ? { text: peerRes } : peerRes)
         : builtInAssistantReply(S, text, ctx);

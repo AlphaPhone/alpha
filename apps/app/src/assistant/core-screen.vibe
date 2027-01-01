@@ -129,7 +129,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const offer = try getNativeScreen()
   if (offer === undefined) return { kind: "unavailable" } as const
   const current = async () => (await port.current({ id: input.id, lease: offer.lease })).current === true
-  const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true)
+  const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true, input.text)
   const visit = screenVisit(captured, input.text)
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
   const observation = try decodeObservation({

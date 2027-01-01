@@ -1116,8 +1116,13 @@ type LiveWindow = NonNullable<Awaited<ReturnType<typeof liveWindow>>>;
 const alarms = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No alarms") && has("New alarm") && has("World");
 const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has("New alarm") && has("World")
   && labels.filter((text) => /^\d{1,2}:\d{2}$/u.test(text)).join(",") === "8:30,9:45"
-  && labels.filter((text) => text === "Alarm options").length === 2
+  && labels.filter((text) => text.startsWith("Alarm options")).join(",") === "Alarm options in row 1,Alarm options in row 2"
   && has("Orchard") && has("Meadow") && !has("Brook");
+const readSavedAlarms: LiveStep = {
+  prompt: "What controls are visible", after: savedAlarms,
+  reply: /^Alarms\s+Visible controls include (?:Alarms, )?Timers, Stopwatch, World, New alarm, Edit alarm in row 1, Edit alarm in row 2, Alarm options in row 1, Alarm options in row 2\.$/u,
+};
+const alarmMenu: Matches = ({ has, fields }) => !fields.length && has("Edit") && has("Delete") && !has("Dismiss missed alarm");
 const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel") && has("This alarm will stay off.")
   && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
@@ -1183,6 +1188,32 @@ const previewFolder: Matches = ({ has, fields, labels, rowAboveDock }) => !field
 const previewPage = (page: 1 | 2): Matches => ({ has, fields }) => !fields.length && has(samplePdf) && !has(sampleImage)
   && has("Close preview") && has("File actions") && has("Page " + page + " of 2") && !has("Page " + (3 - page) + " of 2")
   && has("Previous page") && has("Next page") && !has("Details") && !has("Location");
+const imagePreview: Matches = ({ has, labels, fields }) => !fields.length && has("Close preview") && has("File actions")
+  && ![samplePdf, "Next page", "Previous page", "Details", "Location"].some(has)
+  && labels.filter((label) => label === sampleImage).length === 2;
+const readPreviews: LiveStep = {
+  prompt: "What controls are available", after: previewFolder,
+  reply: /^Files\s+Visible controls include (?:Files options, Parent folder|Parent folder, Files options), Internal storage, Open PDF in position 1, Open image in position 2\.$/u,
+};
+const openImage: LiveStep = { prompt: "Press Open image in position 2", reply: /^Done\.$/u, after: imagePreview };
+const closeImage: LiveStep = { prompt: "Tap Close preview", reply: /^Done\.$/u, after: previewFolder };
+const openPdf: LiveStep = { prompt: "Press Open PDF in position 1", reply: /^Done\.$/u, after: previewPage(1) };
+const nextPage: LiveStep = { prompt: "Press Next page", reply: /^Done\.$/u, after: previewPage(2) };
+const closePdf: LiveStep = { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder };
+
+function previewDetails(kind: "Image" | "PDF"): LiveStep[] {
+  const image = kind === "Image";
+  const details: Matches = ({ has }) => [image ? sampleImage : samplePdf, "Type", kind, "Location",
+    "Internal storage › AlphaPreviews5594", "Close"].every(has) && !has(image ? samplePdf : sampleImage) && !has("Preview");
+  return [
+    { prompt: "Press File actions", reply: /^Done\.$/u,
+      after: ({ has }) => has("Details") && has("Open in another app") && has("Share") && !has("Location") },
+    { prompt: "Press Details", reply: /^Done\.$/u, after: details },
+    { prompt: "What controls are visible right now", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
+      after: details },
+    { prompt: "Press Close", reply: /^Done\.$/u, after: image ? imagePreview : previewPage(2) },
+  ];
+}
 
 function readFolders(prompt: string, ready: Matches) {
   return (before: LiveWindow): LiveStep => {
@@ -1200,6 +1231,9 @@ function readFolders(prompt: string, ready: Matches) {
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close video") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
+const albumRows = ({ labels }: LiveWindow) => [...new Set(labels.filter((name) => /^Row(?:0[1-9]|1[0-8])$/u.test(name)))];
+const allAlbums: Matches = (ui) => ui.has("Albums") && !ui.has("Back to albums") && albumRows(ui).length === 18;
+const albumButtons = Array.from({ length: 18 }, (_, index) => "Open album in position " + (index + 1));
 const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
 
 function contactFields({ has, contactViewport, fields }: LiveWindow) {
@@ -1237,11 +1271,18 @@ function readContactTypes(work: boolean) {
 }
 const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No cities") && has("Add city");
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
-const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
+const searchedCity = (city: string) => ({ has, field }: LiveWindow) =>
+  has("Close add city") && field?.text === city && has("Clear search") && has(city);
+const london = searchedCity("London");
 type Matches = (ui: LiveWindow) => boolean;
 type LiveStep = { readonly prompt: string; readonly after: Matches; readonly reply: RegExp; readonly privateDraft?: string; readonly shownPrompt?: string; readonly review?: DraftReview };
 type LiveInstruction = LiveStep | ((ui: LiveWindow) => LiveStep);
 type LiveJourney = { readonly id: string; readonly app: LiveApp; readonly criterion: string; readonly initial: Matches; readonly steps: readonly LiveInstruction[] };
+
+const pinnedLondon: Matches = ({ has, fields, labels }) => fields.length === 0 && has("Add city") && !has("No cities")
+  && !has("Close add city") && !has("Clear search") && has("London")
+  && labels.filter((label) => label.endsWith(" options")).join() === "London options";
+const cityOptions: Matches = ({ has, fields }) => fields.length === 0 && has("Remove") && !has("Add city") && !has("Close add city");
 
 const clockSteps = [
   { prompt: "What controls are visible", after: alarms, reply: /^Alarms\s+Visible controls include (?=.*World)(?=.*Timers)(?=.*Stopwatch)(?=.*New alarm)/ },
@@ -1987,25 +2028,23 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-files-preview", app: "Files", initial: previewFolder,
     criterion: "Ask Alpha opens the PDF and image by position, checks Details privately and cancels a reviewed rename on the same PDF page",
     steps: [
-      { prompt: "What controls are available", after: previewFolder,
-        reply: /^Files\s+Visible controls include (?:Files options, Parent folder|Parent folder, Files options), Internal storage, Open PDF in position 1, Open image in position 2\.$/u },
-      { prompt: "Press Open PDF in position 1", reply: /^Done\.$/u, after: previewPage(1) },
-      { prompt: "Press Next page", reply: /^Done\.$/u, after: previewPage(2) },
-      { prompt: "Press File actions", reply: /^Done\.$/u,
-        after: ({ has }) => has("Details") && has("Open in another app") && has("Share") && !has("Location") },
-      { prompt: "Press Details", reply: /^Done\.$/u, after: ({ has }) =>
-        [samplePdf, "Type", "PDF", "Location", "Internal storage › AlphaPreviews5594", "Close"].every(has) && !has(sampleImage) },
-      { prompt: "What controls are visible right now", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
-        after: ({ has }) => has(samplePdf) && has("Location") && has("Close") && !has("Preview") },
-      { prompt: "Press Close", reply: /^Done\.$/u, after: previewPage(2) },
+      readPreviews, openPdf, nextPage, ...previewDetails("PDF"),
       { prompt: "Tap File actions", reply: /^Done\.$/u, after: ({ has }) => has("Rename") && has("Details") && !has("Location") },
       { prompt: "Press Rename", shownPrompt: "Press Rename", reply: /^Done\.$/u, after: renameDraft(samplePdf),
         review: { title: "Press “Rename”", detail: "Files\n\nThis opens the “Rename” dialog. Only you can confirm the change." } },
       ...renameAndCancel(samplePdf, previewPage(2)),
-      { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder },
-      { prompt: "Press Open image in position 2", reply: /^Done\.$/u, after: ({ has, labels }) => has("Close preview") && has("File actions")
-        && !has(samplePdf) && !has("Next page") && labels.filter((label) => label === sampleImage).length === 2 },
-      { prompt: "Tap Close preview", reply: /^Done\.$/u, after: previewFolder },
+      closePdf, openImage, closeImage,
+    ],
+  },
+  {
+    id: "live-files-media", app: "Files", initial: previewFolder,
+    criterion: "Ask Alpha identifies image controls, returns from Details to the same image and turns a PDF page in both directions",
+    steps: [
+      readPreviews, openImage,
+      { prompt: "What controls are visible", after: imagePreview, reply: /^File preview\s+Visible controls include Close preview, File actions\.$/u },
+      ...previewDetails("Image"), closeImage, openPdf, nextPage,
+      { prompt: "Press Previous page", reply: /^Done\.$/u, after: previewPage(1) },
+      closePdf,
     ],
   },
   {
@@ -2090,9 +2129,9 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-assistant-threads", app: "Assistant", criterion: "Ask Alpha opens and identifies Threads, then returns to the empty composer",
     initial: assistantChat,
     steps: [
-      { prompt: "Press Threads", reply: /^Done\.$/, after: threads },
+      { prompt: "Please tap Threads", reply: /^Done\.$/, after: threads },
       { prompt: "Which panel is open", reply: /^The Assistant app is showing Threads\. Visible controls include (?=.*Close threads)(?=.*New)/u, after: threads },
-      { prompt: "Press Close threads", reply: /^Done\.$/, after: assistantChat },
+      { prompt: "Click Close threads", reply: /^Done\.$/, after: assistantChat },
     ],
   },
   {
@@ -2115,6 +2154,8 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press 2", reply: /^Done\.$/u, after: keypad(true) },
       { prompt: "Press Backspace", reply: /^Done\.$/u, after: keypad(false) },
       { prompt: "Press Recents", reply: /^Done\.$/u, after: emptyRecents },
+      { prompt: "Tap the Keypad tab", reply: /^Done\.$/u, after: keypad(false) },
+      { prompt: "Tap the Recents tab", reply: /^Done\.$/u, after: emptyRecents },
     ],
   },
   {
@@ -2143,7 +2184,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "What controls are visible", after: blankBrowser,
         reply: /^Browser home\s+Visible controls include (?=.*Edit address)(?=.*Search Google or type a URL)/u },
       { prompt: "Tap the Edit address button.", shownPrompt: "Press Edit address", after: addressDraft(""), reply: /^Done\.$/u },
-      { prompt: "Please fill the Address with orchid.invalid", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
+      { prompt: "Could you please type orchid.invalid into the Address field?", privateDraft: "orchid.invalid", shownPrompt: "Fill Address",
         after: addressDraft("orchid.invalid"), reply: /^Done\.$/u },
       { prompt: "What controls are available", after: addressDraft("orchid.invalid"),
         reply: /^Edit address\s+Visible controls include (?=(?:[^,]+, )*Address[,.])(?=.*Clear address)(?=.*Cancel editing)(?![\s\S]*orchid)/iu },
@@ -2153,11 +2194,13 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha reads Bookmarks and History, omits owner-only actions and returns to the blank tab",
+    id: "live-browser-library", app: "Browser", criterion: "Ask Alpha identifies the open menu, retires it in Library, reads Bookmarks and History and returns to the blank tab",
     initial: singleBlankTab,
     steps: [
       { prompt: "Press Menu", reply: /^Done\.$/, after: ({ has }) => has("Close menu") && has("Library") },
+      { prompt: "Which menu is open?", reply: /^Browser menu is open\.$/u, after: ({ has }) => has("Close menu") && has("Library") },
       { prompt: "Press Library", reply: /^Done\.$/, after: emptyLibrary("Bookmarks") },
+      { prompt: "What menu is in front?", reply: /^I can’t tell which menu is open here\.$/u, after: emptyLibrary("Bookmarks") },
       { prompt: "What controls are visible", after: emptyLibrary("Bookmarks"),
         reply: /^Bookmarks\s+Visible controls include Back to page, Bookmarks, History\.$/u },
       { prompt: "Press History", reply: /^Done\.$/, after: emptyLibrary("History") },
@@ -2209,13 +2252,23 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-clock-edit", app: "Clock", initial: savedAlarms,
     criterion: "Ask Alpha identifies two saved alarms by position, opens the second, edits its label after review and cancels without changing either alarm",
     steps: [
-      { prompt: "What controls are visible", after: savedAlarms,
-        reply: /^Alarms\s+Visible controls include (?:Alarms, )?Timers, Stopwatch, World, New alarm, Edit alarm in row 1, Edit alarm in row 2\.$/u },
+      readSavedAlarms,
       { prompt: "Press Edit alarm in row 2", reply: /^Done\.$/u, after: secondAlarm("Meadow") },
       { prompt: "Fill Alarm label with Brook", reply: /^Filled the alarm draft\.$/u, after: secondAlarm("Brook"),
         review: { title: "Fill “Alarm label”", detail: "Brook\n\nClock\n\nThis edits “Alarm label” in the open draft. It won’t save it." } },
       { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after: savedAlarms,
         review: { title: "Press “Cancel”", detail: "Clock\n\nCancel can discard unsaved changes to the current alarm draft." } },
+    ],
+  },
+  {
+    id: "live-clock-alarm-options", app: "Clock", initial: savedAlarms,
+    criterion: "Ask Alpha opens the second alarm’s options, offers only Edit and checks the matching disabled alarm in its unsaved editor",
+    steps: [
+      readSavedAlarms,
+      { prompt: "Press Alarm options in row 2", reply: /^Done\.$/u, after: alarmMenu },
+      { prompt: "Which menu is open?", reply: /^Alarm options is open\.$/u, after: alarmMenu },
+      { prompt: "What controls are available", reply: /^Alarm options\s+Visible controls include Edit\.$/u, after: alarmMenu },
+      { prompt: "Press Edit", reply: /^Done\.$/u, after: secondAlarm("Meadow") },
     ],
   },
   {
@@ -2244,16 +2297,29 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Mute alarm sound", reply: /^Done\.$/u, after: lowerAlarm("15m", false, true) },
     ],
   },
-  { id: "live-clock-city", app: "Clock", initial: alarms, steps: clockSteps,
-    criterion: "Ask Alpha reads Clock, opens World and Add city, identifies the panel and field, and fills Search cities with London without adding a city" },
+  {
+    id: "live-clock-city", app: "Clock", initial: alarms,
+    criterion: "Ask Alpha opens Add city, identifies Search cities and switches the search from London to Tokyo and back without adding a city",
+    steps: [...clockSteps,
+      { prompt: "Type Tokyo into the Search cities field", after: searchedCity("Tokyo"), reply: /^Done\.$/ },
+      { prompt: "Could you please enter London in the Search cities field", after: london, reply: /^Done\.$/ },
+    ],
+  },
   {
     id: "live-clock-pin", app: "Clock", initial: alarms,
-    criterion: "Ask Alpha presses the first London result on an empty test clock and verifies the new World card",
+    criterion: "Ask Alpha pins London and opens its options by position without sharing the city or offering Remove",
     steps: [...clockSteps, {
       prompt: "Press Add city in result position 1", reply: /^Done\.$/,
-      after: ({ has, fields, labels }) => fields.length === 0 && has("Add city") && !has("No cities")
-        && !has("Close add city") && !has("Clear search") && has("London")
-        && labels.filter((label) => label.endsWith(" options")).join() === "London options",
+      after: pinnedLondon,
+    }, {
+      prompt: "List visible controls", after: pinnedLondon,
+      reply: /^(?![\s\S]*(?:London|Remove))(?=[\s\S]*\bCity options in position 1\b)/u,
+    }, {
+      prompt: "Press City options in position 1", after: cityOptions, reply: /^Done\.$/u,
+    }, {
+      prompt: "Which panel is open", after: cityOptions, reply: /^City options$/u,
+    }, {
+      prompt: "What menu is in front?", after: cityOptions, reply: /^City options is open\.$/u,
     }],
   },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
@@ -2475,6 +2541,22 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-photos-albums", app: "Photos", criterion: "Ask Alpha switches an empty library to Albums",
     initial: ({ has }) => has("No photos") && has("Albums") && has("Library") && !has("No albums"),
     steps: [{ prompt: "Press Albums", reply: /^Done\.$/, after: ({ has }) => has("No albums") && has("Library") && !has("No photos") }],
+  },
+  {
+    id: "live-photos-dense", app: "Photos", criterion: "Ask Alpha lists 18 visible albums by position and opens the seventeenth",
+    initial: ({ has }) => has("Albums") && has("Library") && has("Tile01.png") && has("Tile18.png"),
+    steps: [
+      { prompt: "Press Albums", reply: /^Done\.$/u, after: allAlbums },
+      { prompt: "What controls are visible", after: allAlbums,
+        reply: new RegExp("^Albums\\s+Visible controls include Photos tools, Library, Videos, " + albumButtons.join(", ") + "\\.$", "u") },
+      (before) => {
+        const name = albumRows(before)[16];
+        if (!name || !allAlbums(before)) throw new LivePrerequisite("Show all 18 test albums above the Ask Alpha bar.");
+        return { prompt: "Press Open album in position 17", reply: /^Done\.$/u,
+          after: ({ has }) => has("Back to albums") && has(name) && has("Tile" + name.slice(3) + ".png") };
+      },
+      { prompt: "Press Back to albums", reply: /^Done\.$/u, after: allAlbums },
+    ],
   },
 ];
 

@@ -1723,6 +1723,7 @@ class AssistantStateTest {
                     session: ResidentSession?, prompt: String, threadId: String?,
                     images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
                     attachments: List<String>, route: ConversationRoute,
+                    replyChoice: Boolean,
                     calendarRequest: (String) -> ai.alphacompute.nativeapp.common.ipc.CalendarSubmission?,
                     admitDestination: (String?) -> Boolean,
                 ): AssistantAgentReply {
@@ -1846,6 +1847,7 @@ class AssistantStateTest {
                 images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
                 attachments: List<String>,
                 route: ConversationRoute,
+                replyChoice: Boolean,
                 calendarRequest: (String) -> ai.alphacompute.nativeapp.common.ipc.CalendarSubmission?,
                 admitDestination: (String?) -> Boolean,
             ): AssistantAgentReply {

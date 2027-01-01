@@ -824,7 +824,8 @@ class TelegramAppTest {
         val list = MountedSearchPill { drawing(store.uiState.value.searchQuery) }
         val chat = MountedSearchPill { drawing(store.uiState.value.inChatSearchQuery) }
         var messageVisit: Long? = null
-        fun current() = frameCache.frame(store.uiState.value, messageVisit = messageVisit)
+        var visibleFilters = emptySet<String>()
+        fun current() = frameCache.frame(store.uiState.value, messageVisit = messageVisit, visibleFilters = visibleFilters)
         val actions = ScreenActions<Any, TelegramScreenFrame> { frame ->
             store.telegramScreenSurface(frame) { matches -> current()?.let(matches) }
         }
@@ -909,7 +910,35 @@ class TelegramAppTest {
         assertNull(clearing.await())
         assertEquals("Later", store.uiState.value.searchQuery)
         act(CLEAR_SEARCH_LABEL)
+        visibleFilters = setOf("All", "Unread")
+        val selected = offered().single { it.role == "selected" }
+        assertEquals("All", selected.label)
+        assertFalse(offered().any { it.label == "Archived" })
+        assertEquals(false, actions.perform(assistant, current(), selected.id, ScreenInput.Press))
+        val unread = offered().single { it.label == "Unread" }
+        visibleFilters -= "Unread"
+        assertEquals(false, actions.perform(assistant, current(), unread.id, ScreenInput.Press))
+        assertEquals(TelegramChatFilter.ALL, store.uiState.value.filter)
+        visibleFilters += "Unread"
+        act("Unread")
+        assertEquals(TelegramChatFilter.UNREAD, store.uiState.value.filter)
+        assertEquals("Unread", offered().single { it.role == "selected" }.label)
+        val all = offered().single { it.label == "All" }
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.chatsGate = gate
+        val switchBack = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, current(), all.id, ScreenInput.Press)
+        }
+        assertFalse(switchBack.isCompleted)
+        visibleFilters -= "All"
+        probe.chatsGate = null
+        gate.complete(Unit)
+        assertNull(switchBack.await())
+        assertEquals(TelegramChatFilter.ALL, store.uiState.value.filter)
+        assertFalse(offered().any { it.role == "selected" })
+        visibleFilters += "All"
         act(TELEGRAM_NEW_CHAT_LABEL)
+        assertFalse(offered().any { it.label in visibleFilters })
         assertFalse(store.uiState.value.needsSecureWindow())
         act(TELEGRAM_USERNAME_LABEL, ScreenInput.Fill("@synthetic"))
         assertEquals("@synthetic", store.uiState.value.newChatUsername)

@@ -359,18 +359,54 @@ class ClockLogicTest {
     }
 
     // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    // spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded"
     @Test
     fun editingAnAlarmRetiresItsSnooze() {
         val persistence = InMemoryClockPersistence()
         val store = ClockStore(persistence, RecordingScheduler())
         val alarm = requireNotNull(store.createAlarmDirectly(6, 30))
+        requireNotNull(store.createAlarmDirectly(10, 30))
+        val first = setOf("Edit alarm in row 1", "Alarm options in row 1")
+        val second = setOf("Edit alarm in row 2", "Alarm options in row 2")
+        val rows = first + second
+        fun offered(clock: ClockStore, labels: Set<String> = rows): Set<String>? {
+            val frames = ClockScreenFrames { labels.associateWith { it } }
+            val state = clock.uiState.value
+            frames.rendered(state)
+            val actions = ScreenActions<Any, ClockScreenFrame> { clock.clockScreenSurface(it, frames) }
+            return actions.offer(Any(), frames.current(state))?.targets?.map { it.label }?.toSet()
+        }
+        assertEquals(rows, offered(store))
         assertTrue(store.triggerAlarmRinging(alarm.id))
         assertTrue(store.snoozeAlarm(alarm.id))
+        assertEquals(second, offered(store))
+        assertEquals(second, offered(ClockStore(persistence, RecordingScheduler())))
+        assertTrue(store.openAlarmOptions(AlarmRow(store.uiState.value.overview, 0)))
+        val menu = requireNotNull(store.uiState.value.alarmOptions)
+        assertNull(offered(store, rows + menu.marker + EDIT_ALARM_OPTION))
+        assertTrue(store.closeAlarmOptions(menu))
         val edit = requireNotNull(store.openEditAlarmDraft(alarm.id))
+        assertNull(offered(store, setOf(CANCEL_ALARM_LABEL, ALARM_LABEL_FIELD)))
         assertTrue(store.updateAlarmDraftTime(edit, 8, 45))
         assertNotNull(store.saveAlarmDraft(edit))
+        assertEquals(rows, offered(store))
         assertTrue(persistence.loadMeta(snoozeKey(alarm.id)).isNullOrEmpty())
         assertFalse(store.dismissAlarm(alarm.id))
+        val row = AlarmRow(store.uiState.value.overview, 0)
+        assertTrue(store.openAlarmOptions(row))
+        val reopened = requireNotNull(store.uiState.value.alarmOptions)
+        assertEquals(setOf(EDIT_ALARM_OPTION), offered(store, rows + reopened.marker + EDIT_ALARM_OPTION))
+        persistence.putMeta(snoozeKey(alarm.id), row.alarm.nextTriggerEpochMs.toString())
+        store.reloadFromPersistence()
+        assertNull(store.uiState.value.alarmOptions)
+        assertEquals(second, offered(store))
+        assertTrue(store.dismissAlarm(alarm.id))
+        assertEquals(rows, offered(store))
+        for (hour in 11..15) requireNotNull(store.createAlarmDirectly(hour, 30))
+        val visible = ClockTab.entries.map { it.label }.toSet() + NEW_ALARM_LABEL + (1..6).flatMap {
+            listOf("Edit alarm in row $it", "Alarm options in row $it")
+        }
+        assertEquals(visible, offered(store, visible + "Alarm options in row 7"))
     }
 
     // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
@@ -675,6 +711,13 @@ class ClockLogicTest {
         for (city in cities) requireNotNull(store.addWorldCity(city.city, city.region, city.timeZoneId))
         assertNull(store.addWorldCity(tokyoMatch.city, tokyoMatch.region, tokyoMatch.timeZoneId))
         assertEquals(cities.map { it.city }, store.uiState.value.worldCities.map { it.city })
+        store.selectTab(ClockTab.WORLD)
+        assertTrue(store.openCityOptions(CityRow(store.uiState.value.overview, 0)))
+        requireNotNull(store.createAlarmDirectly(7, 30))
+        assertEquals("clock-alarms", store.uiState.value.screenPage()?.layer)
+        assertTrue(store.openAlarmOptions(AlarmRow(store.uiState.value.overview, 0)))
+        requireNotNull(store.createAndStartTimer(60_000L))
+        assertEquals("clock-timer", store.uiState.value.screenPage()?.layer)
     }
 
     // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
@@ -970,10 +1013,72 @@ class ClockLogicTest {
         assertNull(store.uiState.value.alarmDraft)
         assertEquals(listOf(saved, earlier), persistence.loadAlarms())
         assertTrue(scheduler.scheduledAlarms.isEmpty())
+
+        // spec/app/clock/alarms.md, "Story: Manage my alarms"
+        suspend fun exerciseAlarmOptions() {
+            val secondOptions = "Alarm options in row 2"
+            val rows = alarmRows + "Alarm options in row 1" + secondOptions
+            rendered(rows - secondAlarm)
+            assertFalse(offer().targets.any { it.label == secondOptions })
+            rendered(rows)
+            val clipped = offer().targets.single { it.label == secondOptions }.id
+            rendered(rows - secondOptions)
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), clipped, ScreenInput.Press))
+            rendered(rows)
+            val open = request(secondOptions)
+            val menu = requireNotNull(store.uiState.value.alarmOptions)
+            val popup = rows + menu.marker + setOf("Edit", "Dismiss missed alarm", "Delete")
+            for (missing in listOf(secondAlarm, secondOptions, menu.marker, "Edit")) {
+                rendered(popup - missing)
+                assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+                testScheduler.runCurrent()
+                assertFalse(open.isCompleted)
+            }
+            rendered(popup)
+            assertEquals(true, open.await())
+            val options = offer()
+            assertEquals("clock-alarm-options", options.layer)
+            val edit = options.targets.single()
+            assertEquals("Edit", edit.label)
+            assertTrue(store.closeAlarmOptions(menu))
+            rendered(rows)
+            val reopen = request(secondOptions)
+            val current = requireNotNull(store.uiState.value.alarmOptions)
+            assertFalse(store.closeAlarmOptions(menu))
+            rendered(popup)
+            assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+            rendered(popup - menu.marker + current.marker)
+            assertEquals(true, reopen.await())
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), edit.id, ScreenInput.Press))
+            val draft = request("Edit")
+            rendered(alarmOptions - CANCEL_ALARM_LABEL)
+            testScheduler.runCurrent()
+            assertFalse(draft.isCompleted)
+            rendered(alarmOptions)
+            assertEquals(true, draft.await())
+            assertEquals(saved, store.uiState.value.alarmDraft?.original)
+            val label = request(ALARM_LABEL_FIELD, ScreenInput.Fill("Unsaved"))
+            rendered(alarmOptions)
+            assertEquals(true, label.await())
+            assertEquals("Unsaved", store.uiState.value.alarmDraft?.label)
+            val cancel = request(CANCEL_ALARM_LABEL)
+            rendered(rows)
+            assertEquals(true, cancel.await())
+            assertEquals(listOf(saved, earlier), persistence.loadAlarms())
+            assertTrue(scheduler.scheduledAlarms.isEmpty())
+            val reordered = request(secondOptions)
+            persistence.upsertAlarm(earlier.copy(hour = 11))
+            store.reloadFromPersistence()
+            rendered(rows)
+            assertNull(reordered.await())
+            assertEquals("clock-alarms", offer().layer)
+            assertNull(store.uiState.value.alarmDraft)
+        }
+        exerciseAlarmOptions()
         persistence.deleteAlarm(earlier.id)
         store.reloadFromPersistence()
-        rendered(tabs + "Edit alarm" + firstAlarm)
-        assertEquals(tabs + "Edit alarm", offer().targets.map { it.label }.toSet())
+        rendered(tabs + "Edit alarm" + "Alarm options" + firstAlarm)
+        assertEquals(tabs + "Edit alarm" + "Alarm options", offer().targets.map { it.label }.toSet())
         val openSaved = request("Edit alarm")
         rendered(alarmOptions + "AM")
         assertEquals(true, openSaved.await())
@@ -1149,9 +1254,13 @@ class ClockLogicTest {
         rendered(cityControls)
         assertEquals(true, openWorldSearch.await())
         assertEquals("clock-add-city", offer().layer)
+        val catalog = requireNotNull(store.uiState.value.cityPicker).results().take(24)
+        rendered(tabs + cityControls + catalog.map { it.label })
+        val lateResult = offer().targets.single { it.label == "Add city in result position 24" }
         val search = request(SEARCH_CITY_LABEL, ScreenInput.Fill("Tokyo"))
         rendered(cityControls)
         assertEquals(true, search.await())
+        assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), lateResult.id, ScreenInput.Press))
         assertFalse(offer().targets.any { it.label == CLEAR_SEARCH_LABEL })
         rendered(cityControls + CLEAR_SEARCH_LABEL)
         val clear = request(CLEAR_SEARCH_LABEL)
@@ -1226,6 +1335,73 @@ class ClockLogicTest {
         rendered(tabs + ADD_CITY_LABEL + mumbai.cardKey + bengaluru.cardKey)
         assertEquals(true, addBengaluru.await())
         assertEquals(listOf("Mumbai", "Bengaluru"), persistence.loadWorldCities().map { it.city })
+
+        // spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities"
+        suspend fun exerciseCityOptions() {
+            val firstOptions = "City options in position 1"
+            val secondOptions = "City options in position 2"
+            val pinned = tabs + ADD_CITY_LABEL + mumbai.cardKey + bengaluru.cardKey + firstOptions + secondOptions
+            rendered(pinned - mumbai.cardKey - secondOptions)
+            assertEquals(tabs + ADD_CITY_LABEL, offer().targets.map { it.label }.toSet())
+            rendered(pinned - mumbai.cardKey)
+            assertEquals(tabs + ADD_CITY_LABEL + secondOptions, offer().targets.map { it.label }.toSet())
+            val clipped = offer().targets.single { it.label == secondOptions }.id
+            rendered(pinned - bengaluru.cardKey)
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), clipped, ScreenInput.Press))
+
+            rendered(pinned)
+            val open = request(secondOptions)
+            val menu = requireNotNull(store.uiState.value.cityOptions)
+            assertEquals(bengaluru, menu.city)
+            rendered(pinned)
+            assertNull(actions.offer(caller, frames.current(store.uiState.value)))
+            rendered(pinned - bengaluru.cardKey + menu.marker)
+            testScheduler.runCurrent()
+            assertFalse(open.isCompleted)
+            rendered(pinned + menu.marker + "Remove")
+            assertEquals(true, open.await())
+            val options = offer()
+            assertEquals("clock-city-options", options.layer)
+            val heading = options.targets.single()
+            assertEquals("heading" to "City options", heading.role to heading.label)
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), heading.id, ScreenInput.Press))
+            store.closeCityOptions(menu)
+
+            rendered(pinned)
+            val reopen = request(secondOptions)
+            val secondVisit = requireNotNull(store.uiState.value.cityOptions)
+            store.closeCityOptions(menu)
+            rendered(pinned + menu.marker)
+            testScheduler.runCurrent()
+            assertFalse(reopen.isCompleted)
+            assertEquals(secondVisit, store.uiState.value.cityOptions)
+            persistence.deleteWorldCity(mumbai.id)
+            store.reloadFromPersistence()
+            rendered(tabs + ADD_CITY_LABEL + bengaluru.cardKey + firstOptions)
+            assertNull(reopen.await())
+            assertNull(store.uiState.value.cityOptions)
+            val reordered = offer().targets.single { it.label == firstOptions }.id
+            persistence.upsertWorldCity(mumbai)
+            store.reloadFromPersistence()
+            rendered(pinned)
+            assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), reordered, ScreenInput.Press))
+            assertNull(store.uiState.value.cityOptions)
+
+            for (city in WorldClockCatalog.allCities) {
+                if (store.uiState.value.worldCities.size == MAX_WORLD_CITIES) break
+                store.addWorldCity(city.city, city.region, city.timeZoneId)
+            }
+            val all = store.uiState.value.worldCities
+            val visible = tabs + ADD_CITY_LABEL + all.map { it.cardKey } + all.indices.map { "City options in position ${it + 1}" }
+            rendered(visible)
+            val openLast = request("City options in position 24")
+            val last = requireNotNull(store.uiState.value.cityOptions)
+            rendered(visible + last.marker)
+            assertEquals(true, openLast.await())
+            assertEquals(all.last(), last.city)
+            store.closeCityOptions(last)
+        }
+        exerciseCityOptions()
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openTimer = VerifiedAgentOpen(

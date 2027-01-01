@@ -860,9 +860,9 @@ function renderTelegram(S) {
           <input class="search-input" type="search" aria-label="Search Telegram" placeholder="Search Telegram" value="${esc(tg.query)}" data-input="tg-query"${chats ? ' data-native-control="Search Telegram"' : ""} data-proto-id="tg-search-input" />
         </div>
 
-        <div class="chip-row" data-proto-id="tg-filters">
+        <div class="chip-row" data-proto-id="tg-filters" role="tablist" aria-label="Filter Telegram chats">
           ${(P.nativeSuite ? ["All", "Unread", "Archived"] : ["All", "Unread", "Personal", "Groups", "Channels", "Archived"]).map((f) =>
-            ui.chip({ label: f, active: tg.filter === f, act: "tg-set-filter", attrs: { "data-filter": f, ...ui.native(chats && tg.filter !== f && f) }, id: `tg-filter-${f.toLowerCase()}` })
+            ui.chip({ label: f, active: tg.filter === f, act: "tg-set-filter", attrs: { role: "tab", "data-filter": f, ...ui.native(chats && f) }, id: `tg-filter-${f.toLowerCase()}` })
           ).join("")}
         </div>
 
@@ -1409,11 +1409,11 @@ function renderSlack(S) {
           ${channels && sl.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "sl-clear-search", attrs: ui.native("Clear search") }) : ""}
         </div>
 
-        <div class="chip-row" data-proto-id="sl-tabs">
+        <div class="chip-row" data-proto-id="sl-tabs" role="tablist" aria-label="Filter Slack conversations">
           ${["All", "Unread", "Mentions", "Channels", "DMs"].map(t => {
             const label = P.nativeSuite && t === "DMs" ? "Direct" : t;
             return ui.chip({ label, active: sl.tab === t, act: "sl-set-tab",
-              attrs: { "data-tab": t, ...ui.native(channels && sl.tab !== t && label) }, id: `sl-tab-${t.toLowerCase()}` });
+              attrs: { role: "tab", "data-tab": t, ...ui.native(channels && label) }, id: `sl-tab-${t.toLowerCase()}` });
           }).join("")}
         </div>
 

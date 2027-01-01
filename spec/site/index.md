@@ -11,6 +11,9 @@ enterprise form sends a real inquiry through the private Pages binding,
 independently of the public inquiries@alphaphone.dev email link. Shared links
 show the Enterprise Edition artwork. The personal phone walkthrough lives at
 `/demo`. Terms and privacy remain available separately without JavaScript.
+Each kind of work Alpha is built for has a page of its own under
+`/solutions`, and researched, cited articles are published under `/articles`;
+every one of them leads to the enterprise form.
 
 ## Story: Walk through what Alpha does
 
@@ -179,4 +182,48 @@ signing in or running JavaScript. The enterprise project invitation links to bot
 ```quint
 pure val termsPath = "/terms"
 pure val privacyPath = "/privacy"
+```
+
+## Story: Find Alpha by the work it is built for
+
+> As someone choosing devices for an enterprise or government team, I want a
+> page about my own need, and articles that explain it with their sources, so
+> that I can judge whether Alpha fits and ask about a project.
+
+### Each solution and each article has its own public address
+
+A solution is a kind of work Alpha is built for: government, a secure
+enterprise phone, a custom Android OS, custom devices, a private agent,
+integrations, field service, dedicated devices, frontline teams, healthcare,
+open-source Android and experience design. Its page says what Alpha builds
+for it, what Alpha does not claim, and answers the questions teams ask. An
+article explains one subject and lists the sources it cites. All solutions
+are listed at one address and all articles at another. Each page has its own
+title and description, and can be read without signing in or running
+JavaScript. The enterprise project invitation links to both lists.
+
+```quint
+pure val solutionsPath = "/solutions"
+pure val articlesPath = "/articles"
+```
+
+### Every solution and every article leads to an inquiry
+
+Each of these pages offers the enterprise form, which the homepage opens
+when it is reached at this address, and the public email address. An article
+names the solution its reader is most likely to need, and a solution lists
+the articles written for it.
+
+```quint
+pure val inquiryPath = "/#contact"
+```
+
+### The sitemap lists every public page
+
+The homepage, both policies, both lists, every solution and every article
+are in the sitemap, each once, and an address that names no page answers
+that it was not found.
+
+```quint
+pure val sitemapPath = "/sitemap.xml"
 ```

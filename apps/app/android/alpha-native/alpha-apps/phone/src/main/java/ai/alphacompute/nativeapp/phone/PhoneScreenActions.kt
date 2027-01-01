@@ -1,6 +1,9 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
+import ai.alphacompute.nativeapp.common.screen.ScreenDock
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
@@ -20,7 +23,10 @@ internal const val RECENT_CONTACT_LABEL = "Contact"
 internal const val CONTACT_DETAILS_TITLE = "Contact details"
 internal const val CLOSE_CONTACT_DETAILS_LABEL = "Close contact details"
 
-internal const val PHONE_SCREEN_CONTROL_LIMIT = 17
+internal val PhoneTab.screenDock get() = if (this == PhoneTab.KEYPAD) ScreenDock.STOWED_ABOVE_BAR else ScreenDock.WIDE
+
+internal fun ScreenPlacements<PhoneTab>.visibleButtons(tab: PhoneTab, bottom: Float) =
+    visible(tab) { _, bounds -> tab != PhoneTab.KEYPAD || bounds.bottom <= bottom }
 
 internal enum class RecentPanel(val verb: String) { CLOSED("Expand"), OPEN("Collapse") }
 internal class PhoneForegroundVisit
@@ -60,7 +66,7 @@ internal data class DrawnContactDraft(
 
 internal data class PhoneScreenAnchors(
     val recentRows: Map<Int, DrawnRecentRow> = emptyMap(),
-    val visibleFilters: Set<String> = emptySet(),
+    val visibleButtons: Set<String> = emptySet(),
     val foreground: PhoneForegroundVisit? = null,
     val recentContact: MountedRecentContact? = null,
     val contactRows: Map<ContactRowPosition, MountedContactRow> = emptyMap(),
@@ -88,7 +94,7 @@ internal class PhoneScreenMounts(
         state: PhoneUiState?,
         allowsRecentRows: Boolean = false,
         allowsContactRows: Boolean = false,
-        visibleFilters: Set<String> = emptySet(),
+        visibleButtons: Set<String> = emptySet(),
     ): PhoneScreenFrame? {
         val search = searchPills.capture(state?.takeIf {
             it.showsPhoneSearch && it.activeCall == null && TelecomCallBridge.liveCall.value == null &&
@@ -107,7 +113,9 @@ internal class PhoneScreenMounts(
             } else emptyMap()
             val anchors = placement.copy(
                 recentContact = placement.recentContact?.takeIf { it.stillVisible(bottom) },
-                visibleFilters = if (allowsRecentRows && placement.foreground != null) visibleFilters else emptySet(),
+                visibleButtons = if (placement.foreground != null && (allowsRecentRows || current.selectedTab == PhoneTab.KEYPAD)) {
+                    visibleButtons
+                } else emptySet(),
                 recentRows = rows, contactRows = contacts, contactDraftSource = source, contactDraft = placement.contactDraft?.visible(), search = search,
             )
             presented?.takeIf { it.state === current && it.anchors == anchors } ?: PhoneScreenFrame(current, anchors)
@@ -221,7 +229,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                 uiState.value.selectedTab == tab
             })
         }
-        if (canUseRecentRows(state) && RecentsFilter.entries.all { it.label in frame.anchors.visibleFilters }) {
+        if (canUseRecentRows(state) && RecentsFilter.entries.all { it.label in frame.anchors.visibleButtons }) {
             for (filter in RecentsFilter.entries) {
                 if (state.recentsFilter == filter) add(ScreenControl.SelectedOption(filter.label))
                 else add(ScreenControl.Button(filter.label) { selectRecentsFilter(filter, state) })
@@ -241,7 +249,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                 val rows = frame.anchors.contactRows.values.filter { row ->
                     row.source.position.number in screenRowPositions && order.at(row.source.position) == row.source.contact
                 }.sortedWith(compareBy({ it.source.position.section }, { it.source.position.number }))
-                for (row in rows.take((PHONE_SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
+                for (row in rows.take((SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
                     val position = row.source.position
                     add(ScreenControl.Button("${position.section.action} in position ${position.number}") {
                         openDrawnContactRow(state, row, foreground, mounts)
@@ -252,13 +260,14 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
         if (state.selectedTab == PhoneTab.KEYPAD) {
             if (state.dialInput.hasRoomForDialDigit) {
                 for (key in keypadRows.flatten()) {
+                    if (key.digit !in frame.anchors.visibleButtons) continue
                     add(ScreenControl.Button(key.digit) {
                         appendDialChar(key.digit)
                         uiState.value.dialInput == state.dialInput + key.digit
                     })
                 }
             }
-            if (state.dialInput.isNotEmpty()) {
+            if (state.dialInput.isNotEmpty() && DIAL_BACKSPACE_LABEL in frame.anchors.visibleButtons) {
                 add(ScreenControl.Button(DIAL_BACKSPACE_LABEL) {
                     backspaceDial()
                     uiState.value.dialInput == state.dialInput.dropLast(1)
@@ -277,7 +286,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                     || (state.expandedRecentId == row.mount.entryId) != (panel == RecentPanel.OPEN)) return@mapNotNull null
                 row to panel
             }.sortedWith(compareBy({ it.second == RecentPanel.CLOSED }, { it.first.mount.position }))
-            for ((row, panel) in recentControls.take((PHONE_SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
+            for ((row, panel) in recentControls.take((SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
                 add(ScreenControl.Button("${panel.verb} recent call in position ${row.mount.position}") {
                     toggleDrawnRecentRow(state, row, panel, recentVisit, mounts)
                 })

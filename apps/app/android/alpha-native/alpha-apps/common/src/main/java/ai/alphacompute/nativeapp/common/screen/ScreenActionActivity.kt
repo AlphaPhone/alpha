@@ -18,7 +18,9 @@ import android.os.CancellationSignal
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,9 +59,17 @@ internal class TopResumedContext(
     private val secureWindow: () -> Boolean = { false },
     private val retireOffers: () -> Unit = {},
 ) {
-    class Visit(val topSinceNanos: Long, val secure: Boolean, val foreground: Any = Any())
+    enum class Exposure { OPEN, SECURE, COVERED }
+    class Visit(val topSinceNanos: Long, val exposure: Exposure, val foreground: Any = Any())
+    private val covers = mutableSetOf<Any>()
+    private val exposure get() = when {
+        covers.isNotEmpty() -> Exposure.COVERED
+        secureWindow() -> Exposure.SECURE
+        else -> Exposure.OPEN
+    }
     var visit by mutableStateOf<Visit?>(null)
         private set
+    val actionsAllowed get() = visit?.exposure == Exposure.OPEN && exposure == Exposure.OPEN
     private var published: AlphaContextPublisher? = null
 
     private class Selection(
@@ -78,23 +88,30 @@ internal class TopResumedContext(
 
     fun setTopResumed(top: Boolean, topSinceNanos: Long = 0L) {
         if (top == (visit != null)) return
-        visit = if (top) Visit(topSinceNanos, secureWindow()) else null
+        visit = if (top) Visit(topSinceNanos, exposure) else null
         if (!top) release()
+    }
+
+    fun withhold(): () -> Unit {
+        val token = Any()
+        covers.add(token)
+        windowChanged()
+        return { if (covers.remove(token)) windowChanged() }
     }
 
     fun windowChanged() {
         val from = visit ?: return
-        val secure = secureWindow()
-        if (secure == from.secure) return
-        visit = Visit(from.topSinceNanos, secure, from.foreground)
+        val next = exposure
+        if (next == from.exposure) return
+        visit = Visit(from.topSinceNanos, next, from.foreground)
         selection = null
-        if (secure) published?.protectCurrentVisit(from.topSinceNanos)
+        if (next != Exposure.OPEN) published?.protectCurrentVisit(from.topSinceNanos)
         retireOffers()
     }
 
     fun authorizationForVisit(authorized: () -> Boolean): () -> Boolean {
         val origin = visit
-        return { origin != null && !origin.secure && origin === visit && authorized() }
+        return { origin != null && origin === visit && actionsAllowed && authorized() }
     }
 
     fun publish(
@@ -105,7 +122,9 @@ internal class TopResumedContext(
         selectionMatches: (() -> Boolean)? = null,
     ) {
         windowChanged()
-        if (from !== visit || (from.secure && snapshot?.sensitive == false)) return
+        if (from !== visit || from.exposure == Exposure.COVERED ||
+            (from.exposure == Exposure.SECURE && snapshot?.sensitive == false)
+        ) return
         if (publisher !== published) release()
         if (snapshot == null) {
             published?.let(::clear)
@@ -155,6 +174,15 @@ internal class TopResumedContext(
 }
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+@Composable
+fun WithholdScreen() {
+    val activity = LocalActivity.current as? ScreenActionActivity<*> ?: return
+    DisposableEffect(activity) {
+        onDispose(activity.withholdScreen())
+    }
+}
+
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
     private val screenContext = TopResumedContext(::secureWindow, ::retireScreenOffer)
@@ -168,6 +196,10 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     protected abstract fun describeScreen(state: State): ScreenSurface?
     protected open fun screenDescription(state: State): Bundle? = null
     protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
+
+    internal fun withholdScreen() = screenContext.withhold()
+
+    protected fun actionVisitCurrent(current: () -> Boolean) = screenContext.authorizationForVisit(current)
 
     protected fun clearScreenContext(publisher: AlphaContextPublisher) = screenContext.clear(publisher)
 
@@ -318,7 +350,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
             val input = if (state == null) null else readScreenInput(arguments)
             val status = resolveDirectActionStatus(
                 canExecute = caller != null && state != null && input != null && !cancellationSignal.isCanceled,
-                stillAuthorized = screenContext.authorizationForVisit { screenActionCaller(cancellationSignal) === caller },
+                stillAuthorized = actionVisitCurrent { screenActionCaller(cancellationSignal) === caller },
                 execute = { screenActions.perform(caller!!, state!!, actionId, input!!) },
             )
             reply(status)
@@ -335,8 +367,8 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 
     private fun screenActionCaller(cancellationSignal: CancellationSignal): VoiceInteractor? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !topResumed ||
-            isFinishing || isDestroyed || cancellationSignal.isCanceled || secureWindow()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !screenContext.actionsAllowed ||
+            isFinishing || isDestroyed || cancellationSignal.isCanceled
         ) return null
         if (!AlphaIpcContract.isInteractiveAndUnlocked(this)) return null
         val caller = voiceInteractor ?: return null

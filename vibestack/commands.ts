@@ -28,7 +28,7 @@ export interface CommandResult {
 }
 
 export interface SimulationPrepFn {
-  (root: string, specs: Spec[], targets: readonly string[], seedParent: string): Promise<{
+  (root: string, specs: Spec[], targets: readonly string[], seedParent: string, mode?: TestProfile): Promise<{
     results: CommandResult[];
     seedDirectory?: string;
     partialDirectory?: string;
@@ -489,7 +489,7 @@ function assignWeightedShard(
   };
 }
 
-function parseShardCli(root: string, args: string[]): { shard: number; shards: number; weights?: Record<string, number>; listOnly: boolean; outParent: string; githubOutput?: string } {
+function parseShardCli(root: string, args: string[]): { shard: number; shards: number; weights?: Record<string, number>; listOnly: boolean; mode: TestProfile; outParent: string; githubOutput?: string } {
   const shard = Number(readFlag(args, "--shard") ?? process.env.SHARD ?? "1");
   const shards = Number(readFlag(args, "--shards") ?? process.env.SHARDS ?? "1");
   if (!Number.isInteger(shard) || !Number.isInteger(shards) || shard < 1 || shards < 1 || shard > shards) {
@@ -498,9 +498,10 @@ function parseShardCli(root: string, args: string[]): { shard: number; shards: n
   const weightsArg = readFlag(args, "--weights");
   const weights = weightsArg ? parseShardWeights(path.resolve(root, weightsArg)) : undefined;
   const listOnly = args.includes("--list");
+  const mode: TestProfile = args.includes("--nightly") ? "nightly" : "normal";
   const outParent = path.resolve(root, readFlag(args, "--out") ?? process.env.RUNNER_TEMP ?? os.tmpdir());
   const githubOutput = readFlag(args, "--github-output") ?? process.env.GITHUB_OUTPUT;
-  return { shard, shards, weights, listOnly, outParent, githubOutput };
+  return { shard, shards, weights, listOnly, mode, outParent, githubOutput };
 }
 
 const assignSimulationShard = (specs: readonly Spec[], shard: number, shards: number, weights?: Readonly<Record<string, number>>) =>
@@ -513,7 +514,7 @@ function printShardListing(shard: number, shards: number, totalSpecs: number, as
 
 async function runCiPrecomputeSimulations(root: string, args: string[], prepareSimulationReceipts: SimulationPrepFn): Promise<number> {
   const [{ readSpecs }, { fileDigest }] = await Promise.all([import("./parse.ts"), import("./util.ts")]);
-  const { shard, shards, weights, listOnly, outParent, githubOutput } = parseShardCli(root, args);
+  const { shard, shards, weights, listOnly, mode, outParent, githubOutput } = parseShardCli(root, args);
   const specs = readSpecs(root);
   const assignment = assignSimulationShard(specs, shard, shards, weights);
   if (listOnly) return printShardListing(shard, shards, specs.length, assignment);
@@ -532,7 +533,7 @@ async function runCiPrecomputeSimulations(root: string, args: string[], prepareS
 
   const names = assignment.modules;
   fs.mkdirSync(outParent, { recursive: true });
-  const { results, seedDirectory, partialDirectory } = await prepareSimulationReceipts(root, specs, names, outParent);
+  const { results, seedDirectory, partialDirectory } = await prepareSimulationReceipts(root, specs, names, outParent, mode);
   const checkpoint = seedDirectory ?? partialDirectory;
   let transfer = checkpoint ?? fs.mkdtempSync(path.join(outParent, "simulation-delta-"));
 
@@ -579,13 +580,7 @@ async function runCiPrecomputeSimulations(root: string, args: string[], prepareS
   return failed.length ? 1 : 0;
 }
 
-export interface ProofPrepFn {
-  (root: string, specs: Spec[], targets: readonly string[], seedParent: string): Promise<{
-    results: CommandResult[];
-    seedDirectory?: string;
-    partialDirectory?: string;
-  }>;
-}
+export type ProofPrepFn = SimulationPrepFn;
 
 export interface CiCacheSyncOptions {
   readonly root: string;
@@ -738,12 +733,12 @@ export const assignProofShard = (specs: readonly Spec[], root: string, shard: nu
 
 async function runCiPrecomputeProofs(root: string, args: string[], prepareProofReceipts: ProofPrepFn): Promise<number> {
   const { readSpecs } = await import("./parse.ts");
-  const { shard, shards, weights, listOnly, outParent, githubOutput } = parseShardCli(root, args);
+  const { shard, shards, weights, listOnly, mode, outParent, githubOutput } = parseShardCli(root, args);
   const specs = readSpecs(root);
   const assignment = assignProofShard(specs, root, shard, shards, weights);
   if (listOnly) return printShardListing(shard, shards, specs.length, assignment);
   fs.mkdirSync(outParent, { recursive: true });
-  const { results, seedDirectory, partialDirectory } = await prepareProofReceipts(root, specs, assignment.modules, outParent);
+  const { results, seedDirectory, partialDirectory } = await prepareProofReceipts(root, specs, assignment.modules, outParent, mode);
   const transfer = seedDirectory ?? partialDirectory ?? fs.mkdtempSync(path.join(outParent, "proof-delta-"));
   if (githubOutput) fs.appendFileSync(githubOutput, `directory=${transfer}\n`);
   const failed = results.filter(({ ok }) => !ok);

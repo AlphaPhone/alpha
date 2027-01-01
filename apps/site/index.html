@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Alpha — Enterprise Edition</title>
-  <meta name="description" content="Build a secure AI phone for your team with custom hardware, a tailored OS and an agent that works across your systems.">
+  <title>Alpha Enterprise Edition: Secure AI Phones Built to Order</title>
+  <meta name="description" content="Alpha builds secure AI phones for enterprise and government teams: custom hardware, a tailored Android OS and an on-device agent that works across your systems.">
   <link rel="canonical" href="https://alphaphone.dev/">
-  <meta property="og:title" content="Alpha — Enterprise Edition">
+  <meta property="og:title" content="Alpha Enterprise Edition: Secure AI Phones Built to Order">
   <meta property="og:description" content="Custom hardware, a tailored OS and an AI agent that works across your systems.">
   <meta property="og:url" content="https://alphaphone.dev/">
   <meta property="og:site_name" content="Alpha">
@@ -17,7 +17,7 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Alpha — Enterprise Edition">
+  <meta name="twitter:title" content="Alpha Enterprise Edition: Secure AI Phones Built to Order">
   <meta name="twitter:description" content="Custom hardware, a tailored OS and an AI agent that works across your systems.">
   <meta name="twitter:image" content="https://alphaphone.dev/og.png?v=b79dcdedd3">
   <meta name="twitter:image:alt" content="Alpha Enterprise Edition. A phone built for the job.">
@@ -27,17 +27,37 @@
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
-      "@type": "WebSite",
-      "name": "Alpha",
-      "url": "https://alphaphone.dev/",
-      "description": "Build a secure AI phone for your team with custom hardware, a tailored OS and an agent that works across your systems.",
-      "mentions": {
-        "@type": "SoftwareSourceCode",
-        "name": "Alpha",
-        "codeRepository": "https://github.com/AlphaPhone/alpha",
-        "runtimePlatform": "Android",
-        "license": "https://opensource.org/licenses/MIT"
-      }
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://alphaphone.dev/#organization",
+          "name": "Alpha",
+          "url": "https://alphaphone.dev/",
+          "logo": "https://alphaphone.dev/alpha-mark.svg",
+          "description": "Alpha builds secure AI phones for enterprise and government teams: custom hardware, a tailored Android OS and an on-device agent that works across your systems.",
+          "sameAs": ["https://github.com/AlphaPhone/alpha"],
+          "contactPoint": {
+            "@type": "ContactPoint",
+            "contactType": "sales",
+            "email": "inquiries@alphaphone.dev",
+            "url": "https://alphaphone.dev/#contact"
+          }
+        },
+        {
+          "@type": "WebSite",
+          "name": "Alpha",
+          "url": "https://alphaphone.dev/",
+          "description": "Alpha builds secure AI phones for enterprise and government teams: custom hardware, a tailored Android OS and an on-device agent that works across your systems.",
+          "publisher": { "@id": "https://alphaphone.dev/#organization" },
+          "mentions": {
+            "@type": "SoftwareSourceCode",
+            "name": "Alpha",
+            "codeRepository": "https://github.com/AlphaPhone/alpha",
+            "runtimePlatform": "Android",
+            "license": "https://opensource.org/licenses/MIT"
+          }
+        }
+      ]
     }
   </script>
 </head>
@@ -79,7 +99,6 @@
       <div class="actions">
         <a class="pill blue explore" href="#alpha-os" data-to="1">Enterprise Edition <svg class="icon"><use href="#arrow"/></svg></a>
         <a class="source" href="https://github.com/AlphaPhone/alpha" target="_blank" rel="noopener noreferrer">Open Source <svg class="icon"><use href="#external"/></svg></a>
-        <a class="source" href="https://github.com/AlphaPhone/alpha/issues?q=is%3Aopen+label%3A%22good+first+issue%22" target="_blank" rel="noopener noreferrer">Contribute <svg class="icon"><use href="#external"/></svg></a>
       </div>
     </section>
     <section id="alpha-os" class="story left feature" inert>
@@ -134,7 +153,7 @@
       <p>Bring us one task your team does every day. We’ll map out the software, integrations and hardware for a pilot.</p>
       <button class="contact pill blue">Discuss your project <svg class="icon"><use href="#external"/></svg></button>
       <a class="address" href="mailto:inquiries@alphaphone.dev?subject=Alpha%20Enterprise">inquiries@alphaphone.dev</a>
-      <div class="legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
+      <div class="legal"><a href="/solutions">Solutions</a><a href="/articles">Articles</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
     </section>
     <div class="foot">
       <button class="step"><span><svg class="icon"><use href="#arrow"/></svg></span><span class="hint">Scroll to explore</span></button>

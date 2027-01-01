@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
+import ai.alphacompute.nativeapp.common.screen.WithholdScreen
 import ai.eliza.plugins.messages.SmsSendJournal
 import android.Manifest
 import android.content.Context
@@ -166,6 +167,7 @@ internal fun rememberCarrierComposer(
         editor.canDiscard = editor.pending != null || editor.pictures.isNotEmpty() || text.isNotEmpty()
     }
     if (editor.discard) {
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = { editor.discard = false },
             title = { Text("Discard draft?") },
@@ -199,6 +201,7 @@ internal fun rememberCarrierComposer(
         )
     }
     draft.conflict?.let { saved ->
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = {},
             title = { Text("A saved draft exists") },
@@ -322,6 +325,7 @@ internal fun rememberCarrierComposer(
     }
 
     if (editor.chooseLine) {
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = { editor.chooseLine = false },
             title = { Text("Choose SIM") },
@@ -343,6 +347,7 @@ internal fun rememberCarrierComposer(
     }
     editor.review?.let { review ->
         val transport = if (review.mms) "MMS" else "SMS"
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = { editor.review = null },
             title = { Text("Send $transport?") },
