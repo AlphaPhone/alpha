@@ -989,7 +989,7 @@ effect function settleReplied(input: {
         ...(outsideFiles === undefined ? {} : { outsideFiles }) })
     // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
     if (eligible && ranDirect(result.reply.actionResults)) {
-      const direct = review.openAsked(enrolled, result.reply.userMessageId, result.reply, continued, visit, inboxDraft)
+      const direct = review.openAsked(enrolled, result.reply.userMessageId, result.reply, { active: continued }, visit, inboxDraft)
       openAsked = effect {
         const outcome = try direct
         if (board.draftSeat === seat) recordScreenReceipts(board, chosen, outcome.receipts)

@@ -911,7 +911,7 @@ effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpen
     || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined || !ranDirect(result.reply.actionResults)) {
     return { pageOpened: false, readRan: false }
   }
-  const { ran: pageOpened, receipts } = try review.openAsked(opener, result.reply.userMessageId, result.reply, atSource, visit)
+  const { ran: pageOpened, receipts } = try review.openAsked(opener, result.reply.userMessageId, result.reply, { active: atSource, continueDraft: stillTalking }, visit)
   if (receipts.length > 0 && (try stillTalking)) {
     const report = recordScreenReceipts(chat, conversation, receipts)
     if (report !== undefined) return { pageOpened, readRan: false, directReport: report }
