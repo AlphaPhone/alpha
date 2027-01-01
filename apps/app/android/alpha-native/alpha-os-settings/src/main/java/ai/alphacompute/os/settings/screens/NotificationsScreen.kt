@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.ipc.NativeSettingsScreen
+import ai.alphacompute.nativeapp.common.screen.WithholdScreen
 import ai.alphacompute.nativeipc.NotificationSummaryState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -63,6 +64,7 @@ internal fun NotificationsScreen(
             is NotificationChange.Preview -> "Show notification text from ${change.app.label}?"
             is NotificationChange.Add, is NotificationChange.Remove -> return@let
         }
+        WithholdScreen()
         AlertDialog(
             onDismissRequest = { notifications.cancel(crossAppState) },
             title = { Text(title) },
