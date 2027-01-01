@@ -5,6 +5,7 @@ import { Banner, Button, EmptyState, Screen, Spinner } from "@repo/ui";
 import { MessageCircle } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { signalShowsChats, signalShowsOnboardingHub } from "../../gen/app__signal.ts";
+import { reportScreenPress } from "../assistant/screen-dom.ts";
 import { CopyToast, backButton, useCopyToast } from "../messaging/back.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import {
@@ -361,6 +362,10 @@ function SignalSessionScreen({ runtime, onBack, desk, shown }: SignalScreenProps
         <SignalChatsView
           shown={shown}
           canLoadMore={desk.listCan({ type: "loadMore" })}
+          onMarkListedRead={(item) => {
+            const marking = runDeskResult((target) => target.markListedRead(shown.listedRead));
+            reportScreenPress(item, marking.then((result) => result === "Retired" ? false : () => result === "Marked" && !item.isConnected));
+          }}
           onBack={onBack}
           onOpenChat={(chat) => openChat(chat)}
           onOpenNewChat={() => openSheet("new-chat")}
