@@ -781,14 +781,16 @@ function bootPrototype(config = {}) {
   }
 
   const signedViews = new Set(["Calendar", "Clock", "Contacts", "Reminders", "Wallet", "Browser", "Camera", "Photos", "Files", "Notes", "Maps", "Workflows", "Signal", "Phone", "Messages", "Slack", "Telegram", "Inbox", "Home", "Settings"]);
-  let clockList;
-  function restingClockList(rows) {
-    if (S.view !== "Clock" || !P.nativeSuite || (!rows.length && !S.clk.cityPicker)) return;
+  let resting;
+  function restingScreen() {
+    if (!P.nativeSuite || !["Clock", "Calendar", "Workflows"].includes(S.view)) return;
     const dock = root.querySelector(".asst-dock-pill-wrap,.asst-stowed-wrap,.asst-dock-shell");
+    if (!dock) return;
+    const dockInset = dock.parentElement.getBoundingClientRect().bottom - dock.getBoundingClientRect().top;
+    if (S.view !== "Clock") return { view: S.view, dockInset };
     const { cityPicker, cities } = S.clk;
     const list = root.querySelector(cityPicker ? '[data-proto-id="clk-add-city-sheet"]' : '[data-proto-id="clk-scroll"]');
-    if (dock && list) return { rows, cityPicker, cities, offset: list.scrollTop,
-      dockInset: dock.parentElement.getBoundingClientRect().bottom - dock.getBoundingClientRect().top };
+    if (list) return { view: S.view, dockInset, rows: P.clockRows(S.clk), cityPicker, cities, offset: list.scrollTop };
   }
 
   function screenControls() {
@@ -836,8 +838,8 @@ function bootPrototype(config = {}) {
     const fixedTitle = response?.title || page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
     const photoGrid = !native && !front && S.view === "Photos" ? P.capturePhotoGrid(S, page) : undefined;
     const rows = clock && (!front || alarmMenu || picker) ? P.clockRows(clock) : [];
-    const list = clockList ?? restingClockList(rows);
-    const current = list && rows.length === list.rows.length && rows.every(({ item, action, endpoint, menu }, index) => {
+    const list = resting ?? restingScreen();
+    const current = clock && list?.rows && rows.length === list.rows.length && rows.every(({ item, action, endpoint, menu }, index) => {
       const previous = list.rows[index];
       return item === previous.item && action === previous.action && endpoint === previous.endpoint && menu === previous.menu;
     });
@@ -911,6 +913,12 @@ function bootPrototype(config = {}) {
       }
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
       const capture = native && (action === "cal-open-event" ? P.captureEvent : action === "wf-open-detail" ? P.captureRoutine : undefined);
+      if (capture) {
+        const item = action === "wf-open-detail" ? el.closest(".list-row") : el;
+        if (!item || list?.view !== S.view) continue;
+        const frame = item.getBoundingClientRect();
+        if (!fullyPlaced(item, viewport, frame) || frame.bottom > viewport.bottom - list.dockInset) continue;
+      }
       const pick = capture && capture(S, el);
       if (capture && !pick) continue;
       let openedPlace;
@@ -969,8 +977,9 @@ function bootPrototype(config = {}) {
   }
 
   function screenReply(text) {
-    const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields)(?: here)?[?.!]?$/iu.exec(text)
-      ?? /^(?:what|which) (controls|buttons|fields) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text);
+    const list = /^(?:please )?(?:list|name) (?:the )?(?:visible|available|enabled) (controls|buttons|fields|tabs)(?: here)?[?.!]?$/iu.exec(text)
+      ?? /^(?:what|which) (controls|buttons|fields|tabs) (?:(?:are (?:visible|available|enabled|shown)|can you see|can I (?:tap|press|use))(?: here)?|(?:are (?:(?:visible|available|enabled|shown) )?on|can you see on|can I (?:tap|press|use) on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu.exec(text)
+      ?? /^(?:please )?(?:list|name) (?:the )?(tabs)(?: here)?[?.!]?$/iu.exec(text);
     const editableFields = /^(?:please )?(?:(?:list|name|show) (?:the )?editable fields|(?:what|which) fields (?:are editable|can (?:I|you) (?:fill(?: in)?|edit|type in)))(?: here| on (?:(?:the current|the|this|my) )?screen)?(?: right now)?[?.!]?$/iu.test(text);
     const panelFields = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?,? and (?:which fields are on it|what is the (?:exact )?label of its (?:text )?field|what are the (?:exact )?labels of its (?:text )?fields)[?.!]?$/iu.test(text);
     const topic = panelFields || editableFields ? "fields" : list?.[1].toLowerCase();
@@ -1006,10 +1015,11 @@ function bootPrototype(config = {}) {
         const available = seen.presets.filter(({ disabled }) => !disabled).map(({ label }) => label);
         return seen.title + "\n\n" + (available.join(", ") || "I don’t see any available preset durations here.");
       }
-      const scoped = topic === "fields" || topic === "buttons";
+      const scoped = topic === "fields" || topic === "buttons" || topic === "tabs";
       const enabledOnly = editableFields || topic && /\b(?:available|enabled|can I)\b/i.test(text);
       const offered = scoped ? seen.controls.filter(({ el, field, detail, disabled }) => {
         if (topic === "fields") return field;
+        if (topic === "tabs") return el.matches('[role="tab"]') && (!enabledOnly || detail !== "selected");
         if (field || detail === "selected") return false;
         if (el.matches('[aria-pressed],[role="switch"],[role="checkbox"],[role="menuitemcheckbox"]')) return !disabled;
         if (el.matches('[role="tab"],[role="option"],[role="radio"],[role="menuitemradio"]')) {
@@ -1028,12 +1038,18 @@ function bootPrototype(config = {}) {
     const names = name => seen.controls.some(c => c.label.toLowerCase() === name);
     let requested;
     let supplied;
-    let button;
+    let kind;
     if (press) {
       const literal = press[1].trim().toLowerCase();
       const name = names(literal) ? literal : literal.replace(/[.!?]+$/u, "");
-      if (S.view !== "Home" && !names(name)) button = /^(?:the )?(.+?) button$/u.exec(name)?.[1];
-      requested = button ?? name;
+      const named = S.view !== "Home" && !names(name) && /^(?:the )?(.+?) (button|tab)$/u.exec(name);
+      kind = named && named[2];
+      requested = named ? named[1] : name;
+      if (kind === "tab" && !names(requested)) {
+        const matches = seen.controls.filter(c => !c.field && c.label.toLowerCase().startsWith(requested));
+        if (matches.length !== 1 || matches[0].label.toLowerCase() !== requested + "s") return unavailable;
+        requested += "s";
+      }
     } else if (clear) {
       requested = "alarm label";
       supplied = "";
@@ -1069,8 +1085,9 @@ function bootPrototype(config = {}) {
     const find = view => {
       const control = view?.controls.find(c => c.label.toLowerCase() === requested);
       if (!control || control.disabled || control.field !== Boolean(fill) && !control.chooser) return;
-      if ((button || control.chooser || typing) && view.controls.some(c => c !== control && c.name.toLowerCase() === requested)) return;
-      if (button && !control.chooser && !control.el.matches('button:not([role]),[role="button"],[role="switch"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"]')) return;
+      if ((kind || control.chooser || typing) && view.controls.some(c => c !== control && c.name.toLowerCase() === requested)) return;
+      if (kind === "tab" && !control.el.matches('[role="tab"]')) return;
+      if (kind === "button" && !control.chooser && !control.el.matches('button:not([role]),[role="button"],[role="switch"],[role="checkbox"],[role="menuitem"],[role="menuitemcheckbox"]')) return;
       if (control.detail === "selected" && (view.native || control.el.matches('[role="tab"]'))) return;
       return control;
     };
@@ -1345,8 +1362,8 @@ function bootPrototype(config = {}) {
 
   function render() {
     grip = null;
-    if (!P.nativeSuite || S.assistantDetent === "Bar" || S.view !== "Clock") clockList = undefined;
-    else clockList ??= restingClockList(P.clockRows(S.clk));
+    if (!P.nativeSuite || S.assistantDetent === "Bar" || resting?.view !== S.view) resting = undefined;
+    if (S.assistantDetent !== "Bar") resting ??= restingScreen();
     const snap = captureFocusAndScroll();
     const previousAnswers = root.querySelectorAll("[data-screen-reply]").length;
     const previousSpeech = root.querySelector(".asst-voice-interim-group")?.textContent;

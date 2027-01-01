@@ -1073,6 +1073,13 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   expect(await seconds.innerText()).toBe("00");
   await button("Back to timers").click();
   expect(await button("Pause").count()).toBe(2);
+  const tabLabels = await ask("List the tabs");
+  expect(tabLabels).toContain("World");
+  expect(tabLabels).toContain("Timers (selected)");
+  expect(tabLabels).not.toMatch(/New timer|Pause/);
+  expect(await ask("Tap the New timer tab")).toContain("couldn’t find");
+  await submit("Tap the Alarm tab");
+  await receipt("Alarms");
   await submit("Press World");
   const cities = await ask("What buttons are visible");
   expect(cities).toContain("City options in position 2");
@@ -1344,9 +1351,16 @@ it('Maps opens a saved place by position and its number on the keypad for review
 });
 
 it('Phone accepts forty dial characters and reopens the keys after deletion (spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none")', async () => {
-  const { phone, page, scenario } = await preview("index");
+  const { phone, page, scenario, ask, submit } = await preview("index");
   await selectNativeBuild(page);
   await scenario("phone-no-voicemail");
+  const tabs = await ask("List the tabs");
+  expect(tabs).toContain("Keypad");
+  expect(tabs).not.toContain("Voicemail");
+  await submit("Tap the Keypad tab");
+  await phone.getByRole("tab", { name: "Keypad", selected: true }).waitFor();
+  await submit("Tap the Recents tab");
+  await phone.getByRole("tab", { name: "Recents", selected: true }).waitFor();
   await phone.getByRole("tab", { name: "Keypad" }).click();
   const number = phone.getByRole("textbox", { name: "Phone number" });
   const key = phone.locator('[data-proto-id="keypad-key-7"]');
@@ -2015,6 +2029,15 @@ it('Reviews schedule choices in the current native workflow draft and cancels wi
   const approve = review.getByRole("button", { name: "Approve" });
   const date = phone.getByRole("textbox", { name: "Date (YYYY-MM-DD)" });
   const name = phone.getByRole("textbox", { name: "Name", exact: true });
+  const edge = await rows.first().evaluate(row => {
+    const dock = document.querySelector(".asst-dock-pill-wrap,.asst-stowed-wrap,.asst-dock-shell");
+    const item = row.closest(".list-row");
+    if (!dock || !item) throw new Error("Expected Workflows and Ask Alpha together");
+    return dock.getBoundingClientRect().top - item.getBoundingClientRect().bottom + 1;
+  });
+  const clipped = await page.addStyleTag({ content: `[data-proto-id="wf-items-list"] { transform: translateY(${edge}px); }` });
+  expect(await ask("Press Open routine in position 1")).toContain("couldn’t find");
+  await clipped.evaluate(style => style.remove());
   const controls = await ask("What buttons are visible");
   expect(controls).toContain("Open routine in position 1");
   expect(controls).not.toMatch(/Daily Morning Brief|Receipt Note Archiver|Evening Inbox Triage/);
