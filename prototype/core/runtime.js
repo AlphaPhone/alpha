@@ -783,10 +783,11 @@ function bootPrototype(config = {}) {
   const signedViews = new Set(["Calendar", "Clock", "Contacts", "Reminders", "Wallet", "Browser", "Camera", "Photos", "Files", "Notes", "Maps", "Workflows", "Signal", "Phone", "Messages", "Slack", "Telegram", "Inbox", "Home", "Settings"]);
   let clockList;
   function restingClockList(rows) {
-    if (!rows.length) return;
+    if (S.view !== "Clock" || !P.nativeSuite || (!rows.length && !S.clk.cityPicker)) return;
     const dock = root.querySelector(".asst-dock-pill-wrap,.asst-stowed-wrap,.asst-dock-shell");
-    const list = root.querySelector('[data-proto-id="clk-scroll"]');
-    if (dock && list) return { rows, offset: list.scrollTop,
+    const { cityPicker, cities } = S.clk;
+    const list = root.querySelector(cityPicker ? '[data-proto-id="clk-add-city-sheet"]' : '[data-proto-id="clk-scroll"]');
+    if (dock && list) return { rows, cityPicker, cities, offset: list.scrollTop,
       dockInset: dock.parentElement.getBoundingClientRect().bottom - dock.getBoundingClientRect().top };
   }
 
@@ -811,8 +812,14 @@ function bootPrototype(config = {}) {
         (S.view === "Wallet" && front && !native)) return;
     if (drive && (!page.dataset.nativeTitle || page.closest('[data-screen-withheld-view],[data-alpha-sensitive="true"]'))) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
-    const alarmMenu = native && S.view === "Clock" && S.clk.alarmMenu;
+    const clock = native && S.view === "Clock" && S.clk;
+    const alarmMenu = clock && clock.alarmMenu;
     if (alarmMenu && (S.scenario === "loading" || front?.dataset.protoId !== "clk-al-actions-" + alarmMenu.item.id)) return;
+    const picker = clock && clock.cityPicker;
+    if (picker && (clock.tab !== "World" || S.scenario === "loading" || front?.dataset.protoId !== "clk-add-city-sheet")) return;
+    if (clock && clock.cityMenuId && (clock.tab !== "World" || front?.dataset.protoId !== "clk-city-actions-" + clock.cityMenuId ||
+        !clock.cities.some(city => city.id === clock.cityMenuId) ||
+        front.previousElementSibling?.dataset.protoId !== "clk-city-" + clock.cityMenuId)) return;
     const alarm = S.view === "Clock" && S.clk.alarmEditor;
     if (alarm?.id && (S.scenario === "loading" || S.clk.tab !== "Alarms" || alarm.original?.status !== "Idle" ||
         alarm.original.id !== alarm.id || !S.clk.alarms.includes(alarm.original))) return;
@@ -825,14 +832,17 @@ function bootPrototype(config = {}) {
       ? 'button[data-act][data-native-control]:not([aria-pressed="true"])'
       : 'button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
     const viewport = phone.getBoundingClientRect();
+    if (clock && clock.cityMenuId && !fullyPlaced(page, viewport, page.getBoundingClientRect())) return;
     const fixedTitle = response?.title || page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
     const photoGrid = !native && !front && S.view === "Photos" ? P.capturePhotoGrid(S, page) : undefined;
-    const rows = native && (!front || alarmMenu) && S.view === "Clock" ? P.clockRows(S.clk) : [];
+    const rows = clock && (!front || alarmMenu || picker) ? P.clockRows(clock) : [];
     const list = clockList ?? restingClockList(rows);
     const current = list && rows.length === list.rows.length && rows.every(({ item, action, endpoint, menu }, index) => {
       const previous = list.rows[index];
       return item === previous.item && action === previous.action && endpoint === previous.endpoint && menu === previous.menu;
     });
+    if (picker && (!current || list.cityPicker !== picker || list.cities !== clock.cities ||
+        page.querySelector('[data-input="clk-city-search"]')?.value !== picker.query)) return;
     const rowsOffered = native && ({
       Photos: ["Photo library", "Videos", "Albums", "Album"],
       Phone: ["Recent calls", "Phone contacts"],
@@ -877,10 +887,12 @@ function bootPrototype(config = {}) {
         if (!browserTab) continue;
       }
       let clockRow;
-      if (native && el.dataset.clockRow !== undefined) {
+      const city = action === "clk-city-menu" || action === "clk-city-add";
+      if (native && (el.dataset.clockRow !== undefined || city)) {
         const item = alarmMenu ? page.parentElement : el.closest(".list-row,.clk-timer-card");
-        const scroller = item?.closest(".screen-scroll");
+        const scroller = item?.closest(picker ? ".modal-sheet" : ".screen-scroll");
         if (!current || !scroller || list.offset !== scroller.scrollTop) continue;
+        if (picker && !controls.some(c => !c.disabled && c.el.dataset.input === "clk-city-search")) continue;
         const frame = item.getBoundingClientRect();
         if (!fullyPlaced(item, viewport, frame) || frame.bottom > viewport.bottom - list.dockInset) continue;
         clockRow = rows[el.dataset.clockRow];
@@ -889,6 +901,10 @@ function bootPrototype(config = {}) {
           clockRow = clockRow?.options;
         }
         if (clockRow?.action !== action || clockRow.item.id !== el.dataset.id || clockRow.label !== el.dataset.nativeControl) continue;
+        if (city) {
+          const card = picker ? item : item.parentElement;
+          if (card.parentElement.children[clockRow.index] !== card) continue;
+        }
       }
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
       let openedPlace;
@@ -1118,7 +1134,8 @@ function bootPrototype(config = {}) {
             ? "Pressed “" + label + "”." : "I couldn’t confirm that action.";
         }
         if (clockRow) {
-          const confirmed = clockRow.action === "clk-alarm-menu"
+          const confirmed = clockRow.arrived ? clockRow.arrived(after)
+            : clockRow.action === "clk-alarm-menu"
             ? after?.title === "Alarm options" && after.controls.some(({ clockRow: row }) =>
               row?.item === clockRow.item && row.index === clockRow.index && row.menu === S.clk.alarmMenu)
             : clockRow.action === "clk-alarm-edit"
