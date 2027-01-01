@@ -146,10 +146,19 @@ class AlphaIntentUriGrantsTest {
                 assertFalse(batch.pending)
             }
             assertTrue(offer(shot(first)))
+            assertTrue(offer(shot(second)))
             assertNull(batch.readNext(this@runBlocking, recipient, owner) {
                 recipient.reads.remove(first)
                 "permission revoked during read"
             })
+            assertEquals(second, batch.readNext(this@runBlocking, recipient, owner) { it })
+            assertFalse(batch.pending)
+            recipient.reads += first
+            assertTrue(offer(shot(first)))
+            assertTrue(offer(shot(third)))
+            recipient.reads.remove(first)
+            assertNull(batch.readNext(this@runBlocking, recipient, owner) { it })
+            assertEquals(third, batch.readNext(this@runBlocking, recipient, owner) { it })
             assertFalse(batch.pending)
         }
     }

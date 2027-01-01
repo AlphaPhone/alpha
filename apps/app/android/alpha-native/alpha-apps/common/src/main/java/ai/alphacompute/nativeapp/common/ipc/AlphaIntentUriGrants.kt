@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Semaphore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -219,9 +220,16 @@ object AlphaIntentUriGrants {
             val uri = next(context, owner, started) ?: return null
             val attempt = CompletableDeferred<T?>()
             reading = attempt
-            val worker = scope.launch(readers) {
+            val worker = scope.launch(Dispatchers.IO) {
                 try {
-                    attempt.complete(runInterruptible { decode(uri) })
+                    attempt.complete(runInterruptible {
+                        if (!readers.tryAcquire()) return@runInterruptible null
+                        try {
+                            decode(uri)
+                        } finally {
+                            readers.release()
+                        }
+                    })
                 } catch (cancelled: CancellationException) {
                     attempt.cancel(cancelled)
                 } catch (_: Exception) {
@@ -248,11 +256,14 @@ object AlphaIntentUriGrants {
                 session = owner
                 startup = null
             }
-            if (session !== owner || !hasMediaGrant(context, images.first())) {
+            if (session !== owner) {
                 clear()
                 return null
             }
-            return images.first()
+            val uri = images.first()
+            if (hasMediaGrant(context, uri)) return uri
+            finish(uri, owner)
+            return null
         }
 
         internal fun finish(uri: Uri, owner: ResidentSession?): Boolean {
@@ -274,7 +285,7 @@ object AlphaIntentUriGrants {
         companion object {
             const val OWNER_WAIT_MS = 20_000L
             internal const val READ_TIMEOUT_MS = 8_000L
-            private val readers = Dispatchers.IO.limitedParallelism(2)
+            private val readers = Semaphore(2)
         }
     }
 
