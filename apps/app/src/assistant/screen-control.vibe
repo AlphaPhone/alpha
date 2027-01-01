@@ -319,14 +319,27 @@ function sameScreenPlace(seen: SeenScreen | undefined, place: DomScreenPlace): s
     && (place.layerVisit === undefined || place.layerVisit === layerVisit(place.root))
 }
 
-function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): SeenScreen | undefined {
+function sameMountedScreen(place: DomScreenPlace, before: ReturnType<typeof screenSubviews>): SeenScreen | undefined {
   const page = frontDocument()
   const seen = page === undefined ? undefined : seeScreen(page)
-  if (!sameScreenPlace(seen, read.place)) return undefined
-  if (read.focus === "menu" && !publicMenu(read.view, read.place, seen.panelTitle)) return undefined
-  const subviews = screenSubviews(read.place.root)
-  return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
-    ? forAssistant(seen) : undefined
+  if (!sameScreenPlace(seen, place)) return undefined
+  const subviews = screenSubviews(place.root)
+  return subviews.size === before.size && [...before].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
+    ? seen : undefined
+}
+
+/** Keeps the mounted view and its nested visits local to the turn while the agent prepares to receive it. */
+export function screenStillShowing(captured: CapturedScreen | undefined): (() => boolean) | undefined {
+  const place = captured?.place
+  if (place?.kind !== "dom") return undefined
+  const subviews = screenSubviews(place.root)
+  return () => sameMountedScreen(place, subviews) !== undefined
+}
+
+function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): SeenScreen | undefined {
+  const seen = sameMountedScreen(read.place, read.subviews)
+  if (!seen || (read.focus === "menu" && !publicMenu(read.view, read.place, seen.panelTitle))) return undefined
+  return forAssistant(seen)
 }
 
 type PreferenceReview = (enabled: boolean) => Promise<boolean>

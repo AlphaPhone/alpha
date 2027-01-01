@@ -947,6 +947,24 @@ describe("Files on a phone", () => {
     await send("refused-open", "open my notes file", "Direct");
     await vi.waitFor(() => expect(review.receipts.at(-1)).toMatchObject({ outcome: "failed", operationId: "refused-open" }));
     expect(document.body.textContent).not.toContain("Opened the requested item in Files.");
+
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const refusal = Promise.withResolvers<void>();
+    const sent = [...world.ask.said];
+    world.ask.knowsNoActionMode = true;
+    world.ask.beforeModeRefusal = refusal.promise;
+    world.ask.metadata = [];
+    try {
+      await sendChat("What is selected here?");
+      await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
+      await openMenu("Files options");
+      await vi.waitFor(() => expect(menuItem("Browse storage")).toBeDefined());
+    } finally {
+      refusal.resolve();
+    }
+    await until(alpha, chat, Conversation, (s) => s.turn.send.outcome === "Refused");
+    expect(world.ask.metadata).toHaveLength(1);
+    expect(world.ask.said).toEqual(sent);
   });
 
   it('Opens Files once from Home for a complete exact request (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes")', async () => {

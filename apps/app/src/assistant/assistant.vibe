@@ -68,9 +68,9 @@ import { Job, answer, applying, asides, contained, fieldsOf, filledStore, follow
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, nativeScreenShown, publicScreenFocus, screenReadCommand, screenReadReply, screenPanelCommand, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, nativeScreenShown, publicScreenFocus, screenReadCommand, screenReadReply, screenPanelCommand, screenSensitive, screenShown, screenStillShowing, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
-import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, recordScreenReceipts, standing } from "./media-review.vibe"
+import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, recordScreenReceipts, sameFiles, standing } from "./media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraft, hasSlackSendDraft,
   hasTelegramSendProposal, parsePendingReviewDecisions, type PendingReviewSnapshot,
@@ -530,6 +530,7 @@ effect function turnRead(locate: boolean, words?: string): TurnRead!!(Shell | Lo
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
+  readonly current?: boolean!!
   readonly atSend?: TurnContext!!
   readonly metadata: (TurnContext & { readonly askBeforeActing?: boolean; readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
   readonly captured: CapturedScreen | undefined
@@ -562,13 +563,14 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   const now = try (try Time).now()
   const isOverlay = overlay !== undefined
   const readPage = seeSelection && view === "browser" && attachedPage === undefined && browserShareAllowed
+  const files = seeSelection && view === "files" ? try FileContext : undefined
   const [nativeScreen, seen, selection, file, place, localFront, folders, status] = try Effect.all([
     seeSelection && isOverlay ? getNativeScreen() : succeed(undefined),
     seeSelection && view === "notes"
       ? (transcript === undefined ? notesSelection() : Effect.map(transcriptCurrent(transcript), (ok) => (ok ? transcript.record : undefined)))
       : succeed(undefined),
     seeSelection && view === "messages" ? captureSmsSelection() : succeed(undefined),
-    seeSelection && view === "files" ? effect { return try (try FileContext).selected() } : succeed(undefined),
+    files === undefined ? succeed(undefined) : files.selected(),
     // spec/app/assistant/context.md, "Story: Let my agent see what Maps shows when I ask about it"
     seeSelection && view === "maps" ? effect { return try (try MapsContext).selected() } : succeed(undefined),
     readPage ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
@@ -576,7 +578,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     seeSelection ? phoneStatus(ownerWords, reading.opening) : succeed(undefined),
   ], { concurrency: "unbounded" })
   const [attachment, safariFront] = try Effect.all([
-    file === undefined ? succeed(undefined) : effect { return try (try FileContext).read(file) },
+    file === undefined || files === undefined ? succeed(undefined) : files.read(file),
     localFront === undefined && readPage ? safariFrontOf(context.revision, now) : succeed(undefined),
   ], { concurrency: "unbounded" })
   const sensitive = screenSensitive(view, context.sensitive, nativeScreen)
@@ -605,7 +607,16 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     ...optional,
   }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
-  const result = { metadata, captured: observation?.captured, sms, attachment }
+  const mounted = screenStillShowing(observation?.captured)
+  const current = effect {
+    if (files !== undefined) {
+      const latest = try files.selected()
+      if (latest?.viewer !== file?.viewer || latest?.item !== file?.item
+        || latest?.revision !== file?.revision || latest?.grant !== file?.grant) return false
+    }
+    return overlay?.snapshot() === overlayContext && (mounted === undefined || mounted())
+  }
+  const result = { metadata, captured: observation?.captured, sms, attachment, current }
   if (metadata?.observation?.sensitive !== false
     || (attachedPage === undefined && view !== "browser" && sharing.platform === undefined)) return result
   const atSend = effect {
@@ -1462,12 +1473,16 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const mark = { revision: currentComposer.draft.base, length: board.outgoing.length }
     const sent = effect (direct: boolean) => {
       const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
+      if (asksDirect && !direct && requestedFiles !== undefined && !sameFiles(requestedFiles, try review.filesContext())) return "SourceUnavailable" as const
       const outgoing = turnScreen.atSend === undefined ? screen : try turnScreen.atSend
-      if (attachedPage !== undefined) {
-        const active = try conversation.get()
-        if (outgoing?.browserPage === undefined || board.snapshot().page !== attachedPage || board.draftSeat !== seat
-          || active.context.sensitive || active.context.revision !== context.revision) return "PageUnavailable" as const
-      }
+      const sharesScreen = outgoing?.observation?.sensitive === false
+      const sameSource = !sharesScreen || turnScreen.current === undefined || (try turnScreen.current)
+      const active = try conversation.get()
+      if (!sameSource || board.draftSeat !== seat || !Conversation.canFinish(active, ticket) || active.turn.stopping
+        || active.context.revision !== context.revision || (try history.get()).chosen !== chats.chosen
+        || (sharesScreen && (active.context.sensitive || !active.observing))
+        || (attachedPage !== undefined && (outgoing?.browserPage === undefined || board.snapshot().page !== attachedPage))
+      ) return "SourceUnavailable" as const
       const metadata = {
         ...outgoing,
         ...(choice !== undefined && told ? { askBeforeActing: true } : {}),
@@ -1496,9 +1511,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
     if (targetsFiber !== undefined) try addFinalizer(() => Fiber.interrupt(targetsFiber))
     const first = try sent(asksDirect)
-    const resend = first !== "PageUnavailable" && asksDirect && resendWithoutMode(first, asksDirect)
+    const resend = first !== "SourceUnavailable" && asksDirect && resendWithoutMode(first, asksDirect)
     const result = resend ? try sent(false) : first
-    if (result === "PageUnavailable") {
+    if (result === "SourceUnavailable") {
       board.drop(pageTicket, mine)
       return try endRefused(queue, ticket, true, Conversation.canRefuse(try conversation.get(), ticket))
     }
