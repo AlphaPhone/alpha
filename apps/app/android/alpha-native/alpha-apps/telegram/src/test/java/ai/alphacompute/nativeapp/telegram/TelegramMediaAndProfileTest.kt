@@ -58,7 +58,7 @@ class TelegramMediaAndProfileTest {
         0x0A,
     )
 
-    private class MediaTelegramProbe(
+    internal class MediaTelegramProbe(
         private val jpegBytes: ByteArray,
         private val pngBytes: ByteArray,
     ) : TelegramAppTest.VerifiedProbe {

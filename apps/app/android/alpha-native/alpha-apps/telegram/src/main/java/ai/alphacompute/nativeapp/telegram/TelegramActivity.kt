@@ -11,7 +11,6 @@ import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
-import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaCoreWaitingScreen
 import android.content.Intent
@@ -49,10 +48,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private var residentStore: TelegramStore? = null
     private val store get() = checkNotNull(residentStore)
     private var activeSession by mutableStateOf<ResidentSession?>(null)
-    private val frameCache = TelegramScreenFrameCache()
-    private val filterTabs = ScreenPlacements(TelegramChatFilter.ALL) { currentScreen() }
-    private val savedRows = ScreenPlacements("") { currentScreen() }
-    private val messageFields = ScreenPlacements(0L) { currentScreen() }
+    private val mounts = TelegramMounts { currentScreen() }
     private var renderedState: TelegramUiState? = null
     private val mountedState = MutableStateFlow<TelegramScreenFrame?>(null)
     private var screenForeground by mutableStateOf(false)
@@ -229,9 +225,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             TelegramScreen(
                 uiState = uiState,
                 chatVisit = visit,
-                messageFields = messageFields,
-                filterTabs = filterTabs,
-                savedRows = savedRows,
+                mounts = mounts,
                 mediaLoader = mediaLoader,
                 onRetryStatus = { accountScope.launch { store.refreshStatusAndData() } },
                 onSelectCountry = store::selectCountry,
@@ -247,7 +241,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onFilterChange = { filter -> accountScope.launch { store.setFilter(filter) } },
                 onSearchChange = store::updateSearchQuery,
                 onSearchPlaced = { pill, visible ->
-                    frameCache.list.placed(pill, visible)
+                    mounts.frames.list.placed(pill, visible)
                     currentScreen()
                 },
                 onRunSearch = { accountScope.launch(start = CoroutineStart.UNDISPATCHED) { store.runSearch() } },
@@ -303,7 +297,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onInChatSearchToggle = store::setInChatSearchOpen,
                 onInChatSearchQueryChange = store::updateInChatSearchQuery,
                 onInChatSearchPlaced = { pill, visible ->
-                    frameCache.chat.placed(pill, visible)
+                    mounts.frames.chat.placed(pill, visible)
                     currentScreen()
                 },
                 onRunInChatSearch = { accountScope.launch(start = CoroutineStart.UNDISPATCHED) { store.runInChatSearch() } },
@@ -384,17 +378,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         val state = renderedState?.takeIf {
             screenForeground && isActivityResumed && activeSession != null && activeSession === agentClient.ownerSession.value
         }
-        val saved = state?.status?.user?.id?.let { "user:$it" }
-            ?.takeIf { TELEGRAM_SAVED_LABEL in savedRows.visible(it) }
-        val messageVisit = residentStore?.chatVisit?.takeIf { visit ->
-            state?.activeChatId != null &&
-                TELEGRAM_MESSAGE_FIELD_LABEL in messageFields.visible(visit) { _, bounds -> bounds.bottom <= rowViewportBottom() }
-        }
-        val filters = if (state == null || state.activeChatId != null) emptySet() else {
-            val bottom = rowViewportBottom()
-            filterTabs.visible(state.filter) { _, bounds -> bounds.bottom <= bottom }
-        }
-        val frame = frameCache.frame(state, saved, messageVisit, filters).also { mountedState.value = it }
+        val frame = mounts.frame(state, residentStore?.chatVisit, rowViewportBottom()).also { mountedState.value = it }
             ?.takeIf { it.state === residentStore?.uiState?.value }
         screenRendered(frame)
         return frame
