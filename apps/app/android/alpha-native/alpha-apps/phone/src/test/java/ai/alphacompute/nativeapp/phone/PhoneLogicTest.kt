@@ -323,9 +323,15 @@ class PhoneLogicTest {
         assertEquals(rows, store.uiState.value.recents)
         rows += List(58) { rows.first().copy(id = "earlier-$it") }
         store.refreshFromSystemProviders()
+        for (position in 60 downTo 41) {
+            val row = MountedRecentRow(rows[position - 1].id, position, { true }, { _, _ -> true })
+            mounts.recentRow(row, DrawnRecentRow(row, true, RecentPanel.CLOSED, true))
+        }
         val last = MountedRecentRow(rows.last().id, 61, { 800f <= it }, { _, _ -> true })
         mounts.recentRow(last, DrawnRecentRow(last, true, RecentPanel.CLOSED, true))
-        val covered = offer().targets.single { it.label == "Expand recent call in position 61" }
+        val drawnCalls = offer().targets.filter { it.label.startsWith("Expand recent call in position ") }
+        assertEquals((41..61).map { "Expand recent call in position $it" }, drawnCalls.map { it.label })
+        val covered = drawnCalls.last()
         rowBottom = 799f
         assertEquals(false, actions.perform(assistant, frame(), covered.id, ScreenInput.Press))
         assertNull(store.uiState.value.expandedRecentId)
@@ -810,9 +816,15 @@ class PhoneLogicTest {
         systemContacts += List(60) { existing.copy(id = "earlier-$it", name = "Adams $it") }
         store.selectTab(PhoneTab.CONTACTS)
         store.refreshFromSystemProviders()
+        val alphabetical = positionedContacts(store.uiState.value.contacts, "").alphabetical.values.flatten()
+        for (position in 60 downTo 41) {
+            mounts.contactRow(MountedContactRow(alphabetical[position - 1]) { true }, true)
+        }
         val source = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.CONTACTS, 61))) { 800f <= it }
         mounts.contactRow(source, true)
-        val obscured = requireNotNull(offer()).id("Open contact in position 61")
+        val drawnContacts = requireNotNull(offer()).targets.filter { it.label.startsWith("Open contact in position ") }
+        assertEquals((41..61).map { "Open contact in position $it" }, drawnContacts.map { it.label })
+        val obscured = drawnContacts.last().id
         rowBottom = 799f
         assertFalse(perform(obscured, ScreenInput.Press))
         assertNull(store.uiState.value.contactDetail)

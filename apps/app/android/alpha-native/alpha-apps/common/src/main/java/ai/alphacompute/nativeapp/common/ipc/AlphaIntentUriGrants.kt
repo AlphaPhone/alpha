@@ -15,6 +15,13 @@ import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Semaphore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class UriGrantMode {
@@ -151,6 +158,7 @@ object AlphaIntentUriGrants {
         private var session: ResidentSession? = null
         private var startup: ResidentSessions.FirstOwner? = null
         private var startedAt = 0L
+        private var reading: CompletableDeferred<*>? = null
 
         val pending get() = images.isNotEmpty()
 
@@ -202,20 +210,63 @@ object AlphaIntentUriGrants {
             return startup === waiting && expire(SystemClock.elapsedRealtime())
         }
 
-        fun next(context: Context, owner: ResidentSession, now: Long): Uri? {
+        suspend fun <T : Any> readNext(
+            scope: CoroutineScope,
+            context: Context,
+            owner: ResidentSession,
+            decode: (Uri) -> T?,
+        ): T? {
+            val started = SystemClock.elapsedRealtime()
+            val uri = next(context, owner, started) ?: return null
+            val attempt = CompletableDeferred<T?>()
+            reading = attempt
+            val worker = scope.launch(Dispatchers.IO) {
+                try {
+                    attempt.complete(runInterruptible {
+                        if (!readers.tryAcquire()) return@runInterruptible null
+                        try {
+                            decode(uri)
+                        } finally {
+                            readers.release()
+                        }
+                    })
+                } catch (cancelled: CancellationException) {
+                    attempt.cancel(cancelled)
+                } catch (_: Exception) {
+                    attempt.complete(null)
+                }
+            }
+            val value = try {
+                withTimeoutOrNull(READ_TIMEOUT_MS) { attempt.await() }
+            } finally {
+                worker.cancel()
+                attempt.cancel()
+            }
+            if (reading !== attempt) return null
+            reading = null
+            if (!finish(uri, owner) || SystemClock.elapsedRealtime() - started !in 0L until READ_TIMEOUT_MS ||
+                !hasMediaGrant(context, uri)
+            ) return null
+            return value
+        }
+
+        internal fun next(context: Context, owner: ResidentSession, now: Long): Uri? {
             if (!pending || expire(now)) return null
             if (startup?.admits(owner) == true) {
                 session = owner
                 startup = null
             }
-            if (session !== owner || !hasMediaGrant(context, images.first())) {
+            if (session !== owner) {
                 clear()
                 return null
             }
-            return images.first()
+            val uri = images.first()
+            if (hasMediaGrant(context, uri)) return uri
+            finish(uri, owner)
+            return null
         }
 
-        fun finish(uri: Uri, owner: ResidentSession?): Boolean {
+        internal fun finish(uri: Uri, owner: ResidentSession?): Boolean {
             if (owner == null || owner !== session || images.firstOrNull() !== uri) return false
             images.remove(uri)
             if (!pending) clear()
@@ -223,13 +274,18 @@ object AlphaIntentUriGrants {
         }
 
         fun clear() {
+            val retired = reading
+            reading = null
             images.clear()
             session = null
             startup = null
+            retired?.cancel()
         }
 
         companion object {
             const val OWNER_WAIT_MS = 20_000L
+            internal const val READ_TIMEOUT_MS = 8_000L
+            private val readers = Semaphore(2)
         }
     }
 

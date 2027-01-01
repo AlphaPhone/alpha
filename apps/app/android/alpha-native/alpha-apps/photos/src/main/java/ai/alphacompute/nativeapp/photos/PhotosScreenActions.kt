@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.photos
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
@@ -269,7 +270,8 @@ internal fun PhotosStore.photosScreenSurface(
             }
             if (state.selectedTab == PhotosTab.ALBUMS && state.selectedAlbumId == null) {
                 val albums = state.albums
-                for (row in frame.mounted.keys.filterIsInstance<PhotoTarget.Album>().sortedBy { it.position }.take(16 - controls.size)) {
+                for (row in frame.mounted.keys.filterIsInstance<PhotoTarget.Album>().sortedBy { it.position }) {
+                    if (controls.size >= SCREEN_CONTROL_LIMIT) break
                     if (row.position !in screenRowPositions || albums.getOrNull(row.position - 1)?.bucketId != row.id) continue
                     controls.add(ScreenControl.Button("Open album in position ${row.position}") {
                         openAlbum(row.id)
@@ -278,7 +280,8 @@ internal fun PhotosStore.photosScreenSurface(
                 }
             } else {
                 val items = state.visibleItems
-                for (row in frame.mounted.keys.filterIsInstance<PhotoTarget.Item>().sortedBy { it.position }.take(16 - controls.size)) {
+                for (row in frame.mounted.keys.filterIsInstance<PhotoTarget.Item>().sortedBy { it.position }) {
+                    if (controls.size >= SCREEN_CONTROL_LIMIT) break
                     val target = items.getOrNull(row.position - 1) ?: continue
                     if (row.position !in screenRowPositions || target.uriString != row.uri) continue
                     controls.add(ScreenControl.Button("Open item in position ${row.position}") {

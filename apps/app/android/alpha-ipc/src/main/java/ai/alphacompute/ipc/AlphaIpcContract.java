@@ -132,6 +132,7 @@ public final class AlphaIpcContract {
     public static final int INLINE_BODY_LIMIT_BYTES = 65_536;
     public static final int MAX_STREAM_CHUNK_BYTES = 32_768;
     public static final int MAX_CONTEXT_SNAPSHOT_BYTES = 32_768;
+    public static final int MAX_SCREEN_CONTROLS = 80;
     public static final int MAX_INTENT_PAYLOAD_BYTES = 32_768;
     public static final int MAX_PFD_BODY_BYTES = 16 * 1024 * 1024;
     /** Leave space for the image data URL and JSON frame inside a single 256 KiB vault request. */

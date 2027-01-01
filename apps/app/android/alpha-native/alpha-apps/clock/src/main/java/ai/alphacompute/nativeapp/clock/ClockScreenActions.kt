@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +32,6 @@ internal const val CITY_OPTIONS_LABEL = "City options"
 internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
 private const val CLOCK_CONTROL_LIMIT = 16
-private const val ALARM_LIST_CONTROL_LIMIT = 80
 
 internal val RepeatPresets: List<Pair<String, Int>> = listOf(
     "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
@@ -479,13 +479,13 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }?.let(::add)
             }
             for (index in page.alarms.indices) {
-                if (size >= ALARM_LIST_CONTROL_LIMIT || index >= MAX_ALARMS) break
+                if (size >= SCREEN_CONTROL_LIMIT || index >= MAX_ALARMS) break
                 val row = AlarmRow(page, index)
                 if (!uiState.value.canReviewAlarm(row.alarm)) continue
                 button(row.label) { edit(row) }?.let(::add)
             }
             for (index in page.alarms.indices) {
-                if (size >= ALARM_LIST_CONTROL_LIMIT || index >= MAX_ALARMS) break
+                if (size >= SCREEN_CONTROL_LIMIT || index >= MAX_ALARMS) break
                 val row = AlarmRow(page, index)
                 if (row.label !in frame.mounts || !uiState.value.canReviewAlarm(row.alarm)) continue
                 button(row.optionsLabel) {

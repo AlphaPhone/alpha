@@ -1346,6 +1346,48 @@ const MAP_SHEETS = {
   Saved: ["Saved places", "Close saved places"],
 };
 
+const SAVED_LISTS = { Browse: "maps-browse-chips", Search: "maps-search-saved", Saved: "maps-saved-places" };
+const SAVED_STORY = 'spec/app/maps/index.md, "Story: Look at a place"';
+const MAX_SAVED = 200;
+const savedPicks = new WeakMap();
+const savedLabel = position => `Open saved place in position ${position}`;
+
+function nativeMapReady(M) {
+  return P.nativeSuite && !M.disclosureShown && !M.creditsOpen && !M.renaming &&
+    !M.searching && !M.planning && M.status === "ok";
+}
+
+function mountedSavedPlace(S, el) {
+  const M = S.maps;
+  const list = SAVED_LISTS[M.mode];
+  const position = Number(el.dataset.savedPosition);
+  if (!list || S.view !== "Maps" || !nativeMapReady(M) || !el.isConnected || el.disabled ||
+      !Number.isInteger(position) || position < 1 || position > MAX_SAVED || el.dataset.nativeControl !== savedLabel(position) ||
+      (M.mode === "Search" && (M.searchQuery.trim() || M.searchFailed))) return;
+  const entry = M.places.filter(place => place.saved)[position - 1];
+  const viewport = el.closest(`[data-proto-id="${list}"]`);
+  if (!entry || entry.id !== el.dataset.id || viewport?.querySelectorAll('[data-act="maps-select-place"]')[position - 1] !== el) return;
+  const bounds = el.getBoundingClientRect();
+  const clip = viewport.getBoundingClientRect();
+  if (bounds.width < 1 || bounds.height < 1 || bounds.left < clip.left || bounds.right > clip.right ||
+      bounds.top < clip.top || bounds.bottom > clip.bottom) return;
+  if (M.mode !== "Browse") {
+    const sheet = viewport.closest(".mw-maps-sheet-body");
+    if (!sheet || bounds.bottom > sheet.getBoundingClientRect().bottom - parseFloat(getComputedStyle(sheet).paddingBottom) + 1) return;
+  }
+  return entry;
+}
+
+P.captureSavedPlace = (S, el) => {
+  const M = S.maps;
+  const entry = mountedSavedPlace(S, el);
+  if (!entry) return;
+  savedPicks.set(el, entry);
+  return after => S.view === "Maps" && S.maps === M && M.mode === "Place" && getActivePlace(M) === entry &&
+    entry.saved && after?.title === "Place details" && after.page.querySelector('[data-proto-id="maps-place-header"]') &&
+    after.controls.some(control => !control.disabled && control.label === "Close place detail");
+};
+
 function darkMapActive(S) {
   return S.maps.darkMap ?? !!P.THEME_PACKS.find(pack => pack.id === S.themePack)?.dark;
 }
@@ -1361,15 +1403,22 @@ function renderMaps(S, ctx) {
   const currentStep = activeRoute ? activeRoute.steps[Math.min(M.navStepIdx, activeRoute.steps.length - 1)] : null;
   const hasSheet = M.mode === "Search" || M.mode === "Place" || M.mode === "Directions" || M.mode === "Saved";
   const darkMap = darkMapActive(S);
-  const available = P.nativeSuite && !M.disclosureShown && !M.creditsOpen && !M.renaming &&
-    !M.searching && !M.planning && M.status === "ok" && (M.mode !== "Place" || activePlace);
-  const [title, close] = (available && MAP_SHEETS[M.mode]) || [];
-  const topStyle = P.nativeSuite ? ' style="pointer-events:auto"' : "";
+  const available = nativeMapReady(M) && (M.mode !== "Place" || activePlace);
+  const searchPane = available && M.mode === "Search" && !M.searchQuery.trim() && !M.searchFailed;
+  const [title, close] = searchPane ? ["Search Maps"] : (available && MAP_SHEETS[M.mode]) || [];
+  const openSearch = title === "Maps" && !M.searchQuery;
+  const resizeSearch = searchPane && { Peek: "Show half the search", Half: "Raise the search", Full: "Lower the search" }[M.sheetHeight];
+  const savedAttrs = (place, index) => ({
+    "data-id": place.id, "data-story": SAVED_STORY, "data-quint": "pickSaved",
+    "data-screen-withheld": !P.nativeSuite,
+    "data-saved-position": title && index < MAX_SAVED && index + 1,
+    ...ui.native(title && index < MAX_SAVED && savedLabel(index + 1)),
+  });
 
   // Top floating area varies by mode
   let topHtml = "";
   if (M.mode === "Browse" || M.mode === "Search" || M.mode === "Place" || M.mode === "Saved") {
-    topHtml = `<div class="mw-maps-top" data-proto-id="maps-top-bar"${topStyle}>
+    topHtml = `<div class="mw-maps-top" data-proto-id="maps-top-bar">
       <div class="mw-maps-searchbar" data-proto-id="maps-search-bar">
         ${M.mode !== "Browse"
           ? ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Back in Maps", act: "maps-mode-back", attrs: ui.native(close), id: "maps-search-back" })
@@ -1378,16 +1427,17 @@ function renderMaps(S, ctx) {
         ${M.searchQuery
           ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "maps-search-clear", attrs: ui.native(title && "Clear search"), id: "maps-search-clear" })
           : ""}
-        ${P.nativeSuite ? ui.iconBtn({ icon: "search", ariaLabel: "Submit search", act: "maps-search-submit", id: "maps-submit", disabled: !M.searchQuery.trim() }) : ""}
+        ${openSearch ? ui.iconBtn({ icon: "search", ariaLabel: "Search Maps", act: "maps-open-search", attrs: ui.native("Search Maps"), id: "maps-open-search" })
+          : P.nativeSuite ? ui.iconBtn({ icon: "search", ariaLabel: "Submit search", act: "maps-search-submit", id: "maps-submit", disabled: !M.searchQuery.trim() }) : ""}
       </div>
       ${M.mode === "Browse" && (P.nativeSuite || M.fromEvent || savedPlaces.length > 0) ? `<div class="mw-maps-chips" data-keep-scroll data-proto-id="maps-browse-chips">
         ${P.nativeSuite ? ui.chip({ label: "Saved places", icon: "bookmark", act: "maps-saved", id: "maps-saved" }) : ""}
         ${M.fromEvent ? `<button type="button" class="mw-maps-chip active" data-act="maps-back-event" data-proto-id="maps-back-event">${icon("calendar", "ico-xs")} Back to event</button>` : ""}
-        ${savedPlaces.map((p) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-id="${esc(p.id)}" data-proto-id="maps-saved-chip-${esc(p.id)}">${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("")}
+        ${savedPlaces.map((p, index) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-proto-id="maps-saved-chip-${esc(p.id)}"${ui.attrStr(savedAttrs(p, index))}>${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("")}
       </div>` : ""}
     </div>`;
   } else if (M.mode === "Directions") {
-    topHtml = `<div class="mw-maps-top" data-proto-id="maps-directions-top"${topStyle}>
+    topHtml = `<div class="mw-maps-top" data-proto-id="maps-directions-top">
       <div class="mw-maps-directions-card" data-proto-id="maps-directions-card">
         <div class="mw-maps-route-input-row">
           ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Back from directions", act: "maps-mode-back", attrs: ui.native(close), id: "maps-dir-back" })}
@@ -1503,7 +1553,7 @@ function renderMaps(S, ctx) {
               leading: icon(p.saved ? "star" : "maps", "ico-sm"),
               trailing: p.outsideCoverage ? `<span class="mw-badge warn">Outside</span>` : "",
               act: "maps-select-place",
-              attrs: { "data-id": p.id, ...ui.native(title && `Open result in position ${index + 1}`) },
+              attrs: { "data-id": p.id, "data-screen-label": `Open result in position ${index + 1}`, ...ui.native(title && `Open result in position ${index + 1}`) },
               id: `maps-res-${p.id}`,
             })),
           });
@@ -1517,7 +1567,7 @@ function renderMaps(S, ctx) {
                 label: k.label,
                 icon: k.icon,
                 act: "maps-kind-search",
-                attrs: { "data-query": k.query },
+                attrs: { "data-query": k.query, ...ui.native(searchPane && M.sheetHeight !== "Peek" && k.label) },
                 id: `maps-kind-${idx}`,
               })).join("")}
             </div>
@@ -1533,7 +1583,7 @@ function renderMaps(S, ctx) {
                 title: esc(r),
                 leading: icon("history", "ico-sm"),
                 act: "maps-kind-search",
-                attrs: { "data-query": r },
+                attrs: { "data-query": r, "data-screen-withheld": true },
                 id: `maps-recent-${i}`,
               })),
             })}
@@ -1541,12 +1591,12 @@ function renderMaps(S, ctx) {
           ${ui.listGroup({
             heading: "Saved places",
             id: "maps-search-saved",
-            rows: savedPlaces.map((p) => ui.listRow({
+            rows: savedPlaces.map((p, index) => ui.listRow({
               title: esc(p.name),
               detail: esc(p.address),
               leading: icon("pin", "ico-sm"),
               act: "maps-select-place",
-              attrs: { "data-id": p.id },
+              attrs: savedAttrs(p, index),
               id: `maps-search-saved-${p.id}`,
             })),
           })}
@@ -1558,16 +1608,16 @@ function renderMaps(S, ctx) {
         plain: true,
         cls: "mw-place-list",
         id: "maps-saved-places",
-        rows: savedPlaces.map(p => ui.listRow({
+        rows: savedPlaces.map((p, index) => ui.listRow({
           title: esc(p.name), detail: esc(p.address.split(",")[0].trim()), leading: icon("star", "ico-sm"),
-          act: "maps-select-place", attrs: { "data-id": p.id }, id: `maps-saved-row-${esc(p.id)}`,
+          act: "maps-select-place", attrs: savedAttrs(p, index), id: `maps-saved-row-${esc(p.id)}`,
         })),
       }) : ui.emptyState({ icon: "bookmark", title: "No saved places yet" });
     } else if (M.mode === "Place" && activePlace) {
       const subtitle = activePlace.saved ? "Saved" : (activePlace.category || "Selected location");
       sheetContent = `
         <div class="mw-inline-row" style="justify-content:space-between;align-items:flex-start" data-proto-id="maps-place-header">
-          <div style="flex:1;min-width:0">
+          <div style="flex:1;min-width:0" data-screen-withheld>
             <h2 style="margin:0;font-family:var(--font-display);font-weight:var(--weight-light);font-size:var(--text-2xl)">${esc(activePlace.name || "Dropped pin")}</h2>
             <div style="font-size:var(--text-sm);color:var(--muted-foreground);margin-top:0.125rem">${esc(subtitle)}${activePlace.hours ? ` · ${esc(activePlace.hours)}` : ""}</div>
           </div>
@@ -1606,7 +1656,7 @@ function renderMaps(S, ctx) {
         ${ui.listGroup({
           id: "maps-place-details",
           rows: [
-            ui.listRow({ title: esc(activePlace.address || `${activePlace.lat.toFixed(4)}, ${activePlace.lng.toFixed(4)}`), detail: "Address", leading: icon("maps", "ico-sm"), id: "maps-place-addr-row" }),
+            ui.listRow({ title: esc(activePlace.address || `${activePlace.lat.toFixed(4)}, ${activePlace.lng.toFixed(4)}`), detail: "Address", leading: icon("maps", "ico-sm"), id: "maps-place-addr-row", attrs: { "data-screen-withheld": true } }),
             ...(activePlace.phone ? [ui.listRow({
               title: esc(activePlace.phone),
               detail: "Phone",
@@ -1669,12 +1719,13 @@ function renderMaps(S, ctx) {
 
     sheetHtml = `<section class="mw-maps-sheet ${heightCls}" aria-label="${esc(M.mode)} sheet" data-proto-id="maps-bottom-sheet">
       <div class="mw-maps-sheet-handle-row" data-proto-id="maps-sheet-controls">
-        <button type="button" class="mw-maps-sheet-handle" data-act="maps-cycle-sheet" aria-label="Resize sheet (${esc(M.sheetHeight)})" data-proto-id="maps-sheet-handle"></button>
+        <button type="button" class="mw-maps-sheet-handle" data-act="maps-cycle-sheet" aria-label="${resizeSearch || `Resize sheet (${esc(M.sheetHeight)})`}" data-proto-id="maps-sheet-handle"${ui.attrStr(ui.native(resizeSearch))}></button>
         <div style="position:absolute;right:0.75rem;top:0.35rem;display:flex;gap:0.25rem">
           ${["Peek", "Half", "Full"].map((h) => `<button type="button" style="font-size:var(--text-2xs);padding:0.15rem 0.4rem;border-radius:999px;background:${M.sheetHeight === h ? "var(--foreground)" : "var(--secondary)"};color:${M.sheetHeight === h ? "var(--background)" : "var(--muted-foreground)"};font-weight:600" data-act="maps-set-sheet" data-height="${h}" data-proto-id="maps-sheet-h-${h.toLowerCase()}">${h}</button>`).join("")}
         </div>
       </div>
-      <div class="mw-maps-sheet-body" ${title && M.mode === "Search" ? 'data-keep-scroll="1" data-proto-id="maps-results-body"' : 'data-proto-id="maps-sheet-body"'}>
+      <div class="mw-maps-sheet-body" ${title && M.mode === "Saved" ? 'data-keep-scroll="1" data-proto-id="maps-saved-body"' :
+        title && M.mode === "Search" ? 'data-keep-scroll="1" data-proto-id="maps-results-body"' : 'data-proto-id="maps-sheet-body"'}>
         ${sheetContent}
       </div>
     </section>`;
@@ -2282,6 +2333,8 @@ P.registerDomain("browser-maps", {
     },
     "maps-clear-recent": (S) => { S.maps.recentSearches = []; },
     "maps-select-place": (S, el) => {
+      const picked = savedPicks.get(el);
+      if (picked && mountedSavedPlace(S, el) !== picked) return;
       const id = el.dataset.id;
       S.maps.selectedPlaceId = id;
       S.maps.destPlaceId = id;

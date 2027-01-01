@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.maps
 
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.containsScreenRow
@@ -16,7 +17,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 
 internal const val MAPS_SEARCH_LABEL = "Search"
-private const val MAPS_SCREEN_CONTROL_LIMIT = 16
 
 internal sealed interface MapsPlacement {
     data object Canvas : MapsPlacement
@@ -373,7 +373,7 @@ internal fun MapsStore.mapsScreenSurface(
         val rows = frame.targets.keys.filterIsInstance<MapsPlacement.Saved>()
             .filter { it.list == list && it.position in 1..MAX_SAVED }.sortedBy { it.position }
         for (row in rows) {
-            if (size >= MAPS_SCREEN_CONTROL_LIMIT) break
+            if (size >= SCREEN_CONTROL_LIMIT) break
             val entry = state.savedPlaces.getOrNull(row.position - 1)?.takeIf { it.id == row.id } ?: continue
             add(ScreenControl.Button("Open saved place in position ${row.position}") {
                 val live = uiState.value

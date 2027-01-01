@@ -650,7 +650,7 @@ class AssistantStore(
             val notice = if (skippedCount > 0) {
                 "Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files (15 MB total) can be attached."
             } else {
-                null
+                state.attachmentNotice.takeIf { state.attachmentRead != null }
             }
             state.copy(
                 attachedScreenshots = combined,

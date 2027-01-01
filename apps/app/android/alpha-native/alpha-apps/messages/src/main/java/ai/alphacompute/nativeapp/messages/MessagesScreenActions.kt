@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
@@ -23,7 +24,6 @@ internal const val MESSAGES_BACK_LABEL = "Back"
 internal const val MESSAGES_ATTACH_LABEL = "Attach"
 internal const val MESSAGES_ATTACHMENTS_TITLE = "Attachments"
 internal const val MESSAGES_CLOSE_ATTACHMENTS_LABEL = "Close attachments"
-private const val MESSAGES_CONTROL_LIMIT = 16
 
 internal val NewChatField.label: String
     get() = when (this) {
@@ -310,7 +310,7 @@ internal fun MessagesStore.messagesScreenSurface(
                 row.position in screenRowPositions && row.thread.canOpenReadConversation() &&
                     order.getOrNull(row.position - 1) == row.thread
             }.sortedBy { it.position }
-            for (row in rows.take(MESSAGES_CONTROL_LIMIT - size)) {
+            for (row in rows.take(SCREEN_CONTROL_LIMIT - size)) {
                 add(ScreenControl.Button("Open conversation in position ${row.position}") {
                     openDrawnReadThread(state, row, foreground, mounts).also { if (it == true && current()) refreshThread() }
                 })

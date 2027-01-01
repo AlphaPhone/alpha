@@ -1265,19 +1265,66 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
-it('Maps Gas searches for a gas station (spec/app/maps/index.md, "Story: Search for a place")', async () => {
-  const { phone } = await preview("index");
+it('Maps Gas searches for a gas station (spec/app/maps/index.md, "Story: Search for a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, ask } = await preview("index");
   await phone.getByRole("button", { name: "Maps", exact: true }).click();
+  const controls = () => ask("What controls are visible");
+  expect(await controls()).toContain("Search Maps");
   const search = phone.getByRole("searchbox", { name: "Search Maps" });
   await search.click();
+  expect(await controls()).not.toMatch(/Home|Blue Bottle|Mission Dolores|Valencia|Mint St/);
   await phone.getByRole("button", { name: "Gas", exact: true }).click();
   expect(await search.inputValue()).toBe("gas station");
 });
 
-it('Maps opens a place number on the keypad for review (spec/app/maps/index.md, "Story: Search for a place")', async () => {
-  const { phone, page } = await preview("index");
+it('Maps opens a saved place by position and its number on the keypad for review (spec/app/maps/index.md, "Story: Search for a place"; spec/app/maps/index.md, "Story: Look at a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, page, ask, submit, action } = await preview("index");
   await selectNativeBuild(page);
   await phone.getByRole("button", { name: "Maps", exact: true }).click();
+  const first = "Open saved place in position 1";
+  const second = "Open saved place in position 2";
+  const offer = () => ask("What controls are visible");
+  const strip = phone.locator('[data-proto-id="maps-browse-chips"]');
+  const clip = await page.addStyleTag({ content: '[data-proto-id="maps-browse-chips"] { max-width: 13rem; padding-right: 4px; }' });
+  expect(await ask("Press " + second)).toContain("couldn’t find");
+  await strip.evaluate(row => { row.scrollLeft = row.scrollWidth; });
+  const scrolled = await offer();
+  expect(scrolled).toContain(second);
+  expect(scrolled).not.toContain(first);
+  expect(scrolled).not.toMatch(/Home|Blue Bottle|Valencia|Mint St|pl-coffee/);
+  await submit("Press " + second);
+  await phone.getByRole("heading", { name: "Blue Bottle Coffee" }).waitFor();
+  expect(await offer()).not.toMatch(/Open saved place|Blue Bottle|Mint St/);
+  await submit("Press Close place detail");
+  await clip.evaluate(style => { style.parentNode?.removeChild(style); });
+  await submit("Press Search Maps");
+  expect(await offer()).toContain("Raise the search");
+  await submit("Press Raise the search");
+  const suggestions = phone.locator('[data-proto-id="maps-results-body"]');
+  await suggestions.evaluate(row => { row.scrollTop = row.scrollHeight; });
+  const visible = await offer();
+  expect(visible).toContain(first);
+  expect(visible).not.toMatch(/Home|Blue Bottle|Mission Dolores|Valencia|Mint St/);
+  await submit("Press " + first);
+  await phone.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await submit("Press Close place detail");
+  await phone.getByRole("button", { name: "Saved places", exact: true }).click();
+  const sheet = await offer();
+  expect(sheet).toContain(first);
+  expect(sheet).toContain(second);
+  expect(sheet).not.toMatch(/Home|Blue Bottle|Valencia|Mint St|pl-coffee/);
+  await page.evaluate(() => {
+    document.addEventListener("click", function retarget(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.quint !== "pickSaved") return;
+      document.removeEventListener("click", retarget, true);
+      event.target.dataset.id = "pl-coffee";
+    }, true);
+  });
+  await submit("Press " + first);
+  expect(await action("pickSaved").count()).toBe(2);
+  await submit("Press " + first);
+  await phone.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await submit("Press Close place detail");
   await phone.locator('[data-proto-id="maps-saved-chip-pl-coffee"]').click();
   await phone.locator('[data-proto-id="maps-place-call-btn"]').click();
   const number = phone.getByRole("textbox", { name: "Phone number" });

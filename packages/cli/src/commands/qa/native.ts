@@ -1229,6 +1229,9 @@ function readFolders(prompt: string, ready: Matches) {
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close video") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
+const albumRows = ({ labels }: LiveWindow) => [...new Set(labels.filter((name) => /^Row(?:0[1-9]|1[0-8])$/u.test(name)))];
+const allAlbums: Matches = (ui) => ui.has("Albums") && !ui.has("Back to albums") && albumRows(ui).length === 18;
+const albumButtons = Array.from({ length: 18 }, (_, index) => "Open album in position " + (index + 1));
 const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
 
 function contactFields({ has, contactViewport, fields }: LiveWindow) {
@@ -2499,6 +2502,22 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-photos-albums", app: "Photos", criterion: "Ask Alpha switches an empty library to Albums",
     initial: ({ has }) => has("No photos") && has("Albums") && has("Library") && !has("No albums"),
     steps: [{ prompt: "Press Albums", reply: /^Done\.$/, after: ({ has }) => has("No albums") && has("Library") && !has("No photos") }],
+  },
+  {
+    id: "live-photos-dense", app: "Photos", criterion: "Ask Alpha lists 18 visible albums by position and opens the seventeenth",
+    initial: ({ has }) => has("Albums") && has("Library") && has("Tile01.png") && has("Tile18.png"),
+    steps: [
+      { prompt: "Press Albums", reply: /^Done\.$/u, after: allAlbums },
+      { prompt: "What controls are visible", after: allAlbums,
+        reply: new RegExp("^Albums\\s+Visible controls include Photos tools, Library, Videos, " + albumButtons.join(", ") + "\\.$", "u") },
+      (before) => {
+        const name = albumRows(before)[16];
+        if (!name || !allAlbums(before)) throw new LivePrerequisite("Show all 18 test albums above the Ask Alpha bar.");
+        return { prompt: "Press Open album in position 17", reply: /^Done\.$/u,
+          after: ({ has }) => has("Back to albums") && has(name) && has("Tile" + name.slice(3) + ".png") };
+      },
+      { prompt: "Press Back to albums", reply: /^Done\.$/u, after: allAlbums },
+    ],
   },
 ];
 

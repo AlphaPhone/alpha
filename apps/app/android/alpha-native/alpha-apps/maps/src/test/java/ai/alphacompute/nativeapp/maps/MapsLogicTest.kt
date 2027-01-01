@@ -593,18 +593,25 @@ class MapsLogicTest {
         val results = Rect(0f, 400f, 350f, 900f)
         val row = Rect(0f, 650f, 350f, 700f)
         var rowBottom = 700f
-        val top = Rect(0f, 0f, 350f, 200f)
-        val chips = Rect(0f, 100f, 350f, 150f)
-        var chip = Rect(200f, 100f, 350f, 150f)
-        var savedPosition = 61
+        val chipPositions = 38..61
+        val top = Rect(0f, 0f, chipPositions.count() * 160f, 200f)
+        val chips = Rect(0f, 100f, top.right, 150f)
+        val lastChip = Rect(chips.right - 150f, chips.top, chips.right, chips.bottom)
+        var chipOffset = 0f
+        var sheetPosition = 61
         fun draw(): MapsScreenFrame? {
             val state = store.uiState.value
-            fun MutableSet<MapsPlacement.Target>.savedRow(list: MapsPlacement.SavedList, bounds: Rect, viewport: Rect) {
-                val entry = state.savedPlaces.getOrNull(savedPosition - 1) ?: return
-                if (list.shows(bounds, viewport, top, results, rowBottom)) add(MapsPlacement.Saved(list, savedPosition, entry.id))
+            fun MutableSet<MapsPlacement.Target>.savedRow(list: MapsPlacement.SavedList, position: Int, bounds: Rect, viewport: Rect) {
+                val entry = state.savedPlaces.getOrNull(position - 1) ?: return
+                if (list.shows(bounds, viewport, top, results, rowBottom)) add(MapsPlacement.Saved(list, position, entry.id))
             }
             val targets: Set<MapsPlacement.Target> = when (state.activeSheet) {
-                MapsSheet.NONE -> buildSet { savedRow(MapsPlacement.SavedList.CHIPS, chip, chips) }
+                MapsSheet.NONE -> buildSet {
+                    for (position in chipPositions) {
+                        val offset = chipOffset + (position - chipPositions.last) * 160f
+                        savedRow(MapsPlacement.SavedList.CHIPS, position, lastChip.translate(offset, 0f), chips)
+                    }
+                }
                 MapsSheet.SEARCH_RESULTS -> buildSet {
                     add(MapsPlacement.Button.CLOSE_RESULTS)
                     if (results.containsScreenRow(row, rowBottom)) add(MapsPlacement.Result(resultPosition, "p-$resultPosition"))
@@ -613,7 +620,7 @@ class MapsLogicTest {
                 MapsSheet.DIRECTIONS -> setOf(MapsPlacement.Button.CLOSE_DIRECTIONS)
                 MapsSheet.SAVED_PLACES -> buildSet {
                     add(MapsPlacement.Button.CLOSE_SAVED)
-                    savedRow(MapsPlacement.SavedList.SHEET, row, results)
+                    savedRow(MapsPlacement.SavedList.SHEET, sheetPosition, row, results)
                 }
             }
             return frames.capture(state, MapTileStyle.LIGHT, searchPills.capture(state), targets.associateWith { it }, visit)
@@ -697,13 +704,14 @@ class MapsLogicTest {
         assertTrue(store.uiState.value.searchResults.isEmpty())
 
         val openSaved = "Open saved place in position 61"
+        assertEquals(24, offer().targets.count { it.label.startsWith("Open saved place in position ") })
         val visible = offer().targets.single { it.label == openSaved }
         assertTrue(offer().targets.none { "Private" in it.label || "saved-" in it.label || "36.5" in it.label })
-        chip = Rect(201f, 100f, 351f, 150f)
+        chipOffset = 1f
         frame = draw()
         assertFalse(offer().targets.any { it.label == openSaved })
         assertEquals(false, actions.perform(assistant, frame, visible.id, ScreenInput.Press))
-        chip = Rect(200f, 100f, 350f, 150f)
+        chipOffset = 0f
         frame = draw()
         val oldVisit = offer().targets.single { it.label == openSaved }
         visit = MapsVisits.Visit(null, "owner")
@@ -734,7 +742,7 @@ class MapsLogicTest {
         assertEquals(false, actions.perform(assistant, frame, aboveDock.id, ScreenInput.Press))
         assertFalse(offer().targets.any { it.label == openSaved })
         rowBottom = 700f
-        savedPosition = 60
+        sheetPosition = 60
         frame = draw()
         val oldList = offer().targets.single { it.label == "Open saved place in position 60" }
         store.deleteSavedPlace("saved-1")
