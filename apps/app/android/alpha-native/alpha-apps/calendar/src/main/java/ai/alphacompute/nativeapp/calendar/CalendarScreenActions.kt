@@ -65,12 +65,24 @@ internal fun CalendarStore.calendarScreenSurface(
     ) return null
     suspend fun confirmState(matches: (CalendarUiState) -> Boolean) = confirm { matches(it.state) }
 
+    val dismiss = if (state.statusBanner != null && DISMISS_CALENDAR_STATUS_LABEL in frame.visibleNavigation) {
+        ScreenControl.Button(DISMISS_CALENDAR_STATUS_LABEL) {
+            if (uiState.value !== state) return@Button false
+            clearStatusBanner()
+            confirm {
+                it.state.statusBanner == null && DISMISS_CALENDAR_STATUS_LABEL !in it.visibleNavigation &&
+                    it.state.selectedReminder === state.selectedReminder &&
+                    (state.selectedReminder == null || CLOSE_REMINDER_LABEL in it.visibleNavigation)
+            }
+        }
+    } else null
+
     // spec/app/calendar/index.md, "Opening a reminder shows that reminder by itself until I go back"
     if (state.selectedReminder != null) {
         if (state.draft != null || state.selectedEventId != null || state.panel != CalendarPanel.Closed ||
             CLOSE_REMINDER_LABEL !in frame.visibleNavigation
         ) return null
-        return ScreenSurface("calendar", "calendar-reminder", listOf(
+        return ScreenSurface("calendar", "calendar-reminder", listOfNotNull(
             ScreenControl.Button(CLOSE_REMINDER_LABEL) {
                 if (!closeReminder(state)) return@Button false
                 confirm { drawn ->
@@ -83,6 +95,7 @@ internal fun CalendarStore.calendarScreenSurface(
                         } else state.selectedDate.toString() in drawn.visibleNavigation)
                 }
             },
+            dismiss,
         ))
     }
 
@@ -154,14 +167,6 @@ internal fun CalendarStore.calendarScreenSurface(
             controls = controls + choices,
         )
     }
-
-    val dismiss = if (state.statusBanner != null && DISMISS_CALENDAR_STATUS_LABEL in frame.visibleNavigation) {
-        ScreenControl.Button(DISMISS_CALENDAR_STATUS_LABEL) {
-            if (uiState.value !== state) return@Button false
-            clearStatusBanner()
-            confirm { it.state.statusBanner == null && DISMISS_CALENDAR_STATUS_LABEL !in it.visibleNavigation }
-        }
-    } else null
 
     state.selectedEvent?.let { selected ->
         val controls = buildList {

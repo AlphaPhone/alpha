@@ -152,7 +152,10 @@ internal fun checklistToggleLabel(index: Int, checked: Boolean) =
 internal val NoteEntry.showsBodyEditor: Boolean
     get() = checklist.isEmpty() || body.isNotEmpty()
 
-internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurface? {
+internal fun NotesStore.notesScreenSurface(
+    frame: NotesScreenFrame,
+    finishEditor: () -> Unit = this::closeEditor,
+): ScreenSurface? {
     val state = frame.state
     val visible = frame.visible
     if (state.moveSheet != null) {
@@ -269,10 +272,15 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             if (frame.confirmsControl(updated, NotesScreenControl.ChecklistField(added.id))) true else null
         }
         val controls = buildList {
-            if (NotesScreenControl.BACK in visible) {
-                add(ScreenControl.Button(NotesScreenControl.BACK.label) {
-                    closeEditor()
-                    uiState.value.editor == null
+            for (exit in listOf(NotesScreenControl.BACK, NotesScreenControl.DONE)) {
+                if (exit !in visible) continue
+                add(ScreenControl.Button(exit.label) {
+                    if (uiState.value !== state) return@Button false
+                    finishEditor()
+                    val updated = uiState.value
+                    if (updated.editor != null) return@Button false
+                    val target = if (updated.showsSearch) NotesScreenControl.CLOSE_SEARCH else NotesScreenControl.LIST_OPTIONS
+                    if (frame.confirmsControl(updated, target)) true else null
                 })
             }
             if (NotesScreenControl.MORE_OPTIONS in visible) {
