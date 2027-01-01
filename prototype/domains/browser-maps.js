@@ -1346,6 +1346,48 @@ const MAP_SHEETS = {
   Saved: ["Saved places", "Close saved places"],
 };
 
+const SAVED_LISTS = { Browse: "maps-browse-chips", Search: "maps-search-saved", Saved: "maps-saved-places" };
+const SAVED_STORY = 'spec/app/maps/index.md, "Story: Look at a place"';
+const MAX_SAVED = 200;
+const savedPicks = new WeakMap();
+const savedLabel = position => `Open saved place in position ${position}`;
+
+function nativeMapReady(M) {
+  return P.nativeSuite && !M.disclosureShown && !M.creditsOpen && !M.renaming &&
+    !M.searching && !M.planning && M.status === "ok";
+}
+
+function mountedSavedPlace(S, el) {
+  const M = S.maps;
+  const list = SAVED_LISTS[M.mode];
+  const position = Number(el.dataset.savedPosition);
+  if (!list || S.view !== "Maps" || !nativeMapReady(M) || !el.isConnected || el.disabled ||
+      !Number.isInteger(position) || position < 1 || position > MAX_SAVED || el.dataset.nativeControl !== savedLabel(position) ||
+      (M.mode === "Search" && (M.searchQuery.trim() || M.searchFailed))) return;
+  const entry = M.places.filter(place => place.saved)[position - 1];
+  const viewport = el.closest(`[data-proto-id="${list}"]`);
+  if (!entry || entry.id !== el.dataset.id || viewport?.querySelectorAll('[data-act="maps-select-place"]')[position - 1] !== el) return;
+  const bounds = el.getBoundingClientRect();
+  const clip = viewport.getBoundingClientRect();
+  if (bounds.width < 1 || bounds.height < 1 || bounds.left < clip.left || bounds.right > clip.right ||
+      bounds.top < clip.top || bounds.bottom > clip.bottom) return;
+  if (M.mode !== "Browse") {
+    const sheet = viewport.closest(".mw-maps-sheet-body");
+    if (!sheet || bounds.bottom > sheet.getBoundingClientRect().bottom - parseFloat(getComputedStyle(sheet).paddingBottom) + 1) return;
+  }
+  return entry;
+}
+
+P.captureSavedPlace = (S, el) => {
+  const M = S.maps;
+  const entry = mountedSavedPlace(S, el);
+  if (!entry) return;
+  savedPicks.set(el, entry);
+  return after => S.view === "Maps" && S.maps === M && M.mode === "Place" && getActivePlace(M) === entry &&
+    entry.saved && after?.title === "Place details" && after.page.querySelector('[data-proto-id="maps-place-header"]') &&
+    after.controls.some(control => !control.disabled && control.label === "Close place detail");
+};
+
 function darkMapActive(S) {
   return S.maps.darkMap ?? !!P.THEME_PACKS.find(pack => pack.id === S.themePack)?.dark;
 }
@@ -1361,9 +1403,13 @@ function renderMaps(S, ctx) {
   const currentStep = activeRoute ? activeRoute.steps[Math.min(M.navStepIdx, activeRoute.steps.length - 1)] : null;
   const hasSheet = M.mode === "Search" || M.mode === "Place" || M.mode === "Directions" || M.mode === "Saved";
   const darkMap = darkMapActive(S);
-  const available = P.nativeSuite && !M.disclosureShown && !M.creditsOpen && !M.renaming &&
-    !M.searching && !M.planning && M.status === "ok" && (M.mode !== "Place" || activePlace);
+  const available = nativeMapReady(M) && (M.mode !== "Place" || activePlace);
   const [title, close] = (available && MAP_SHEETS[M.mode]) || [];
+  const savedAttrs = (place, index) => ({
+    "data-id": place.id, "data-story": SAVED_STORY, "data-quint": "pickSaved",
+    "data-saved-position": title && index < MAX_SAVED && index + 1,
+    ...ui.native(title && index < MAX_SAVED && savedLabel(index + 1)),
+  });
   const topStyle = P.nativeSuite ? ' style="pointer-events:auto"' : "";
 
   // Top floating area varies by mode
@@ -1383,7 +1429,7 @@ function renderMaps(S, ctx) {
       ${M.mode === "Browse" && (P.nativeSuite || M.fromEvent || savedPlaces.length > 0) ? `<div class="mw-maps-chips" data-keep-scroll data-proto-id="maps-browse-chips">
         ${P.nativeSuite ? ui.chip({ label: "Saved places", icon: "bookmark", act: "maps-saved", id: "maps-saved" }) : ""}
         ${M.fromEvent ? `<button type="button" class="mw-maps-chip active" data-act="maps-back-event" data-proto-id="maps-back-event">${icon("calendar", "ico-xs")} Back to event</button>` : ""}
-        ${savedPlaces.map((p) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-id="${esc(p.id)}" data-proto-id="maps-saved-chip-${esc(p.id)}">${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("")}
+        ${savedPlaces.map((p, index) => `<button type="button" class="mw-maps-chip" data-act="maps-select-place" data-proto-id="maps-saved-chip-${esc(p.id)}"${ui.attrStr(savedAttrs(p, index))}>${icon("pin", "ico-xs")} ${esc(p.name)}</button>`).join("")}
       </div>` : ""}
     </div>`;
   } else if (M.mode === "Directions") {
@@ -1541,12 +1587,12 @@ function renderMaps(S, ctx) {
           ${ui.listGroup({
             heading: "Saved places",
             id: "maps-search-saved",
-            rows: savedPlaces.map((p) => ui.listRow({
+            rows: savedPlaces.map((p, index) => ui.listRow({
               title: esc(p.name),
               detail: esc(p.address),
               leading: icon("pin", "ico-sm"),
               act: "maps-select-place",
-              attrs: { "data-id": p.id },
+              attrs: savedAttrs(p, index),
               id: `maps-search-saved-${p.id}`,
             })),
           })}
@@ -1558,9 +1604,9 @@ function renderMaps(S, ctx) {
         plain: true,
         cls: "mw-place-list",
         id: "maps-saved-places",
-        rows: savedPlaces.map(p => ui.listRow({
+        rows: savedPlaces.map((p, index) => ui.listRow({
           title: esc(p.name), detail: esc(p.address.split(",")[0].trim()), leading: icon("star", "ico-sm"),
-          act: "maps-select-place", attrs: { "data-id": p.id }, id: `maps-saved-row-${esc(p.id)}`,
+          act: "maps-select-place", attrs: savedAttrs(p, index), id: `maps-saved-row-${esc(p.id)}`,
         })),
       }) : ui.emptyState({ icon: "bookmark", title: "No saved places yet" });
     } else if (M.mode === "Place" && activePlace) {
@@ -1674,7 +1720,8 @@ function renderMaps(S, ctx) {
           ${["Peek", "Half", "Full"].map((h) => `<button type="button" style="font-size:var(--text-2xs);padding:0.15rem 0.4rem;border-radius:999px;background:${M.sheetHeight === h ? "var(--foreground)" : "var(--secondary)"};color:${M.sheetHeight === h ? "var(--background)" : "var(--muted-foreground)"};font-weight:600" data-act="maps-set-sheet" data-height="${h}" data-proto-id="maps-sheet-h-${h.toLowerCase()}">${h}</button>`).join("")}
         </div>
       </div>
-      <div class="mw-maps-sheet-body" ${title && M.mode === "Search" ? 'data-keep-scroll="1" data-proto-id="maps-results-body"' : 'data-proto-id="maps-sheet-body"'}>
+      <div class="mw-maps-sheet-body" ${title && M.mode === "Saved" ? 'data-keep-scroll="1" data-proto-id="maps-saved-body"' :
+        title && M.mode === "Search" ? 'data-keep-scroll="1" data-proto-id="maps-results-body"' : 'data-proto-id="maps-sheet-body"'}>
         ${sheetContent}
       </div>
     </section>`;
@@ -2282,6 +2329,8 @@ P.registerDomain("browser-maps", {
     },
     "maps-clear-recent": (S) => { S.maps.recentSearches = []; },
     "maps-select-place": (S, el) => {
+      const picked = savedPicks.get(el);
+      if (picked && mountedSavedPlace(S, el) !== picked) return;
       const id = el.dataset.id;
       S.maps.selectedPlaceId = id;
       S.maps.destPlaceId = id;

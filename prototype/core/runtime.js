@@ -272,6 +272,7 @@ function askAlphaDrawn(S) {
 
 const ui = {
   esc,
+  attrStr,
   fmtTime,
   fmtStopwatch,
   icon: (name, cls = "ico") => (P.icon ? P.icon(name, cls) : ""),
@@ -832,12 +833,18 @@ function bootPrototype(config = {}) {
       const previous = list.rows[index];
       return item === previous.item && action === previous.action && endpoint === previous.endpoint && menu === previous.menu;
     });
-    const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16,
+    const rowsOffered = native && ({
+      Photos: ["Photo library", "Videos", "Albums", "Album"],
+      Phone: ["Recent calls", "Phone contacts"],
+      Messages: ["Messages"],
+      Maps: ["Maps", "Saved places", "Map search results"],
+    })[S.view]?.includes(fixedTitle);
+    const limit = rowsOffered ? 80 : { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16,
       Clock: fixedTitle === "Alarms" ? 80 : fixedTitle === "Timers" ? 16 : undefined }[S.view];
-    const rowLimit = { Contacts: 11, Maps: 12 }[S.view] ?? limit;
-    const ordered = native && S.view === "Clock" && fixedTitle === "Alarms"
-      ? [...candidates].sort((a, b) => Number(a.dataset.act === "clk-alarm-menu") - Number(b.dataset.act === "clk-alarm-menu"))
-      : candidates;
+    const rowLimit = S.view === "Contacts" ? 11 : S.view === "Maps" && !page.querySelector("[data-saved-position]") ? 12 : limit;
+    const last = rowsOffered ? el => / in position \d+$/.test(el.dataset.nativeControl)
+      : native && S.view === "Clock" && fixedTitle === "Alarms" ? el => el.dataset.act === "clk-alarm-menu" : undefined;
+    const ordered = last ? [...candidates].sort((a, b) => Number(last(a)) - Number(last(b))) : candidates;
     for (const el of ordered) {
       const chooser = !native && el.matches('button[role="combobox"][data-screen-choice][data-change][aria-expanded="false"]');
       const field = chooser || el.matches("input,textarea,select");
@@ -884,6 +891,13 @@ function bootPrototype(config = {}) {
         if (clockRow?.action !== action || clockRow.item.id !== el.dataset.id || clockRow.label !== el.dataset.nativeControl) continue;
       }
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
+      let openedPlace;
+      if (native && S.view === "Maps" && el.hasAttribute("data-saved-position")) {
+        const anchor = fixedTitle === "Saved places" ? "Close saved places" : "Search";
+        if (!controls.some(c => !c.disabled && c.name === anchor)) continue;
+        openedPlace = P.captureSavedPlace(S, el);
+        if (!openedPlace) continue;
+      }
       if (row && (field || !/^[1-9][0-9]{0,8}$/.test(row[1]) || ++placedRows > rowLimit)) continue;
       const labelled = (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" ").trim();
       const name = fixed ? declared : (media?.label || el.dataset.screenLabel || el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
@@ -908,7 +922,7 @@ function bootPrototype(config = {}) {
         continue;
       }
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
-      controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media });
+      controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab, media, openedPlace });
     }
     const names = new Set(controls.map(control => control.name.toLowerCase()));
     const assigned = new Set();
@@ -1064,7 +1078,7 @@ function bootPrototype(config = {}) {
         (value.length > 255 || ["", ".", ".."].includes(value.trim()) || /[\\/\p{Cc}]/u.test(value))) {
       return "That value doesn’t fit this field.";
     }
-    const apply = ({ el, label, chooser, clockRow, browserTab, media }) => {
+    const apply = ({ el, label, chooser, clockRow, browserTab, media, openedPlace }) => {
       S.assistantDetent = "Bar";
       if (press) {
         const before = seen.page.innerHTML;
@@ -1077,6 +1091,7 @@ function bootPrototype(config = {}) {
         if (browserTab) browserTab.press();
         else el.click();
         const after = screenControls();
+        if (openedPlace && !openedPlace(after)) return "I couldn’t confirm that action.";
         if (media && !media.arrived(after?.page)) return "I couldn’t confirm that action.";
         if (browserTab && !browserTab.arrived(after)) return "I couldn’t confirm that action.";
         if (seen.native && (el.dataset.act === "cam-set-zoom" || el.dataset.act === "note-tint") &&

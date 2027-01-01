@@ -14,6 +14,7 @@ import ai.alphacompute.ipc.NativeSettingsScreen;
 import android.app.DirectAction;
 import android.content.ComponentName;
 import android.os.Bundle;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -855,12 +856,40 @@ public final class NativeAppScreensTest {
         }
     }
 
-    @Test public void oversizedOffersAreRejectedEvenForIndividuallyValidPositions() {
+    @Test public void oversizedOffersAreRejectedEvenForIndividuallyValidPositions() throws Exception {
         var actions = new ArrayList<DirectAction>();
         for (int i = 1; i <= 16; i++) actions.add(action("maps", "maps-results", button("Open result in position " + i)));
         assertNotNull(AlphaNativeScreen.Offer.parse(component("maps"), actions, 1));
         actions.add(action("maps", "maps-results", button("Open result in position 17")));
         assertNull(AlphaNativeScreen.Offer.parse(component("maps"), actions, 1));
+        for (String layer : List.of("photos-all", "photos-videos", "photos-album", "photos-albums",
+            "phone-contacts", "phone-recents", "messages-list", "maps-main", "maps-saved", "maps-search")) {
+            String view = layer.substring(0, layer.indexOf('-'));
+            String prefix = switch (layer) {
+                case "phone-recents" -> "Expand recent call";
+                case "phone-contacts" -> "Open favorite contact";
+                case "messages-list" -> "Open conversation";
+                case "photos-albums" -> "Open album";
+                case "maps-main", "maps-search", "maps-saved" -> "Open saved place";
+                default -> "Open item";
+            };
+            var visible = new ArrayList<Control>();
+            if (view.equals("maps")) visible.add(layer.equals("maps-saved") ? button("Close saved places") : field("Search"));
+            int last = view.equals("maps") ? 200 : 999999999;
+            while (visible.size() < 80) visible.add(button(prefix + " in position " + (last - 79 + visible.size())));
+            var offer = parse(view, layer, visible.toArray(Control[]::new));
+            assertNotNull(layer, offer);
+            var description = screen(offer);
+            assertTrue(layer, description.toString().getBytes(StandardCharsets.UTF_8).length <= 8192);
+            var target = description.getJSONArray("controls").getJSONObject(79);
+            assertEquals(layer, prefix + " in position " + last, target.getString("label"));
+            if ("Open item".equals(prefix)) assertEquals("outward", target.getString("consequence"));
+            var operation = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                .put("role", "button").put("label", target.getString("label"));
+            assertNotNull(layer, offer.measured(AlphaNativeScreen.Operation.parse(operation)));
+            visible.add(button(prefix + " in position 1"));
+            assertNull(layer, parse(view, layer, visible.toArray(Control[]::new)));
+        }
     }
 
     @Test public void metadataAttachesValidatedSelectedObjectAndRedactsSensitiveOrProtectedContext() throws Exception {

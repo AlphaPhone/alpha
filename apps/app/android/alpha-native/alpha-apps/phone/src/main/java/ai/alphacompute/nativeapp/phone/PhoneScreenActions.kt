@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenDock
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
@@ -21,8 +22,6 @@ internal const val DIAL_BACKSPACE_LABEL = "Backspace"
 internal const val RECENT_CONTACT_LABEL = "Contact"
 internal const val CONTACT_DETAILS_TITLE = "Contact details"
 internal const val CLOSE_CONTACT_DETAILS_LABEL = "Close contact details"
-
-internal const val PHONE_SCREEN_CONTROL_LIMIT = 17
 
 internal val PhoneTab.screenDock get() = if (this == PhoneTab.KEYPAD) ScreenDock.STOWED_ABOVE_BAR else ScreenDock.WIDE
 
@@ -250,7 +249,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                 val rows = frame.anchors.contactRows.values.filter { row ->
                     row.source.position.number in screenRowPositions && order.at(row.source.position) == row.source.contact
                 }.sortedWith(compareBy({ it.source.position.section }, { it.source.position.number }))
-                for (row in rows.take((PHONE_SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
+                for (row in rows.take((SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
                     val position = row.source.position
                     add(ScreenControl.Button("${position.section.action} in position ${position.number}") {
                         openDrawnContactRow(state, row, foreground, mounts)
@@ -287,7 +286,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                     || (state.expandedRecentId == row.mount.entryId) != (panel == RecentPanel.OPEN)) return@mapNotNull null
                 row to panel
             }.sortedWith(compareBy({ it.second == RecentPanel.CLOSED }, { it.first.mount.position }))
-            for ((row, panel) in recentControls.take((PHONE_SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
+            for ((row, panel) in recentControls.take((SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
                 add(ScreenControl.Button("${panel.verb} recent call in position ${row.mount.position}") {
                     toggleDrawnRecentRow(state, row, panel, recentVisit, mounts)
                 })

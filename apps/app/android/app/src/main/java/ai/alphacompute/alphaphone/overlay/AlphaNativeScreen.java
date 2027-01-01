@@ -101,7 +101,6 @@ final class AlphaNativeScreen {
     private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
     private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
     private static final int SAVED_ROWS_CONTROL_LIMIT = 60;
-    private static final int ALARM_LIST_CONTROL_LIMIT = 80;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
     private static final String NATIVE_PHONE_VOICEMAIL = "phone-voicemail";
@@ -300,6 +299,29 @@ final class AlphaNativeScreen {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
         boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
         boolean localControlsOnly() { return localAssistant() || BROWSER_ACTIVITY.equals(activity); }
+
+        int controlLimit(String layer) {
+            if (NATIVE_CLOCK.equals(activity)) {
+                if (clockAlarmDraft(layer)) return CLOCK_ALARM_DRAFT.size() - 1;
+                return switch (layer) {
+                    case "clock-alarms" -> AlphaIpcContract.MAX_SCREEN_CONTROLS;
+                    case "clock-timer" -> SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT;
+                    default -> 16;
+                };
+            }
+            if (layers.containsKey(layer)) {
+                switch (layer) {
+                    case "photos-all", "photos-videos", "photos-albums", "photos-album",
+                        NATIVE_PHONE_CONTACTS, NATIVE_PHONE_RECENTS, NATIVE_MESSAGES_LIST,
+                        "maps-main", MAPS_PANE, MAPS_SAVED -> { return AlphaIpcContract.MAX_SCREEN_CONTROLS; }
+                }
+            }
+            return switch (activity.getPackageName()) {
+                case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
+                case NATIVE_PHONE -> layers.get(NATIVE_PHONE_KEYPAD).size();
+                default -> 16;
+            };
+        }
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
@@ -1071,13 +1093,7 @@ final class AlphaNativeScreen {
         @SuppressWarnings("deprecation")
         static Offer parse(ComponentName activity, List<DirectAction> actions, long generation) {
             App app = appAt(activity);
-            if (app == null) return null;
-            int controlLimit = switch (app.activity().getPackageName()) {
-                case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
-                case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
-                default -> NATIVE_CLOCK.equals(activity) ? ALARM_LIST_CONTROL_LIMIT : 16;
-            };
-            if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
+            if (app == null || actions == null || actions.isEmpty() || actions.size() > AlphaIpcContract.MAX_SCREEN_CONTROLS) return null;
             SuiteScreenObservation.Profile suiteProfile = SuiteScreenObservation.profileFor(app.activity());
             if (suiteProfile != null) return suiteWeb(app, suiteProfile, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
@@ -1106,6 +1122,7 @@ final class AlphaNativeScreen {
                 Bundle extras = action.getExtras();
                 if (extras == null || !PROTOCOL.equals(extras.get("protocol"))
                     || !app.view().equals(extras.get("view")) || !(extras.get("layer") instanceof String place)
+                    || (layer == null && actions.size() > app.controlLimit(place))
                     || (layer != null && !layer.equals(place))
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
@@ -1287,10 +1304,6 @@ final class AlphaNativeScreen {
                 }
             }
             if (NATIVE_CLOCK.equals(activity)) {
-                int limit = clockAlarmDraft(layer) ? CLOCK_ALARM_DRAFT.size() - 1
-                    : "clock-alarms".equals(layer) ? ALARM_LIST_CONTROL_LIMIT
-                    : "clock-timer".equals(layer) ? SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT : 16;
-                if (actions.size() > limit) return null;
                 if ("clock-alarms".equals(layer)) {
                     for (var control : byControl.keySet()) {
                         String label = control.label();
