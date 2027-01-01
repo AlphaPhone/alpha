@@ -2037,7 +2037,7 @@ it('Reviews schedule choices in the current native workflow draft and cancels wi
   });
   const clipped = await page.addStyleTag({ content: `[data-proto-id="wf-items-list"] { transform: translateY(${edge}px); }` });
   expect(await ask("Press Open routine in position 1")).toContain("couldn’t find");
-  await clipped.evaluate(style => style.remove());
+  await clipped.evaluate(style => { style.parentNode?.removeChild(style); });
   const controls = await ask("What buttons are visible");
   expect(controls).toContain("Open routine in position 1");
   expect(controls).not.toMatch(/Daily Morning Brief|Receipt Note Archiver|Evening Inbox Triage/);
