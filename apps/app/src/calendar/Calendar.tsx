@@ -539,6 +539,51 @@ function eventControl(
   };
 }
 
+// spec/app/calendar/editor.md, "Story: Write an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function slotControl(
+  source: EventSource, day: number, hour: number, select: (hour: number, current?: (state: Editor.Editor) => boolean) => Promise<boolean>,
+): Pick<NonNullable<CalendarBlock["screen"]>, "bind" | "press"> | undefined {
+  const start = localWallTime(day, hour, 0);
+  if (!wallTimeSavable(start.kind)) return undefined;
+  const { runtime, shown, visit, revision } = source;
+  return {
+    bind(button) {
+      if (button) return bindScreenControlVisit(button, source);
+    },
+    press({ currentTarget: button }) {
+      if (claimScreenPress(button, async () => {
+        const root = button.closest(calendarRoot);
+        const rows = button.closest(calendarEventList);
+        if (!root || !rows) return false;
+        const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+        const before = readEditor();
+        const current = (state: Editor.Editor) => {
+          const live = runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
+          const box = button.getBoundingClientRect();
+          return state.owner === live.owner && state.issuedDraft === before.issuedDraft && !state.unreadable && state.banner === "NoBanner"
+            && dayReadVisit(live) === visit && !View.asksAtNewEvent(live) && !partialPhoneRead(live, shown) && shown.snapshot() === revision
+            && screenControlVisit(button) === source && root.getAttribute("data-alpha-suite-layer") === "calendar-day"
+            && rows.getAttribute("data-alpha-calendar-phone-read") === visit && rows.contains(button) && root.contains(rows)
+            && !isScreenTargetProtected(button) && screenFullyVisible(button)
+            && button.ownerDocument.elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+              .find((element) => !element.closest("[data-alpha-assistant-host]")) === button;
+        };
+        if (!await select(hour, current)) return false;
+        const expected = editorReady(Editor.opened(day, before));
+        return { destination: "same-view", confirmed: () => {
+          const form = root.querySelector(`[data-alpha-suite-layer="${newEventLayer}"]`);
+          const after = readEditor();
+          if (!form || !seeScreen(button.ownerDocument)?.root?.contains(form) || form.getAttribute("data-alpha-suite-ready") !== expected
+            || !after.shown || after.day !== day || editorReady(after) !== expected) return false;
+          const fields = runtime.runSync(kept(day, after.owner, after.draftId));
+          return fields.draftId === after.draftId && fields.begin === start.ms && fields.end === start.ms + hourMs && drawnTiming(form)?.(fields) === true;
+        } };
+      })) return;
+      void select(hour);
+    },
+  };
+}
+
 function bindSearchReset(button: HTMLButtonElement | null) {
   if (!button) return undefined;
   return suiteScreenDestination(button, () => {
@@ -832,6 +877,8 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
 }) {
   const { state: s, send: sendView } = useView(runtime);
   const eventSource = useEventSource(runtime, s, s?.layout === "Agenda" ? "Agenda" : "Timeline");
+  const slots = useMemo(() => thinDays && canNewEvent && count === 1 && eventSource && !eventSource.standalone
+    ? { ...eventSource, schedule } : undefined, [thinDays, canNewEvent, count, eventSource, schedule]);
   const invitations = useEventSource(runtime, s, thinDays && invites.length > 0 ? "Invitations" : undefined);
   const owner = s?.owner ?? 0;
   const anchor = s?.anchor ?? 0;
@@ -905,10 +952,17 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     const hours = axisHours(Math.min(...spans.map((one) => one.first)), Math.max(...spans.map((one) => one.last)));
     const firstHour = hours[0]?.hour ?? 7;
     const lastHour = hours.at(-1)?.hour ?? 23;
-    return <CalendarTimeline hours={hours} data-alpha-calendar-phone-read={visit} data-screen-scrollport=""
+    const timed = columns.length > 0 ? [] : lanes(rows, s.anchor);
+    const select = (hour: number, current?: (state: Editor.Editor) => boolean) =>
+      runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor, undefined, hour, current));
+    const offered = slots ? hours.map(({ hour, label }) => ({
+      hour, label, screen: timed.some(({ start, length }) => start < hour + 1 && start + length > hour)
+        ? undefined : slotControl(slots, s.anchor, hour, select),
+    })) : hours;
+    return <CalendarTimeline hours={offered} data-alpha-calendar-phone-read={visit} data-screen-scrollport=""
       className={cn("pt-2", dockClearance)}
-      onSlotSelect={canNewEvent && columns.length === 0 ? (hour) => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor, undefined, hour)) : undefined}
-      blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed, position) => {
+      onSlotSelect={canNewEvent && columns.length === 0 ? (hour) => void select(hour) : undefined}
+      blocks={timed.map((placed, position) => {
         const drawn = block(placed.row, s.anchor, placed);
         const screen = thinDays && eventSource && eventControl(eventSource, placed.row, position, drawn.onOpen);
         return screen ? { ...drawn, screen } : drawn;
@@ -1295,7 +1349,7 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
       actions={s.front && menu ? (
         <>
           {editing ? (
-            <CalendarHeaderAction aria-label="Edit event" className="size-11"
+            <CalendarHeaderAction aria-label="Edit event" className="size-11" data-alpha-suite-control={thinEdit ? editEventLayer : undefined}
               onClick={() => void runtime.runPromise(startForm(edit, civilDay(row.begin), row))}>
               <Pencil aria-hidden />
             </CalendarHeaderAction>
@@ -1306,7 +1360,7 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
             </CalendarHeaderAction>
           ) : null}
           <CalendarEventMenu thinLayer={thinEdit ? "calendar-event-actions" : undefined} items={[
-            ...(editing ? [{ label: "Edit", name: "Edit event", thinDestination: thinEdit ? "calendar-edit-event" : undefined, onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
+            ...(editing ? [{ label: "Edit", name: "Edit event", thinDestination: thinEdit ? editEventLayer : undefined, onSelect: () => void runtime.runPromise(startForm(edit, civilDay(row.begin), row)) }] : []),
             ...deletes.flatMap(({ label, act }) => (act ? [{ label, onSelect: act }] : [])),
           ]} />
         </>

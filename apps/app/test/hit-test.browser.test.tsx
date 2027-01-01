@@ -10995,7 +10995,7 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneSaves).toBe(0);
   }, 30_000);
 
-  // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+  // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"; spec/app/calendar/editor.md, "Story: Write an event"
   // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   // spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
   // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"; spec/app/calendar/index.md, "Choosing a layout closes the menu, and the agenda goes back to today"
@@ -11123,6 +11123,34 @@ describe("Browser hit-test", () => {
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "launcher-calendar-refresh", outcome: "applied" }));
     await expect.element(readError).not.toBeInTheDocument();
     expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private Calendar Event|private-launcher-calendar-fixture|Private lunch/u);
+    const hour = "New event at 2 PM";
+    const timeline = page.getByRole("region", { name: "Calendar timeline", exact: true });
+    const freeHour = timeline.getByRole("button", { name: hour, exact: true });
+    const slot = { type: "screen_press", label: hour } as const;
+    const currentHour = () => screenVisit(screenShown("calendar", 1, false, true, false), `Press ${hour}`);
+    freeHour.element().scrollIntoView({ block: "center", behavior: "instant" });
+    await expect.poll(() => screenRunNow(slot, false, currentHour())).toBe("ControlRunsNow");
+    const wednesday = currentHour();
+    const port = timeline.element();
+    port.scrollTop += freeHour.element().getBoundingClientRect().top - port.getBoundingClientRect().top + 10;
+    expect(screenRunNow(slot, false, wednesday)).toBe("ControlNotRun");
+    freeHour.element().scrollIntoView({ block: "center", behavior: "instant" });
+    expect(screenRunNow(slot, false, wednesday)).toBe("ControlRunsNow");
+    await openAfterAskSheet(alpha, page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "T 26", exact: true }));
+    const event = timeline.getByRole("button", { name: /Private Calendar Event/ });
+    await expect.element(event).toBeVisible();
+    event.element().scrollIntoView({ block: "center", behavior: "instant" });
+    await expect.poll(() => seeScreen(document)?.controls.some(({ control }) => control.label === "Open event in position 2")).toBe(true);
+    expect(seeScreen(document)?.controls.some(({ control }) => control.label === "New event at 9 AM")).toBe(false);
+    freeHour.element().scrollIntoView({ block: "center", behavior: "instant" });
+    await expect.poll(() => screenRunNow(slot, false, currentHour())).toBe("ControlRunsNow");
+    expect(screenRunNow(slot, false, wednesday)).toBe("ControlNotRun");
+    await page.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await ask("launcher-calendar-hour", hour);
+    await expect.element(page.getByLabelText("Calendar date", { exact: true })).toHaveValue("2026-11-26");
+    await expect.element(page.getByLabelText("Start time", { exact: true })).toHaveValue("14:00");
+    await expect.element(page.getByLabelText("End time", { exact: true })).toHaveValue("15:00");
+    await ask("launcher-calendar-hour-back", "Back to calendar");
     await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
     await page.getByRole("button", { name: "New event", exact: true }).click();
     const title = page.getByRole("textbox", { name: "Title", exact: true });
@@ -11747,8 +11775,7 @@ describe("Browser hit-test", () => {
     expect(staleTitle).not.toBe("");
     await form.getByRole("button", { name: "Back to event", exact: true }).click();
     await expect.element(heading).toBeVisible();
-    await page.getByRole("button", { name: "Event actions", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Edit event", exact: true }).click();
+    await actThin("Edit event");
     await expect.element(titleField).toHaveValue(title);
     expect(suiteBridge()?.perform(staleTitle, "Stale title")).toBe("refused");
     // spec/app/calendar/writing.md, "Times are minutes of the day; the start stays within the day and nudges by fifteen minutes"
