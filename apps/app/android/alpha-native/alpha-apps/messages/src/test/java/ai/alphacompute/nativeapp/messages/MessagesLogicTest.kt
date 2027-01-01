@@ -793,8 +793,12 @@ class MessagesLogicTest {
         var bottom = 800f
         val mounts = MessagesScreenMounts { bottom }
         val assistant = Any()
+        var actionVisit = Any()
         val actions = ScreenActions<Any, MessagesScreenFrame> {
-            store.messagesScreenSurface(it, mounts, dispatcher, refreshThread = store::refreshFromSystemTelephony)
+            val offered = actionVisit
+            store.messagesScreenSurface(it, mounts, dispatcher, refreshThread = store::refreshFromSystemTelephony) {
+                actionVisit === offered
+            }
         }
         fun frame() = mounts.frame(store.uiState.value)
         fun offer() = requireNotNull(actions.offer(assistant, frame()))
@@ -854,6 +858,11 @@ class MessagesLogicTest {
             assertEquals(recent, store.uiState.value.activeThread)
         }
         extra = previous
+        val covered = press(loadThread)
+        actionVisit = Any()
+        assertEquals(false, covered.await())
+        assertEquals(recent, store.uiState.value.activeThread)
+        assertEquals("Unsent draft", store.uiState.value.composerText)
         val interrupted = press(loadThread)
         mounts.foregroundChanged(false)
         mounts.foregroundChanged(true)

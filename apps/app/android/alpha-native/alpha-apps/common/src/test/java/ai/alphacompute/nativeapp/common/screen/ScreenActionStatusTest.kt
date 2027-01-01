@@ -73,7 +73,7 @@ class ScreenActionStatusTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun togglingSecureOnTheSameFrameRetiresControlsAndInFlightConfirmations() = runTest {
+    fun securingOrCoveringTheSameFrameRetiresControlsAndInFlightConfirmations() = runTest {
         val caller = Any()
         val frame = Any()
         var presses = 0
@@ -102,6 +102,37 @@ class ScreenActionStatusTest {
         assertTrue(screen.authorizationForVisit { true }.invoke())
         assertEquals(true, actions.perform(caller, frame, fresh, ScreenInput.Press))
         assertEquals(1, presses)
+
+        val foreground = requireNotNull(screen.visit).foreground
+        val beforeReview = requireNotNull(actions.offer(caller, frame)).targets.single().id
+        val pending = screen.authorizationForVisit { true }
+        val dismissFirst = screen.withhold()
+        val dismissSecond = screen.withhold()
+        assertFalse(screen.actionsAllowed)
+        dismissFirst()
+        dismissFirst()
+        assertFalse(screen.authorizationForVisit { true }.invoke())
+        dismissSecond()
+        assertTrue(screen.actionsAllowed)
+        assertTrue(foreground === screen.visit?.foreground)
+        assertFalse(pending())
+        assertEquals(false, actions.perform(caller, frame, beforeReview, ScreenInput.Press))
+        assertEquals(1, presses)
+        val afterReview = requireNotNull(actions.offer(caller, frame)).targets.single().id
+        assertEquals(true, actions.perform(caller, frame, afterReview, ScreenInput.Press))
+        assertEquals(2, presses)
+
+        val dismiss = screen.withhold()
+        screen.setTopResumed(false)
+        screen.setTopResumed(true)
+        assertFalse(screen.actionsAllowed)
+        secure = true
+        screen.windowChanged()
+        dismiss()
+        assertFalse(screen.actionsAllowed)
+        secure = false
+        screen.windowChanged()
+        assertTrue(screen.actionsAllowed)
     }
 
     @Test
