@@ -33,7 +33,7 @@ import browser from "../src/browser/index.tsx";
 import home from "../src/home/index.tsx";
 import messages from "../src/messages/index.tsx";
 import { displayNumber, localMidnight, localMinute } from "../src/phone/words.ts";
-import { button, closeAll, drawn, fill, hardware, heard, input, later, only, open, press, shownWords, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, heard, input, later, only, open, press, screenReceipt, shownWords, underAct, until } from "./alpha.tsx";
 import { alphaImage as image } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -262,13 +262,8 @@ describe("Messages on an Alpha image", () => {
       const { context, observing } = asking.runSync(conversation.get());
       return screenShown("messages", context.revision, context.sensitive, observing, false, words);
     };
-    const pressOnSheet = async (label: string, visit: ReturnType<typeof screenVisit>) => {
-      const run = () => asking.runPromise(screenAction({ type: "screen_press", label }, () => Promise.resolve(true), false, visit));
-      let receipt: ReturnType<typeof run> | undefined;
-      await drawn(() => { receipt = run(); });
-      await later(alpha, 150);
-      return receipt;
-    };
+    const pressOnSheet = (label: string, visit: ReturnType<typeof screenVisit>) =>
+      screenReceipt(alpha, () => asking.runPromise(screenAction({ type: "screen_press", label }, () => Promise.resolve(true), false, visit)));
     const openedPickers: string[] = [];
     for (const label of ["Attach a picture", "Take a picture"]) {
       const picker = input(label);

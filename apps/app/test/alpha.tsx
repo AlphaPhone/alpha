@@ -169,6 +169,14 @@ export const later = (alpha: Alpha, ms: number) => drawn(() => {
   return alpha.runtime.runPromise(TestClock.adjust(ms));
 });
 
+/** Flush the screen action before advancing the test clock through its 150 ms settling period. */
+export async function screenReceipt<T>(alpha: Alpha, start: () => Promise<T>): Promise<T> {
+  const { promise, resolve } = Promise.withResolvers<T>();
+  await drawn(() => resolve(start()));
+  await later(alpha, 150);
+  return promise;
+}
+
 /** Wait for the shell to mount Home, advance its startup clock and wait for React to remove the cover. */
 export async function coverLifted(alpha: Alpha) {
   const cover = () => document.querySelector('[role="status"][aria-label="Loading Alpha"]');

@@ -34,7 +34,7 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, input, later, layOutNativePage, only, open, openOver, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, input, later, layOutNativePage, only, open, openOver, press, pressOnTop, readInboxFirst, screenReceipt, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
 import { publish } from "./fakes/platform.ts";
@@ -321,14 +321,10 @@ describe("The Browser on a phone", () => {
       return screenShown("browser", context.revision, context.sensitive, observing, false, words);
     };
     const selectedRange = () => shown()?.description.controls.find(({ label }) => label === "Time range");
-    const actOnRange = async (operation: ScreenOperation) => {
+    const actOnRange = (operation: ScreenOperation) => {
       const words = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
       const visit = screenVisit(shown(words), words);
-      const run = () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), false, visit));
-      let receipt: ReturnType<typeof run> | undefined;
-      await drawn(() => { receipt = run(); });
-      await later(alpha, 150);
-      return receipt;
+      return screenReceipt(alpha, () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), false, visit)));
     };
     const range = { type: "screen_fill", label: "Time range" } as const;
     const openRange = { type: "screen_press", label: "Time range" } as const;
