@@ -183,6 +183,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var calendarEvents: Job? = null
     private var calendarPull: Job? = null
     private val attachmentDecodeJobs = mutableSetOf<Job>()
+    private var savedScreenshotJob: Job? = null
     private var historyForFreshConversation: List<AssistTurn>? = null
     private var originalChat: OverlayReceiptStore.SavedConversation? = null
     private var pendingInitialPrompt: String? = null
@@ -681,8 +682,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun cancelSavedScreenshots() {
         val loading = sheetState.screenshotRead ?: return
-        loading.clear()
         sheetState = sheetState.copy(screenshotRead = null)
+        savedScreenshotJob?.let {
+            attachmentDecodeJobs -= it
+            it.cancel()
+        }
+        savedScreenshotJob = null
+        loading.clear()
     }
 
     private fun cancelInFlightTurn(pendingTurn: AssistTurn?) {
@@ -1334,33 +1340,32 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun importSavedScreenshots(batch: AlphaIntentUriGrants.SavedScreenshots) {
         val session = owner ?: return
         val conversation = sheetState.conversationVisit
+        val app = applicationContext
         fun current() = session === owner && isCurrentOwner() && sheetState.screenshotRead === batch &&
             sheetState.conversationVisit == conversation && !isFinishing && !isDestroyed &&
             AlphaCrossAppIntents.isUnlocked(this)
         trackDecodeJob {
+            savedScreenshotJob = coroutineContext[Job]
             try {
                 while (current() && batch.pending) {
-                    val image = batch.next(this@AlphaAssistSheetActivity, session, SystemClock.elapsedRealtime())
-                    if (image == null) {
-                        sheetState = sheetState.copy(statusMessage = "Could not add the screenshot to this draft.")
-                        break
-                    }
                     val existing = sheetState.attachedScreenshots
                     val budget = ScreenshotAttachmentCodec.MAX_BATCH_BASE64_CHARS - existing.sumOf { it.base64Data.length }
-                    val decoded = withContext(Dispatchers.IO) {
-                        runCatching {
-                            ScreenshotAttachmentCodec.decodeFromContentUri(
-                                applicationContext, image, fallbackIndex = existing.size + 1,
-                                maxRawBytes = minOf(ScreenshotAttachmentCodec.MAX_ENCODED_RAW_BYTES, budget / 4 * 3),
-                            )
-                        }.getOrNull()
+                    val index = existing.size + 1
+                    val decoded = batch.readNext(lifecycleScope, this@AlphaAssistSheetActivity, session) { image ->
+                        ScreenshotAttachmentCodec.decodeFromContentUri(
+                            app, image, fallbackIndex = index,
+                            maxRawBytes = minOf(ScreenshotAttachmentCodec.MAX_ENCODED_RAW_BYTES, budget / 4 * 3),
+                        )
                     }
-                    if (!current() || !batch.finish(image, session)) return@trackDecodeJob
+                    if (!current()) return@trackDecodeJob
                     sheetState = if (decoded == null) sheetState.copy(statusMessage = "Could not attach the screenshot.")
                     else AssistSheetReducer.attachScreenshots(sheetState, listOf(decoded))
                 }
             } finally {
-                if (sheetState.screenshotRead === batch) sheetState = sheetState.copy(screenshotRead = null)
+                if (sheetState.screenshotRead === batch) {
+                    savedScreenshotJob = null
+                    sheetState = sheetState.copy(screenshotRead = null)
+                }
             }
         }
     }

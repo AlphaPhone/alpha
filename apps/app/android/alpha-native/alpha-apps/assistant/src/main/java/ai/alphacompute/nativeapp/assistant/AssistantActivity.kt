@@ -920,24 +920,21 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             return
         }
         store.setAttachSheetOpen(false)
+        val app = applicationContext
+        val editor = store.uiState.value
         readAttachments { ticket ->
             while (savedScreenshots.pending) {
-                val image = savedScreenshots.next(this@AssistantActivity, session, SystemClock.elapsedRealtime())
-                if (image == null) {
-                    store.setAttachmentNotice("Could not add the screenshot to this draft.")
-                    break
-                }
                 val existing = store.uiState.value.attachedScreenshots
-                val decoded = withContext(Dispatchers.IO) {
+                val decoded = savedScreenshots.readNext(lifecycleScope, this@AssistantActivity, session) { image ->
                     AssistantScreenshotCodec.decodeBatch(existing, 1) { _, limit ->
                         AssistantScreenshotCodec.decodeFromContentUri(
-                            applicationContext, image, fallbackIndex = existing.size + 1,
+                            app, image, fallbackIndex = existing.size + 1,
                             maxRawBytes = minOf(AssistantScreenshotCodec.MAX_ENCODED_RAW_BYTES, limit),
                         )
                     }
-                }
+                }.orEmpty()
                 if (store.currentScreenState()?.attachmentRead != ticket || session !== owner) return@readAttachments
-                if (!AlphaCrossAppIntents.isUnlocked(this) || !savedScreenshots.finish(image, session)) {
+                if (!store.currentEditor(editor) || !AlphaCrossAppIntents.isUnlocked(this)) {
                     savedScreenshots.clear()
                     return@readAttachments
                 }
