@@ -1304,6 +1304,28 @@ function clearTurnBanner(chat: Talk.Shape["board"] | undefined): void {
   }
 }
 
+function spokenScreenAccess(input: Pick<SpokenReviewsInput, "screen" | "observation"> & {
+  readonly current: SpokenReviewsInput["screen"]
+  readonly currentTurn: boolean
+  readonly told: boolean
+}) {
+  const { current, currentTurn, screen, observation, told } = input
+  const admittedScreen = told && current !== undefined && current.observing && !current.context.sensitive && current.context.revision === screen?.context.revision
+  const showing = current?.context.showing
+  const alreadyInFiles = showing?.tag === "App" && showing.view === "Files"
+  const file = observation?.attachment
+  const entailsAttachment = sendsOpenDocument("Spoken", {
+    filesShowing: admittedScreen && alreadyInFiles,
+    readable: file?.mimeType === "text/plain",
+    sensitive: current?.context.sensitive ?? true,
+    currentTurn,
+  })
+  const images = entailsAttachment && file !== undefined ? [{ data: file.data, mimeType: file.mimeType, name: file.name }] : []
+  const selected = observation?.metadata?.observation?.selectedObject
+  const mayAskFiles = admittedScreen && images.length === 0 && selected?.kind !== "document"
+  return { admittedScreen, alreadyInFiles, images, mayAskFiles }
+}
+
 effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceBridge | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, lease, spoken } = post
   const { runtime } = try Agent
@@ -1334,13 +1356,13 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
       seen: chat.snapshot(), lastSentId: chat.lastSentId, conversation: shownChat, conversationId: record.id,
       revision: screen.context.revision, sensitive: screen.context.sensitive,
     })
-  const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context, pendingBeforeTurn.summaries.length > 0, spoken) : undefined
+  const observation = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context, pendingBeforeTurn.summaries.length > 0, spoken) : undefined
   const carriesDocument = sendsOpenDocument("Spoken", {
     filesShowing: showingAtSource?.tag === "App" && showingAtSource.view === "Files",
-    readable: observed?.attachment?.mimeType === "text/plain", sensitive: screen?.context.sensitive ?? true,
+    readable: observation?.attachment?.mimeType === "text/plain", sensitive: screen?.context.sensitive ?? true,
     currentTurn: Voice.canSentence(try voice.get(), session, turn),
   })
-  const screenRead = carriesDocument ? undefined : screenReadCommand(spoken, observed?.captured, showingAtSource)
+  const screenRead = carriesDocument ? undefined : screenReadCommand(spoken, observation?.captured, showingAtSource)
   if (screenRead !== undefined) return try spokenCommand(post, { kind: "screen", read: screenRead, revision: screen?.context.revision }, sourceRoute)
   const existing = chat?.snapshot().media
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": pending spoken SMS reviews stay live during the turn for DECIDE_PENDING_REVIEW and are settled or withdrawn once the reply returns.
@@ -1378,24 +1400,11 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   })
   const active = { turn, stop: () => stopActive }
   memory.activeTurn = active
-  const observation = observed
   const current = conversation === undefined ? undefined : try conversation.get()
   const currentTurn = Voice.canSentence(try voice.get(), session, turn)
-  const sameScreen = told && current !== undefined && current.observing && !current.context.sensitive && current.context.revision === screen?.context.revision
-  const showing = current?.context.showing
-  const file = observation?.attachment
-  const entailsAttachment = sendsOpenDocument("Spoken", {
-    filesShowing: sameScreen && showing?.tag === "App" && showing.view === "Files",
-    readable: file?.mimeType === "text/plain",
-    sensitive: current?.context.sensitive ?? true,
-    currentTurn,
-  })
   if (!currentTurn) return undefined
-  const images = entailsAttachment && file !== undefined ? [{ data: file.data, mimeType: file.mimeType, name: file.name }] : []
-  const alreadyInFiles = showing?.tag === "App" && showing.view === "Files"
-  const selected = observation?.metadata?.observation?.selectedObject
-  const mayAskFiles = sameScreen && images.length === 0 && selected?.kind !== "document"
-  const review = sameScreen ? Option.getOrUndefined(try Effect.serviceOption(MediaReview)) : undefined
+  const { admittedScreen, alreadyInFiles, images, mayAskFiles } = spokenScreenAccess({ current, currentTurn, screen, observation, told })
+  const review = admittedScreen ? Option.getOrUndefined(try Effect.serviceOption(MediaReview)) : undefined
   const sharedMediaReview = review ?? smsReview
   const [sharedSession, files, origin, leaseOk] = try Effect.all([
     effect { return sharedMediaReview !== undefined && (review !== undefined || (try smsCurrent)) ? try sharedMediaReview.session() : undefined },
@@ -1406,7 +1415,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   ], { concurrency: "unbounded" })
   const smsSession = smsReview !== undefined && (try smsCurrent) ? sharedSession : undefined
   const enrolled = review !== undefined ? sharedSession : undefined
-  const selection = observed?.sms?.selection
+  const selection = observation?.sms?.selection
   const smsText = smsSession !== undefined && smsSession.capabilities.has("sms.send.v1") && (try smsCurrent)
     && room !== undefined && chatPage !== undefined && screen !== undefined
     ? { opened: smsSession, ...(selection === undefined ? {} : { selection }), room, conversation: chatPage.chosen, revision: screen.context.revision } : undefined
@@ -1437,13 +1446,12 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/index.md, "When another conversation is shown, the last turn stays behind with its own"
   clearTurnBanner(chat)
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
-  const admittedScreen = sameScreen
   const bridge = try VoiceBridge
   const beforeAction = effect { try finishActionCue(output.receipt, { session, sourceRoute, memory, voice, bridge, shell }) }
   const stored = try Deferred.make<SpokenActions | undefined>()
   const { speechStream, navigate, navigateReady, sayViewReply } = spokenViewDelivery({
     views, admittedScreen, asked, session, turn, atSource, screenCurrent, memory, voice, shell, conversation, beforeAction,
-    output, stored, lease, sourceRoute, chat, attached: observed?.attachment !== undefined,
+    output, stored, lease, sourceRoute, chat, attached: observation?.attachment !== undefined,
     pendingReview: pendingBeforeTurn.summaries.length > 0 || priorSpokenSms.length > 0,
   })
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
