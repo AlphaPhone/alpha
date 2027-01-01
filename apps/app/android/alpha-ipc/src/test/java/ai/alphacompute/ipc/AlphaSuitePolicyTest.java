@@ -465,6 +465,31 @@ public final class AlphaSuitePolicyTest {
         ), filtered.controls().subList(3, 5));
         assertNull(SuiteScreenObservation.offer(messages, paired.replace("Clear search", "Retry")));
         assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"Search conversations\"", "\"Search conversations\",\"value\":\"private query\"")));
+        // spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+        String close = offered.replace("Clear search", "Close search");
+        var empty = SuiteScreenObservation.offer(messages, paired.replace("Clear search", "Close search"));
+        assertNotNull(empty);
+        assertEquals(new SuiteScreenObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c3", "button", "Close search", null, false, null),
+            empty.controls().get(2));
+        assertNotNull(SuiteScreenObservation.offer(messages, close));
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, close));
+        var otherPackage = new AlphaSuitePolicy.AppRule(rule.id(), rule.view(), rule.surface(), "com.example.messages",
+            rule.agentRoutePrefixes(), rule.cloudRoutePrefixes(), rule.secureStoreSlots(), rule.imageOnly());
+        assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(otherPackage, SuiteScreenObservation.APP_ACTION), close));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("messages-search", "messages-unknown")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("Back to messages", "Clear search")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("Back to messages", "Retry")));
+        String field = "{\"role\":\"field\",\"label\":\"Search conversations\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"},";
+        assertNull(SuiteScreenObservation.offer(messages, close.replace(field, "")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"", "")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("63c3", "63c2")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("\"Close search\"", "\"Close search\",\"value\":\"private query\"")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("\"button\",\"label\":\"Close search\"", "\"field\",\"label\":\"Close search\"")));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(messages, search.layer(), "button", "All"));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(messages, "messages-new", "toggle", "Unread"));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(messages, search.layer(), "toggle", "Private conversation"));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.APP_ACTION, true),
+            search.layer(), "toggle", "Unread"));
         assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("messages-search", "messages-list")));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("\"label\":\"Search conversations\"", "\"label\":\"Search conversations\",\"value\":\"private query\"")));

@@ -415,6 +415,20 @@ public final class SuiteScreenObservation {
             && "messages-search".equals(layer) && "button".equals(role) && "Clear search".equals(label);
     }
 
+    private static boolean signedMessagesApp(Profile profile) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
+            && "messages".equals(profile.app().id()) && "ai.alphacompute.messages".equals(profile.app().applicationId());
+    }
+
+    private static boolean messageFilterChip(String role, String label) {
+        return "toggle".equals(role) && ("All".equals(label) || "Unread".equals(label));
+    }
+
+    public static boolean filtersMessagesThreads(Profile profile, String layer, String role, String label) {
+        return signedMessagesApp(profile) && ("messages-list".equals(layer) || "messages-search".equals(layer))
+            && messageFilterChip(role, label);
+    }
+
     public static boolean retriesMessagesThreads(Profile profile, String layer, String role, String label) {
         return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
@@ -1007,7 +1021,7 @@ public final class SuiteScreenObservation {
             boolean messagesList = "messages-list".equals(layer);
             boolean messagesSearch = "messages-search".equals(layer);
             boolean messagesThreads = messagesList || messagesSearch;
-            if (messagesThreads && (!messages || controls.length() > 5)) return null;
+            if (messagesThreads && (!signedMessagesApp(profile) || controls.length() > 5)) return null;
             boolean newMessage = "messages-new".equals(layer);
             if (newMessage && (!messages || controls.length() > 4)) return null;
             boolean messageConversation = "messages-conversation".equals(layer);
@@ -1387,9 +1401,10 @@ public final class SuiteScreenObservation {
                     && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
-                boolean filterChip = messagesApp && "toggle".equals(role) && ("All".equals(label) || "Unread".equals(label));
+                boolean filterChip = messagesApp && messageFilterChip(role, label);
                 boolean messageFilter = messagesThreads && filterChip;
                 if (filterChip && (!messagesThreads || disabled || consequence != null || control.has(VALUE))) return null;
+                if (messagesApp && "Close search".equals(label) && !messagesSearch) return null;
                 boolean emailPosition = opensInboxEmail(profile, layer, role, label);
                 if (emailPosition) {
                     if (control.length() != 4 || id == null || !"destructive".equals(consequence)) return null;
@@ -1728,7 +1743,8 @@ public final class SuiteScreenObservation {
                     || (messagesList && !messageFilter && (disabled || consequence != null || id == null || !"button".equals(role)
                         || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label) || "Retry".equals(label))))
                     || (messagesSearch && !messageFilter && (disabled || consequence != null || id == null
-                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label) || "Retry".equals(label))
+                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label)
+                            || "Close search".equals(label) || "Retry".equals(label))
                             || "field".equals(role) && "Search conversations".equals(label))))
                     || ("Older conversations".equals(label) && !loadsOlderConversations(profile, layer, role, label))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
@@ -1851,6 +1867,8 @@ public final class SuiteScreenObservation {
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (messagesThreads && !validMessagesFilters(allowed, labels)) return null;
+            if (messagesSearch && labels.contains("press Close search") && (!labels.contains("field Search conversations")
+                || labels.contains("press Clear search") || labels.contains("press Retry"))) return null;
             if (messageConversation && labels.contains("press Message attachments") && !labels.contains("field Message")) return null;
             if (slackSections && labels.contains("press Clear search") && (labels.contains("press Slack options")
                 || labels.contains("press New message") || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;

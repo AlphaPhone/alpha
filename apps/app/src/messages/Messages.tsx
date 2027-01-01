@@ -284,8 +284,9 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   if (!state) return null;
   const { searching } = state;
   const thinSearch = !smsNeeded(state);
-  const thinClearSearch = standalone && readySearch(state) && state.sought && query !== "";
-  const searchRevision = `${state.list.ticket}:${searchGeneration}`;
+  const thinSearchButton = standalone && readySearch(state) && query === sought
+    && (state.sought ? query !== "" : query === "" && can({ type: "closeSearch" }));
+  const searchRevision = `${state.list.ticket}:${searchGeneration}:${state.chip}:${state.sms.grant}:${state.newDraft.visit}`;
   const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = () => {
@@ -353,8 +354,9 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       };
     }, listVisit);
   };
-  const bindClearSearch: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || !thinClearSearch) return;
+  // spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+  const bindSearchButton: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinSearchButton) return;
     return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const header = button.closest("[data-alpha-messages-search-header]");
@@ -362,15 +364,24 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       const viewport = root?.querySelector("[data-alpha-messages-threads]");
       const before = currentMessages(runtime);
       const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
-      if (!root || !header || !input || !viewport || !readySearch(before) || !before.sought || before.list.ticket !== state.list.ticket
-        || searchGenRef.current !== searchGeneration || input.value !== query || readInbox().sought !== query) return undefined;
+      const held = readInbox();
+      if (!root || !header || !input || !viewport || !readySearch(before) || before.sought !== state.sought || before.list.ticket !== state.list.ticket
+        || before.chip !== state.chip || before.sms.grant !== state.sms.grant || before.newDraft.visit !== state.newDraft.visit
+        || searchGenRef.current !== searchGeneration || input.value !== query || held.sought !== query || held.threads !== threads) return undefined;
+      const list = viewport.querySelector("ul");
       return (anchor) => {
         const after = currentMessages(runtime);
         const shown = readInbox();
-        return anchor === root && root.contains(header) && header.contains(input) && root.contains(viewport) && input.value === ""
-          && readySearch(after) && !after.sought && after.chip === before.chip && after.sms.grant === before.sms.grant
-          && after.list.ticket === before.list.ticket + 1 && searchGenRef.current === searchGeneration + 1 && shown.sought === ""
-          && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
+        const rows = viewport.querySelector("ul");
+        if (anchor !== root || !root.contains(viewport) || after.sought || shown.sought !== "" || after.chip !== before.chip
+          || after.sms.grant !== before.sms.grant || after.newDraft.visit !== before.newDraft.visit
+          || viewport.getAttribute("data-alpha-messages-list-read") !== String(after.list.ticket)
+          || after.threads !== shown.threads.length || after.threads !== (rows?.children.length ?? 0)) return false;
+        if (before.sought) return readySearch(after) && root.contains(header) && header.contains(input) && input.value === ""
+          && after.list.ticket === before.list.ticket + 1 && searchGenRef.current === searchGeneration + 1;
+        return readyThreads(after) && !header.isConnected && !input.isConnected && root.querySelector("[data-alpha-messages-header]") !== null
+          && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after)
+          && after.list.ticket === before.list.ticket && searchGenRef.current === searchGeneration && rows === list && shown.threads === threads;
       };
     }, searchRevision);
   };
@@ -399,7 +410,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           && viewport.getAttribute("data-alpha-messages-list-read") === String(after.list.ticket)
           && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
       };
-    }, `${searchRevision}:${state.chip}:${state.sms.grant}:${state.newDraft.visit}`, "read");
+    }, searchRevision, "read");
   };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
@@ -423,8 +434,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
               clearLabel={query === "" ? "Close search" : "Clear search"}
               onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeSearch(); } }}
               className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none"
-              clearButtonProps={thinClearSearch ? { ref: bindClearSearch, "data-alpha-suite-control": messagesSearchLayer,
-                "data-alpha-suite-ready": clearedSearch, "data-consequence": "none" } : undefined} />
+              clearButtonProps={thinSearchButton ? { ref: bindSearchButton, "data-alpha-suite-control": state.sought ? messagesSearchLayer : messagesListLayer,
+                "data-alpha-suite-ready": state.sought ? clearedSearch : loadedThreads, "data-consequence": "none" } : undefined} />
           </div>
         </header>
       ) : (
