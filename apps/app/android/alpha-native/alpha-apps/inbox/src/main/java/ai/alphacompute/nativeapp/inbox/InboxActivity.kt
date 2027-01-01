@@ -117,6 +117,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private val covered get() = noticeSettings != null || activeEmailReview != null || pendingNotice != null
     private val visit = MutableStateFlow<InboxVisit?>(null)
     private val placements = ScreenPlacements(InboxGroup.MAIN) { currentScreen() }
+    private val mail = InboxMailPlacements { currentScreen() }
     private val mounted = MutableStateFlow<InboxScreenFrame?>(null)
     private val searchPills = SearchPillFrames<InboxUiState> { it.searchQuery }
 
@@ -197,7 +198,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 }
             }
 
-            CompositionLocalProvider(LocalInboxPlacements provides placements) {
+            CompositionLocalProvider(LocalInboxPlacements provides placements, LocalInboxMail provides mail) {
                 InboxScreen(
                     uiState = if (imagesReady) uiState else uiState.copy(loadRemoteImages = false, shownImageMessageIds = emptySet()),
                     remoteImageLoader = remoteImageLoader,
@@ -472,8 +473,14 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 visible.add(INBOX_SEARCH_LABEL)
                 if (search.clearVisible) visible.add(CLEAR_SEARCH_LABEL)
             }
-            mounted.value?.takeIf { it.visit === active && it.state === state && it.visible == visible && it.search === search }
-                ?: InboxScreenFrame(state, visible, search, active)
+            val rows = if (state.selectedMessageId == null && state.composeDraft == null && !state.menuOpen) {
+                mail.visible(rowViewportBottom())
+            } else emptyList()
+            val body = if (state.selectedMessageId != null && state.composeDraft == null) mail.renderedBody() else null
+            mounted.value?.takeIf {
+                it.visit === active && it.state === state && it.visible == visible && it.search === search &&
+                    it.rows == rows && it.body === body
+            } ?: InboxScreenFrame(state, visible, search, active, rows, body)
         }
         screenRendered(frame)
         mounted.value = frame
@@ -483,7 +490,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     override fun describeScreen(state: InboxScreenFrame): ai.alphacompute.nativeapp.common.screen.ScreenSurface? {
         if (!state.visit.active || visit.value !== state.visit || activeSession !== agentTransport.ownerSession.value) return null
         val mailbox = store
-        return mailbox.inboxScreenSurface(state, sessionScope, avatarLoader::refreshContacts) { expected, matches ->
+        val current = actionVisitCurrent {
+            state.visit.active && visit.value === state.visit && screenForeground && isActivityResumed && !covered &&
+                activeSession != null && activeSession === agentTransport.ownerSession.value && AlphaCrossAppIntents.isUnlocked(this)
+        }
+        return mailbox.inboxScreenSurface(state, sessionScope, avatarLoader::refreshContacts, current) { expected, matches ->
             fun confirmed(frame: InboxScreenFrame?) =
                 frame != null && frame.visit === state.visit && frame.state === expected && matches(frame)
             val result = combine(visit, mailbox.uiState, mounted) { active, live, rendered ->

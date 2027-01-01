@@ -1059,13 +1059,6 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
         data-alpha-suite-control={thinReply ? "" : undefined}
         data-alpha-draft-revision={thinReply ? `${state.slot.draft.base}:${state.slot.draft.edits}` : undefined} ref={bindReply}
         onChange={(event) => type(event.target.value)} />
-      {([["Attach a picture", picturesInputRef, false], ["Take a picture", cameraInputRef, true]] as const).map(([label, input, camera]) => (
-        <Input key={label} ref={input} hidden className="hidden" type="file" aria-label={label} multiple={!camera} capture={camera ? "environment" : undefined} accept={MMS_ATTACHMENT_TYPES.join(",")} disabled={!canPicture} onChange={(event) => {
-          const files = [...(event.target.files ?? [])];
-          event.target.value = "";
-          if (files.length > 0) void runtime.runPromise(attachAll(files));
-        }} />
-      ))}
       {offered && <Button size="icon" className="disabled:opacity-100" aria-label={sendLabel} data-alpha-bar-send data-screen-withheld={checking ? undefined : ""} disabled={!sendable} onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
       {editable && !phone.live && voice.state?.dictate && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
     </div>
@@ -1135,6 +1128,13 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
         })}
         {can(handoff) && <button type="button" className={textLink} onClick={() => void send(handoff)}>{pictures.length > 0 ? "Review text in messaging app" : "Review in messaging app"}</button>}
       </div>
+      {([["Attach a picture", picturesInputRef, false], ["Take a picture", cameraInputRef, true]] as const).map(([label, input, camera]) => (
+        <Input key={label} ref={input} hidden className="hidden" type="file" aria-label={label} multiple={!camera} capture={camera ? "environment" : undefined} accept={MMS_ATTACHMENT_TYPES.join(",")} disabled={!canPicture} onChange={(event) => {
+          const files = [...(event.target.files ?? [])];
+          event.target.value = "";
+          if (files.length > 0) void runtime.runPromise(attachAll(files));
+        }} />
+      ))}
       <CommsBar runtime={runtime} person={person} messageDraft closed={messageForm} />
     </>
   );
