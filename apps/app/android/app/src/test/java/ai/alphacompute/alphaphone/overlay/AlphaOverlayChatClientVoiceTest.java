@@ -3875,16 +3875,101 @@ public final class AlphaOverlayChatClientVoiceTest {
         return result.get(5, TimeUnit.SECONDS);
     }
 
+    private IAlphaContextRegistry signedBrowserRegistry(AlphaContextRegistryService service) {
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        var signer = new Signature("01");
+        useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+        installOverlayFixtureCaller(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, signer, 22009);
+        ShadowBinder.setCallingUid(22009);
+        return IAlphaContextRegistry.Stub.asInterface(service.onBind(new Intent()));
+    }
+
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+    @Test public void newBrowserChatsResumeOnlyTheSameLivePageAndQueuedChatsNeverRetarget() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = signedBrowserRegistry(registryHost.get());
+            var source = new BrowserSource();
+            long mark = SystemClock.elapsedRealtimeNanos();
+            assertTrue(registry.registerBrowserVisit(source, mark - 1));
+            String route = "/browser/tab/tab1";
+            String page = new JSONObject().put("screen", "page").put("focusedEntityId", "tab1")
+                .put("browserPage", new JSONObject().put("tabId", "tab1").put("revision", "3")
+                    .put("url", "https://example.org/").put("title", "Example").put("capturedAt", 1)).toString();
+            for (String scenario : List.of("returned", "queued", "hidden", "openedHidden", "owner", "samePublicationOwner",
+                "consent", "expired", "otherTab", "revision", "stamp", "title", "url", "replacement")) {
+                var requests = new CopyOnWriteArrayList<JSONObject>();
+                var channel = AlphaOverlayChatClientReadinessAndOwnedScreenTest.newTestChannel("Answer", requests);
+                assertTrue(channel.open(1L, "browser", Path.of("/tmp/browser-chat.sock")));
+                var owner = new AtomicReference<>(new AlphaAgentService.Session(1L, "owner"));
+                var listener = new RecordingListener();
+                try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, owner::get)) {
+                    client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
+                    assertTrue(registry.publishBrowserContext(source, route, page, false, 30_000L));
+                    var opening = client.captureUnderlyingScreen(true);
+                    if (!scenario.equals("samePublicationOwner")) {
+                        assertTrue(registry.publishBrowserContext(source, "/browser/sensitive", "{}", true, 1_000L));
+                    }
+                    switch (scenario) {
+                        case "openedHidden" -> opening = client.captureUnderlyingScreen(true);
+                        case "owner", "samePublicationOwner" -> owner.set(new AlphaAgentService.Session(1L, "other"));
+                        case "consent" -> assertTrue(registry.clearBrowserContext(source, false));
+                        case "expired" -> ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+                        case "otherTab" -> {
+                            assertTrue(registry.publishBrowserContext(source, "/browser/tab/tab2", page.replace("tab1", "tab2"), false, 30_000L));
+                            assertTrue(registry.publishBrowserContext(source, "/browser/sensitive", "{}", true, 30_000L));
+                        }
+                        case "replacement" -> {
+                            source = new BrowserSource();
+                            assertTrue(registry.registerBrowserVisit(source, mark));
+                        }
+                    }
+                    String returned = switch (scenario) {
+                        case "revision" -> page.replace("\"3\"", "\"4\"");
+                        case "stamp" -> page.replace("\"capturedAt\":1", "\"capturedAt\":2");
+                        case "title" -> page.replace("Example", "Changed");
+                        case "url" -> page.replace("example.org", "example.net");
+                        default -> page;
+                    };
+                    if (!scenario.equals("hidden")) assertTrue(registry.publishBrowserContext(source, route, returned, false, 30_000L));
+                    client.setPageReaderForTest(screen -> AlphaOverlayChatClient.mergeFreshBrowserPage(screen,
+                        page.replace("\"title\":", "\"text\":\"Fresh article\",\"title\":")));
+                    var release = new CountDownLatch(1);
+                    ExecutorService worker = ReflectionHelpers.getField(client, "worker");
+                    worker.submit(() -> release.await(5, TimeUnit.SECONDS));
+                    try {
+                        client.sendPrompt("What about July?", opening, true, false, null, null, () -> true, null);
+                        if (scenario.equals("queued")) {
+                            assertTrue(registry.publishBrowserContext(source, "/browser/sensitive", "{}", true, 30_000L));
+                            assertTrue(registry.publishBrowserContext(source, route, page, false, 30_000L));
+                        }
+                    } finally {
+                        release.countDown();
+                    }
+                    assertTrue(scenario, listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                    assertEquals(scenario, 1, requests.size());
+                    var metadata = requests.get(0).optJSONObject("metadata");
+                    if (scenario.equals("returned")) {
+                        assertEquals("Fresh article", metadata.getJSONObject("browserPage").getString("text"));
+                    } else {
+                        assertFalse(scenario, metadata != null && metadata.has("browserPage"));
+                    }
+                } finally {
+                    channel.retire(1L);
+                }
+            }
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
     // spec/app/browser/index.md, "Story: Let the agent open a page"
     @Test public void browserTabActionsRequireTheRegisteredSignedSourceAndAnExactReceipt() throws Exception {
         var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         try {
-            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
-            var packages = Shadows.shadowOf(app.getPackageManager());
-            var signer = new Signature("01");
-            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
-            installOverlayFixtureCaller(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, signer, 22009);
-            ShadowBinder.setCallingUid(22009);
+            var registry = signedBrowserRegistry(registryHost.get());
             var source = new BrowserSource();
             long mark = SystemClock.elapsedRealtimeNanos();
             String page = new JSONObject().put("screen", "page").put("focusedEntityId", "tab1")
@@ -3923,12 +4008,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test public void browserActivityReplacementRejectsStalePublicationClearReadAndDeath() throws Exception {
         var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         try {
-            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
-            var packages = Shadows.shadowOf(app.getPackageManager());
-            var signer = new Signature("01");
-            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
-            installOverlayFixtureCaller(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, signer, 22009);
-            ShadowBinder.setCallingUid(22009);
+            var registry = signedBrowserRegistry(registryHost.get());
             var older = new BrowserSource();
             var newer = new BrowserSource();
             long mark = SystemClock.elapsedRealtimeNanos();

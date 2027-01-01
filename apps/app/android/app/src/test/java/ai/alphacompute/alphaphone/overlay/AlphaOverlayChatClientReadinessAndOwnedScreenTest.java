@@ -1865,7 +1865,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         return newTestChannel(replyText, new ArrayList<>());
     }
 
-    private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests) {
+    static AgentChannel newTestChannel(String replyText, List<JSONObject> requests) {
         return newTestChannel(replyText, requests, null);
     }
 

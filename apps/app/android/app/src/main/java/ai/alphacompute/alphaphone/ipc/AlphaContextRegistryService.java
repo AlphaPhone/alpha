@@ -69,6 +69,8 @@ public final class AlphaContextRegistryService extends Service {
         }
     }
 
+    private record BrowserPageVisit(String route, long firstPublication) {}
+
     private record ClientRegistration(
         String packageName,
         IBinder token,
@@ -118,6 +120,7 @@ public final class AlphaContextRegistryService extends Service {
     private volatile ClientRegistration unscopedBrowserSource;
     private volatile ClientRegistration unscopedFilesSource;
     private ClientRegistration contextVisit;
+    private BrowserPageVisit browserPageVisit;
     private long newestVisitNanos;
     private long activeCalendarVisitSerial;
     private final Object appBarLock = new Object();
@@ -218,6 +221,13 @@ public final class AlphaContextRegistryService extends Service {
                     || !previous.snapshotJson().equals(next.snapshotJson());
                 if (stateChanged && AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg)) {
                     browserPublication++;
+                    boolean covered = sensitive && "/browser/sensitive".equals(next.route());
+                    boolean visible = !sensitive && next.route().startsWith("/browser/tab/");
+                    boolean continuous = contextVisit != null && retired == null && browserPageVisit != null
+                        && previous != null && !previous.expired(now) && callingPkg.equals(previous.packageName());
+                    if (!continuous || !(covered || visible && previous.sensitive() && browserPageVisit.route().equals(next.route()))) {
+                        browserPageVisit = visible && contextVisit != null ? new BrowserPageVisit(next.route(), browserPublication) : null;
+                    }
                 }
                 currentContext = next;
                 foregroundRegisteredPackage = callingPkg;
@@ -421,6 +431,7 @@ public final class AlphaContextRegistryService extends Service {
             return false;
         }
         contextVisit = new ClientRegistration(pkg, token, death);
+        browserPageVisit = null;
         newestVisitNanos = topSinceNanos;
         return true;
     }
@@ -480,6 +491,7 @@ public final class AlphaContextRegistryService extends Service {
                 retired = contextVisit;
                 contextVisit = null;
             }
+            if (AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(callingPkg)) browserPageVisit = null;
             ActiveContext existing = currentContext;
             if (existing != null
                 && existing.packageName().equals(callingPkg)
@@ -507,6 +519,18 @@ public final class AlphaContextRegistryService extends Service {
             notifyForegroundAppBarChanged();
         }
         return true;
+    }
+
+    /** A new submission may resume the same signed tab across a temporary cover, never across a lease gap. */
+    public static String resumedBrowserContext(long publication) {
+        synchronized (STATE_LOCK) {
+            var service = liveInstance;
+            if (service == null || service.contextVisit == null || service.browserPageVisit == null
+                || publication < service.browserPageVisit.firstPublication() || publication >= browserPublication
+                || currentContext == null || !service.browserPageVisit.route().equals(currentContext.route())
+                || currentBrowserSource() == null) return null;
+            return currentContext.toWireJson(browserPublication);
+        }
     }
 
     /** Returns only the signed Browser's live client while it owns a nonsensitive foreground publication. */
