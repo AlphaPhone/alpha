@@ -20,13 +20,13 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Prefs } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
-import { screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { type ScreenOperation, screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { MessagingBridge, boundedMessagingContext } from "../src/messaging/bridge.vibe";
 import { From } from "../src/runtime/index.vibe";
 import { signalAvatarSrc } from "../src/signal/helpers.ts";
 import { SignalDesk } from "../src/signal/desk.vibe";
 import { SIGNAL_MAX_ATTACHMENT_BYTES } from "../src/signal/helpers.ts";
-import { button, choose, closeAll, drawn, fill, goHome, later, only, openOver, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, input, later, only, openOver, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { type Route, answering, readJsonBody } from "./fakes/routes.ts";
 import { scene, services } from "./fakes/scene.ts";
@@ -1050,14 +1050,20 @@ async function observeSignal(alpha: Awaited<ReturnType<typeof openSignalApp>>["a
     const { context, observing } = asking.runSync(conversation.get());
     return screenShown("signal", context.revision, context.sensitive, observing, false, words);
   };
-  const press = async (label: string, visit: ReturnType<typeof screenVisit>, reviewed = false) => {
-    const run = () => asking.runPromise(screenAction({ type: "screen_press", label }, () => Promise.resolve(true), reviewed, visit));
+  const perform = async (operation: ScreenOperation, visit: ReturnType<typeof screenVisit>, reviewed = false) => {
+    const run = () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), reviewed, visit));
     let receipt: ReturnType<typeof run> | undefined;
     await drawn(() => { receipt = run(); });
     await later(alpha, 150);
     return receipt;
   };
-  return { shown, press };
+  const capture = (words: string) => screenVisit(shown(words), words);
+  return {
+    shown,
+    capture,
+    press: (label: string, visit = capture(`Press ${label}`), reviewed = false) => perform({ type: "screen_press", label }, visit, reviewed),
+    fill: (label: string, value: string, visit = capture(`Fill ${label} with ${value}`)) => perform({ type: "screen_fill", label, value }, visit),
+  };
 }
 
 describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Protect the local Signal bridge and agent send proposals"; spec/app/signal/index.md, "Story: Open Signal from its notice"; spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views")', () => {
@@ -1282,11 +1288,50 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(document.querySelector('textarea[aria-label="Signal message"]')).toBeNull();
   });
 
-  it("clears a conversation draft and the embedded assistant when the serving credential changes", async () => {
+  it("protects Signal drafts in Ask Alpha and clears them and the embedded assistant when the serving credential changes", async () => {
     const now = 1_700_000_393_000;
     const state = createFakeSignalState(now, true, "PrimaryDevice");
     const { alpha } = await openSignalApp(state, now, { extraMounts: ["assistant", "assistant/messaging"] });
     await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const ask = await observeSignal(alpha);
+    const recipient = "Phone number or username";
+    const fillDraft = async (label: string, text: string) => {
+      expect(await ask.fill(label, text)).toEqual({ kind: "applied" });
+      expect(input(label)?.value).toBe(text);
+    };
+    const companion = (label: string) => input(label)?.closest('[role="dialog"]')?.querySelector('section[aria-label="Ask Alpha"]');
+    expect(await ask.press("New chat")).toEqual({ kind: "applied" });
+    await vi.waitFor(() => expect(companion(recipient)).toBeTruthy());
+    expect(ask.shown()?.description.layer).toBe("New message");
+    expect(JSON.stringify(ask.shown()?.description)).not.toMatch(/Maya Chen|Elena Rostova|1415555010|Note to Self|Start chat/u);
+    await fillDraft(recipient, "@sample");
+    await fillDraft("Contact name", "Private nickname");
+    const closeFirst = ask.capture("Press Close new message");
+    await press("Join group by link");
+    await fill("Group invite link", "https://signal.group/#private-code");
+    expect(JSON.stringify(ask.shown()?.description)).not.toMatch(/@sample|Private nickname|private-code|Group invite link|Start chat/u);
+    expect(await ask.press("Close new message", closeFirst)).toMatchObject({ kind: "refused" });
+    expect(await ask.press("Start chat")).toMatchObject({ kind: "refused" });
+    expect(await ask.press("Join")).toMatchObject({ kind: "refused" });
+    expect(state.joinedLinks).toEqual([]);
+    expect(await ask.press("New group")).toEqual({ kind: "applied" });
+    await vi.waitFor(() => expect(companion("Group name")).toBeTruthy());
+    expect(ask.shown()?.description.layer).toBe("New group");
+    await fillDraft("Group name", "Private team");
+    const stale = ask.capture("Fill Group name with overwritten");
+    await fill("Group members", "+14155550999");
+    expect(await ask.fill("Group name", "overwritten", stale)).toMatchObject({ kind: "refused" });
+    expect(input("Group name")?.value).toBe("Private team");
+    await fillDraft("Group members", "+14155550888");
+    expect(JSON.stringify(ask.shown()?.description)).not.toMatch(/Private team|Maya Chen|Elena Rostova|14155550|Create group/u);
+    expect(await ask.press("Create group (1)")).toMatchObject({ kind: "refused" });
+    expect(state.messages.has("group:new")).toBe(false);
+    const beforeClose = ask.capture("Fill Group members with @other");
+    expect(await ask.press("Close new group")).toEqual({ kind: "applied" });
+    await choose("Signal options", "New group");
+    expect(await ask.fill("Group members", "@other", beforeClose)).toMatchObject({ kind: "refused" });
+    expect(await ask.press("Close new group")).toEqual({ kind: "applied" });
     await press(/Maya Chen/);
     await fill("Signal message", "first account draft");
     const desk = alpha.runtime.runSync(SignalDesk);
@@ -1298,6 +1343,15 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(desk.shown.get().alpha.conversationId).toBe("");
     expect(desk.shown.get().alpha.preview).toBe("");
     await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
+    await press("New chat");
+    expect(input(recipient)?.value).toBe("");
+    expect(input("Contact name")?.value).toBe("");
+    expect(input("Group invite link")).toBeNull();
+    expect(await ask.press("Close new message")).toEqual({ kind: "applied" });
+    await choose("Signal options", "New group");
+    expect(input("Group name")?.value).toBe("");
+    expect(input("Group members")?.value).toBe("");
+    await press("Close new group");
     await press(/Maya Chen/);
     await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Signal message"]')?.value).toBe(""));
   });
