@@ -4141,6 +4141,7 @@ public final class AlphaFloatingOverlayControllerTest {
             "Please fill Voice prompt in the Assistant app with: private")).valid());
         assertFalse(((AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
             "Fill Voice prompt in the Assistant app with")).valid());
+        assertEquals(fill, AlphaNativeScreen.AssistantCommand.parse("Can you please fill Voice prompt in the Assistant app with " + privateDraft));
         assertEquals(Set.of("assistant-chat"), AlphaNativeScreen.AssistantCommand.parse("Fill Message Alpha in the Assistant app with draft").layers());
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Fill Voice prompt with draft"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Voice prompt"));
@@ -4865,11 +4866,13 @@ public final class AlphaFloatingOverlayControllerTest {
             };
             keepPrivate.accept("Please fill Message Alpha with: private draft");
             keepPrivate.accept("Please fill Message Alpha" + onSheet + " with: private draft");
+            keepPrivate.accept("Could you please fill Message Alpha" + onSheet + " with: private draft");
 
             overlay.setSeeScreenEnabledForTest(false);
             String protectedCommand = "Fill Message Alpha with local fixture when hidden";
             keepPrivate.accept(protectedCommand);
             keepPrivate.accept(scoped);
+            keepPrivate.accept("Would you fill Message Alpha" + onSheet + " with " + literal);
 
             overlay.setSeeScreenEnabledForTest(true);
             setField(session, "coreAssistVisit", null);
@@ -4900,7 +4903,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
             String fallbackLiteral = "Local draft while the app screen is hidden";
-            composer.setText("Fill Message Alpha with " + fallbackLiteral);
+            composer.setText("Could you please fill Message Alpha with " + fallbackLiteral);
             assertTrue(send.performClick());
             assertEquals(fallbackLiteral, composer.getText().toString());
             assertEquals(fallbackLiteral, watched.get());
