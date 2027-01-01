@@ -36,6 +36,7 @@ function initialCalendarState() {
     calendarsSheetOpen: false,
     searchOpen: false,
     searchQuery: "",
+    searchOwner: null,
     selectedEventId: null,
     selectedReminderId: null,
     eventMenuOpen: false,
@@ -338,6 +339,63 @@ function visibleEvents(cal) {
   return cal.events.filter((e) => visibleIds.has(e.calendarId));
 }
 
+// spec/app/calendar/index.md, "An event opens from the rows shown, with what it offers"
+function ordinaryPhoneEvent(event) {
+  return event.origin === "Phone" && event.repeat === "Once" && !event.awaitingAnswer && !event.unconfirmed;
+}
+
+function eventLabel(position) {
+  return `Open event in position ${position}`;
+}
+
+function eventRowsReady(cal) {
+  return !cal.loadFailed && !cal.rereading && !cal.partialPhone && !cal.accessDenied && !cal.pausedDeletion;
+}
+
+function eventAttrs(cal, event, position) {
+  const attrs = { "data-id": event.id };
+  if (!P.nativeSuite || !ordinaryPhoneEvent(event) || position > 999_999_999 || !eventRowsReady(cal) || cal.remindersIncomplete) return attrs;
+  return { ...attrs, ...ui.native(eventLabel(position)), "data-event-position": position,
+    ...actionAttrs('spec/app/calendar/index.md, "Story: Look at an event"', cal.searchOpen || cal.layout === "Agenda" ? "openFoundEvent" : "openEvent") };
+}
+
+P.captureEvent = (S, el) => {
+  const cal = S.cal;
+  const owner = P.reviewOwner(S);
+  const position = Number(el.dataset.eventPosition);
+  const page = el.closest(".view-layer");
+  const list = el.closest(".screen-scroll");
+  const matches = cal.events.filter(event => event.id === el.dataset.id);
+  if (!P.nativeSuite || !owner || matches.length !== 1 || !page || !list || !Number.isInteger(position) ||
+      position < 1 || position > 999_999_999 || el.dataset.nativeControl !== eventLabel(position)) return;
+  const [event] = matches;
+  const { anchorDay, monthOffset, layout, searchOpen, searchQuery, searchOwner, events } = cal;
+  const record = JSON.stringify(event);
+  const same = () => P.nativeSuite && S.view === "Calendar" && S.cal === cal && owner() && !S.confirmDialog &&
+    !cal.form && !cal.quick && !cal.availability && !cal.selectedReminderId && !cal.reminderReview && !cal.eventMenuOpen &&
+    !cal.monthDialogOpen && !cal.calendarsSheetOpen && eventRowsReady(cal) && P.datedReminders.confirmedReminders(S) &&
+    cal.anchorDay === anchorDay && cal.monthOffset === monthOffset &&
+    cal.layout === layout && cal.searchOpen === searchOpen && cal.searchQuery === searchQuery && cal.searchOwner === searchOwner &&
+    cal.events === events && visibleEvents(cal).includes(event) && ordinaryPhoneEvent(event) && JSON.stringify(event) === record;
+  const current = () => {
+    if (!same() || cal.selectedEventId || !el.isConnected || el.disabled || el.dataset.id !== event.id ||
+        page.dataset.protoId !== (searchOpen ? "view-calendar-search" : "view-calendar") || !page.contains(list) ||
+        (searchOpen && page.querySelector('[data-input="cal-search"]')?.value !== searchQuery) ||
+        list.querySelectorAll('[data-act="cal-open-event"],[data-act="cal-open-reminder"]')[position - 1] !== el) return false;
+    const box = el.getBoundingClientRect();
+    const clip = list.getBoundingClientRect();
+    return box.height > 0 && box.width > 0 && box.top >= clip.top && box.bottom <= clip.bottom && box.left >= clip.left && box.right <= clip.right;
+  };
+  if (!current()) return;
+  return {
+    current,
+    arrived: after => same() && !page.isConnected && cal.selectedEventId === event.id && after?.title === "Event details" &&
+      after.page.dataset.protoId === "view-calendar-event" && after.page.dataset.id === event.id &&
+      after.page.querySelector('[data-proto-id="cal-event-header"] h1')?.textContent === event.title &&
+      after.controls.some(control => control.label === "Close event" && !control.disabled && control.el.dataset.act === "cal-close-detail"),
+  };
+};
+
 // spec/app/calendar/index.md, "Story: See reminders among my events"
 const reminderStory = 'spec/app/calendar/index.md, "Story: See reminders among my events"';
 const dayStory = 'spec/app/calendar/index.md, "Story: Move through the days"';
@@ -425,6 +483,7 @@ function renderTimeline(cal) {
   const combined = [
     ...timed.map((e) => ({
       id: e.id,
+      event: e,
       kind: "event",
       title: e.title,
       startMin: e.startMin,
@@ -456,7 +515,7 @@ function renderTimeline(cal) {
 
   return `${allDay.length ? `<div class="cal-allday-strip" data-keep-scroll data-proto-id="cal-allday-strip">
       <span class="prod-meta">All day</span>
-      ${allDay.map((e) => `<button type="button" class="cal-allday-pill" data-act="cal-open-event" data-id="${esc(e.id)}" data-proto-id="cal-allday-${esc(e.id)}">${esc(e.title)}</button>`).join("")}
+      ${allDay.map((e, index) => `<button type="button" class="cal-allday-pill" data-act="cal-open-event"${ui.attrStr(eventAttrs(cal, e, index + 1))} data-proto-id="cal-allday-${esc(e.id)}">${esc(e.title)}</button>`).join("")}
     </div>` : ""}
     ${combined.length === 0 && allDay.length === 0 ? `<div class="prod-stack" style="padding-top:1rem">${ui.emptyState({
       id: "cal-day-empty",
@@ -471,7 +530,7 @@ function renderTimeline(cal) {
       </div>
       <div class="cal-grid-col" style="height:${totalHeight}px">
         ${hours.map((hour) => {
-          if (!cal.canStart || hour >= 24 || (!P.nativeSuite && (cal.loadFailed || cal.partialPhone || cal.rereading || cal.accessDenied))
+          if (!cal.canStart || hour >= 24 || (!P.nativeSuite && !eventRowsReady(cal))
             || combined.some((event) => event.startMin < (hour + 1) * 60 && event.endMin > hour * 60)) {
             return '<div class="cal-hour-line"></div>';
           }
@@ -481,7 +540,7 @@ function renderTimeline(cal) {
             data-hour="${hour}" data-day="${day}" data-proto-id="cal-hour-${hour}"></button>`;
         }).join("")}
         ${day === TODAY ? `<div class="cal-now-line" style="top:${nowTop.toFixed(1)}px" aria-label="Current time 9:48 AM"></div>` : ""}
-        ${placed.map(({ ev, col, totalCols }) => {
+        ${placed.map(({ ev, col, totalCols }, index) => {
           const top = ((ev.startMin - startHour * 60) / 60) * pxPerHour;
           const durMin = ev.endMin - ev.startMin;
           const height = Math.max(38, (durMin / 60) * pxPerHour - 2);
@@ -492,7 +551,9 @@ function renderTimeline(cal) {
             ? `${ev.title} · Reminder · ${ev.sub}`
             : `${ev.title} · ${fmtMin(ev.startMin)} – ${fmtMin(ev.endMin)} · ${ev.sub}`;
           const act = ev.kind === "reminder" ? "cal-open-reminder" : "cal-open-event";
-          return `<button type="button" class="cal-event-block ${ev.cls}${compact}" aria-label="${esc(label)}"${ev.revision ? ` data-revision="${ev.revision}" data-story="${esc(reminderStory)}" data-quint="openReminder"` : ""} data-act="${act}" data-id="${esc(ev.id)}" data-proto-id="cal-block-${esc(ev.id)}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(2)}% + 2px);width:calc(${widthPct.toFixed(2)}% - 4px)">
+          const attrs = ev.kind === "event" ? eventAttrs(cal, ev.event, allDay.length + index + 1)
+            : { "data-id": ev.id, "data-revision": ev.revision, ...actionAttrs(reminderStory, "openReminder") };
+          return `<button type="button" class="cal-event-block ${ev.cls}${compact}" aria-label="${esc(label)}" data-act="${act}"${ui.attrStr(attrs)} data-proto-id="cal-block-${esc(ev.id)}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(2)}% + 2px);width:calc(${widthPct.toFixed(2)}% - 4px)">
             <span class="cal-event-title">${esc(ev.title)}</span>
             <span class="cal-event-sub">${esc(ev.sub)}</span>
           </button>`;
@@ -526,6 +587,7 @@ function renderAgenda(cal) {
       action: cal.canStart ? ui.button({ label: "New event", size: "sm", icon: "plus", act: "cal-new-form", id: "cal-agenda-empty-add" }) : "",
     })}</div>`;
   }
+  let position = 0;
   return `<div class="prod-stack" style="padding-top:0.5rem" data-proto-id="cal-agenda-list">
     ${days.map((d) => {
       const entries = byDay.get(d).sort((a, b) => a.sort - b.sort);
@@ -533,6 +595,7 @@ function renderAgenda(cal) {
         id: `cal-agenda-day-${d}`,
         heading: dayHeading(d),
         rows: entries.map((entry) => {
+          position++;
           if (entry.kind === "reminder") return reminderRow(entry.item, false);
           const e = entry.item;
           const when = e.allDay ? "All day" : `${fmtMin(e.startMin)} – ${fmtMin(e.endMin)}`;
@@ -543,7 +606,7 @@ function renderAgenda(cal) {
             leading: `<span class="list-row-icon">${ui.icon("calendar", "ico-sm")}</span>`,
             trailing: e.awaitingAnswer ? `<span class="prod-pill warn">Invited</span>` : ui.icon("chevronRight", "ico-sm"),
             act: "cal-open-event",
-            attrs: { "data-id": e.id },
+            attrs: eventAttrs(cal, e, position),
           });
         }),
       });
@@ -557,7 +620,7 @@ function renderEventDetail(cal, ev) {
   const when = ev.allDay ? `${dayMeta(ev.day).label} · All day` : `${dayMeta(ev.day).label} · ${fmtMin(ev.startMin)} – ${fmtMin(ev.endMin)}`;
   const isRecurring = ev.repeat && ev.repeat !== "Once";
 
-  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-event" data-native-title="Event details">
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-event" data-id="${esc(ev.id)}" data-native-title="Event details">
     ${ui.header({
       title: ev.title,
       detail: true,
@@ -568,7 +631,7 @@ function renderEventDetail(cal, ev) {
       id: "cal-event-header",
       actions: (P.nativeSuite && cal.canStart && !ev.readOnly && !cal.eventMenuOpen ? ui.iconBtn({
         icon: "pencil", ariaLabel: "Edit event", act: "cal-edit-event",
-        attrs: { "data-id": ev.id, ...ui.native("Edit event") }, id: "cal-edit-event",
+        attrs: { "data-id": ev.id, ...ui.native(ordinaryPhoneEvent(ev) && "Edit event") }, id: "cal-edit-event",
       }) : "") + ui.iconBtn({ icon: "more", ariaLabel: "Event options", act: "cal-event-menu-toggle", id: "cal-event-menu-btn" }),
     })}
     <div class="screen-scroll">
@@ -1011,13 +1074,14 @@ function draftOwner(S) {
 function closeSearch(cal) {
   cal.searchOpen = false;
   cal.searchQuery = "";
+  cal.searchOwner = null;
 }
 
 function startForm(S, fields, edits = 0) {
   const cal = S.cal;
   const owner = draftOwner(S);
   if (!owner || cal.form || cal.quick || cal.drafts.has(owner) || S.confirmDialog) return false;
-  closeSearch(cal);
+  if (!P.nativeSuite || !fields.editingId || fields.editingId !== cal.selectedEventId) closeSearch(cal);
   cal.form = { ...fields, owner, draftId: ++nextDraft, edits };
   return true;
 }
@@ -1434,13 +1498,13 @@ function renderSearchOverlay(cal) {
             title: emptyNotice(cal) || (P.nativeSuite ? "No matching events or reminders" : "No matching events"),
             detail: P.nativeSuite ? "" : "Try another title or location.", id: "cal-search-empty" }) : ui.listGroup({
           id: "cal-search-results",
-          rows: matches.map((e) => e.dueMin !== undefined ? reminderRow(e, true) : ui.listRow({
+          rows: matches.map((e, index) => e.dueMin !== undefined ? reminderRow(e, true) : ui.listRow({
             id: `cal-sr-${e.id}`,
             title: esc(e.title),
             detail: `${dayMeta(e.day).label} · ${e.allDay ? "All day" : fmtMin(e.startMin)} · ${e.origin}`,
             leading: ui.icon("calendar", "ico-sm"),
             act: "cal-open-event",
-            attrs: { "data-id": e.id },
+            attrs: eventAttrs(cal, e, index + 1),
           })),
         })}
       </div>
@@ -1456,6 +1520,10 @@ function canOpenInvitation(S, inv) {
 }
 
 function renderCalendarView(S) {
+  if (P.nativeSuite && S.cal.searchOpen && !S.cal.searchOwner?.()) {
+    S.cal.selectedEventId = null;
+    closeSearch(S.cal);
+  }
   const owner = draftOwner(S);
   const quick = quickOwner(S);
   if (S.cal.quick && (!S.cal.quick.current() || S.cal.quick.owner !== quick)) S.cal.quick = null;
@@ -1464,11 +1532,11 @@ function renderCalendarView(S) {
   const savedDraft = S.cal.drafts.get(owner);
   const cal = { ...calendarRead(S), savedDraft, canStart: Boolean(owner && !savedDraft && !S.cal.form) };
   if (owner && cal.form?.owner === owner) return renderFormPage(cal);
-  if (cal.searchOpen) return renderSearchOverlay(cal);
   if (cal.selectedEventId) {
     const ev = cal.events.find((e) => e.id === cal.selectedEventId);
     if (ev) return renderEventDetail(cal, ev);
   }
+  if (cal.searchOpen) return renderSearchOverlay(cal);
   if (cal.selectedReminderId) {
     const rem = cal.calReminders.find(r => r.id === cal.selectedReminderId && (!P.nativeSuite ||
       r.revision === cal.selectedReminderRevision && S.account.records === cal.selectedReminderOwner));
@@ -1906,7 +1974,7 @@ P.registerDomain("calendar", {
 
   actions: {
     "cal-month-open": (S) => {
-      if (P.nativeSuite) S.cal.searchOpen = false;
+      if (P.nativeSuite) closeSearch(S.cal);
       S.cal.monthDialogOpen = true;
     },
     "cal-month-close": (S) => { S.cal.monthDialogOpen = false; },
@@ -1942,7 +2010,7 @@ P.registerDomain("calendar", {
       if (P.nativeSuite) { S.cal.monthDialogOpen = false; S.cal.monthOffset = 0; }
     },
     "cal-search-open": (S) => {
-      if (P.nativeSuite) { S.cal.monthDialogOpen = false; S.cal.searchQuery = ""; }
+      if (P.nativeSuite) { S.cal.monthDialogOpen = false; S.cal.searchQuery = ""; S.cal.searchOwner = P.reviewOwner(S); }
       S.cal.searchOpen = true;
     },
     "cal-search-reset": (S) => { S.cal.searchQuery = ""; },
@@ -1975,7 +2043,7 @@ P.registerDomain("calendar", {
     "cal-open-event": (S, el) => {
       S.cal.selectedEventId = el.dataset.id;
       S.cal.selectedReminderId = null;
-      S.cal.searchOpen = false;
+      if (!P.nativeSuite) S.cal.searchOpen = false;
       S.cal.eventMenuOpen = false;
     },
     "cal-open-reminder": (S, el) => {
@@ -1985,8 +2053,7 @@ P.registerDomain("calendar", {
         if (S.view !== "Calendar" || !row || cal.selectedReminderId || cal.selectedEventId || cal.form || cal.monthDialogOpen || cal.availability) return;
         S.cal.selectedReminderRevision = row.revision;
         S.cal.selectedReminderOwner = S.account.records;
-        S.cal.searchOpen = false;
-        S.cal.searchQuery = "";
+        closeSearch(S.cal);
       }
       S.cal.selectedReminderId = el.dataset.id;
       S.cal.selectedEventId = null;
@@ -2451,13 +2518,13 @@ P.registerDomain("calendar", {
     if (cal.monthDialogOpen) { cal.monthDialogOpen = false; return true; }
     if (cal.calendarsSheetOpen) { cal.calendarsSheetOpen = false; return true; }
     if (cal.form) { keepForm(cal); return true; }
-    if (cal.searchOpen) { closeSearch(cal); return true; }
     if (cal.selectedEventId || cal.selectedReminderId) {
       cal.selectedEventId = null;
       clearReminder(cal);
       cal.eventMenuOpen = false;
       return true;
     }
+    if (cal.searchOpen) { closeSearch(cal); return true; }
     return false;
   },
 });

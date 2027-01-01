@@ -1578,6 +1578,7 @@ it('Offers only Back from a native reminder and returns to the same Calendar day
   expect(await control("cal-rem-unavailable").isVisible()).toBe(true);
 });
 
+// spec/app/calendar/index.md, "Schedule and Search open an event in the loaded window without changing the selected day"
 it.each(accountBuilds)('Resumes one kept event from another day or search in %s and discards only on confirmation (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async build => {
   const { page, phone, ask, submit } = await preview("index");
   if (build === "native") await selectNativeBuild(page);
@@ -1590,8 +1591,19 @@ it.each(accountBuilds)('Resumes one kept event from another day or search in %s 
   const name = "Unsent field visit";
   await button("Search events").click();
   await search.fill("Dentist");
+  if (build === "native") {
+    const result = await ask("What controls are visible");
+    expect(result).toContain("Open event in position 1");
+    expect(result).not.toMatch(/Dentist|Castro|4:30/);
+    await submit("Press Open event in position 1");
+    expect(await phone.locator('[data-proto-id="cal-event-header"] h1').innerText()).toBe("Dentist Checkup");
+    expect(await search.count()).toBe(0);
+    await submit("Press Close event");
+    expect(await search.inputValue()).toBe("Dentist");
+  }
   await submit("Press Reset event search");
   expect(await search.inputValue()).toBe("");
+  if (build === "native") expect(await ask("What controls are visible")).not.toContain("Open event in position");
   await submit("Press New event");
   const day = phone.locator('[data-act="cal-form-day"]').last();
   const dayLabel = await day.getAttribute("data-native-control") ?? await day.innerText();
@@ -1617,7 +1629,8 @@ it.each(accountBuilds)('Resumes one kept event from another day or search in %s 
   await phone.locator('[data-proto-id="cal-event-menu-btn"]').click();
   expect(await phone.locator('[data-act="cal-edit-event"]').count()).toBe(0);
   await phone.locator('[data-proto-id="cal-event-header-back"]').click();
-  await button("Search events").click();
+  if (build === "native") expect(await search.inputValue()).toBe("Dentist");
+  else await button("Search events").click();
   await search.fill(name);
   expect(await phone.locator('[data-act="cal-open-event"]').count()).toBe(0);
   await submit("Press Resume event draft");
@@ -1706,8 +1719,9 @@ it('Retains the launcher Calendar reminder and its owner controls (spec/app/cale
   expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
 });
 
+// spec/app/calendar/index.md, "An event opens from the rows shown, with what it offers"
 it('Opens only a matching unsaved Calendar draft in the native prototype (spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async () => {
-  const { page, phone, submit } = await preview("index");
+  const { page, phone, ask, submit } = await preview("index");
   await selectNativeBuild(page);
   const form = phone.locator('[data-proto-id="view-calendar-form"]');
   const event = phone.locator('.cal-event-block[data-id="ev-dentist"]');
@@ -1718,6 +1732,25 @@ it('Opens only a matching unsaved Calendar draft in the native prototype (spec/a
   expect(await form.locator('[data-proto-id="cal-end-readout"]').innerText()).toBe("7:00 PM");
   await form.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(await event.getAttribute("aria-label")).toContain("4:30 PM");
+  const openDentist = async (id: string) => {
+    await phone.locator(`[data-proto-id="${id}"]`).evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    const controls = await ask("What controls are visible");
+    expect(controls).toContain("Open event in position 7");
+    expect(controls).not.toMatch(/Open event in position [1-6]\b|Dentist|Castro|4:30|Hardware Standup|Firmware Demo/);
+    await submit("Press Open event in position 7");
+    expect(await phone.locator('[data-proto-id="cal-event-header"] h1').innerText()).toBe("Dentist Checkup");
+    const detail = await ask("What controls are visible");
+    expect(detail).toContain("Close event");
+    expect(detail).not.toMatch(/Dentist|Castro|4:30|insurance/);
+    await submit("Press Close event");
+  };
+  expect(await ask("What controls are visible")).not.toContain("Open event in position 7");
+  await openDentist("cal-block-ev-dentist");
+  await phone.locator('[data-proto-id="cal-month-trigger"]').click();
+  await phone.locator('[data-proto-id="cal-layout-tabs-agenda"]').click();
+  await openDentist("cal-ag-ev-ev-dentist");
+  await phone.locator('[data-proto-id="cal-month-trigger"]').click();
+  await phone.locator('[data-proto-id="cal-layout-tabs-timeline"]').click();
   await submit("Change the 4:30pm calendar event today to be at 6pm");
   await form.waitFor({ timeout: 3000 });
   await form.locator('[data-proto-id="cal-form-save"]').click();
