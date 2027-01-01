@@ -211,6 +211,14 @@ async function runCalendarPeople(editor: "calendar-new-event" | "calendar-edit-e
       expect.objectContaining({ role: "button", label: "Done adding people", id: expect.any(String) as unknown }) as unknown,
     ],
   });
+  await field.fill("abc");
+  const original = field.element();
+  const beforeEdit = suiteOffer()?.controls.find(({ label }) => label === "Name or email")?.id ?? "";
+  expect(beforeEdit).not.toBe("");
+  await field.fill("abcd");
+  expect(field.element()).toBe(original);
+  expect(suiteBridge()?.perform(beforeEdit, "obsolete@example.test")).toBe("refused");
+  await expect.element(field).toHaveValue("abcd");
   const query = "private-calendar-query@example.test";
   await actThin("Name or email", query);
   await expect.element(field).toHaveValue(query);

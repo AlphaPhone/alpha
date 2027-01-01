@@ -3,11 +3,11 @@
 import { Button, Input, Label, Screen } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ChevronLeft, Minus, Plus } from "lucide-react";
-import { use, useRef, useState } from "react";
+import { use, useCallback, useRef, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
-import { bindScreenControlVisit } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, recordScreenFieldEdit } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
@@ -43,9 +43,11 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
   const savingRef = useRef(false);
   const { hours, minutes, seconds, label } = draft;
   const edit = (key: keyof typeof draft, value: string) => setDraft((before) => ({ ...before, [key]: value }));
-  const bindDraft = (element: HTMLElement | null) => {
-    if (element) return bindScreenControlVisit(element, saving ? false : draft);
-  };
+  const bindDraft = useCallback((element: HTMLElement | null) => {
+    if (!element) return;
+    if (!standalone && !saving && element instanceof HTMLInputElement) return recordScreenFieldEdit(element);
+    return bindScreenControlVisit(element, saving ? false : draft);
+  }, [draft, saving, standalone]);
   const bindBack = (button: HTMLButtonElement | null) => {
     if (!standalone) return bindDraft(button);
     if (!button || saving) return;
@@ -123,7 +125,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
               </Button>
               <Input
                 id={id}
-                ref={standalone ? bindDraft : undefined}
+                ref={bindDraft}
                 aria-label={field.label}
                 data-alpha-suite-control=""
                 inputMode="numeric"
@@ -138,7 +140,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
           );
         })}
       </div>
-      <Input id="timer-label" ref={standalone ? bindDraft : undefined} aria-label="Timer label" data-alpha-suite-control="" placeholder="Label" maxLength={120} value={label} onChange={(e) => edit("label", e.target.value)} />
+      <Input id="timer-label" ref={bindDraft} aria-label="Timer label" data-alpha-suite-control="" placeholder="Label" maxLength={120} value={label} onChange={(e) => edit("label", e.target.value)} />
     </Screen>
   );
 }

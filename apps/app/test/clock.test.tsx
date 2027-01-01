@@ -1673,11 +1673,16 @@ describe("Clock journeys", () => {
 
     const visit = () => screenVisit(screenShown("clock", 1, false, true, false), "Press Increase minutes");
     const actions = ["Increase minutes", "Back to timers", "Start"].map((label) => ({ type: "screen_press", label } as const));
+    const setMinutes = { type: "screen_fill", label: "Minutes", value: "9" } as const;
     const before = visit();
+    expect(screenRunNow(setMinutes, false, before)).toBe("ControlRunsNow");
     await press("Increase minutes");
+    expect(screenRunNow(setMinutes, false, before)).toBe("ControlNotRun");
     await press("Decrease minutes");
     expect(minutesInput()).toBe("5");
     const restored = visit();
+    expect(screenRunNow(setMinutes, false, before)).toBe("ControlNotRun");
+    expect(screenRunNow(setMinutes, false, restored)).toBe("ControlRunsNow");
     for (const action of actions) {
       expect(screenRunNow(action, true, before)).toBe("ControlNotRun");
       expect(screenRunNow(action, false, restored)).toBe(action.label === "Start" ? "ControlNeedsReview" : "ControlRunsNow");
