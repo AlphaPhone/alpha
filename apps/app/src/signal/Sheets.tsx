@@ -205,6 +205,15 @@ function useSignalDraft<Draft extends object>(initial: Draft, eligible: boolean)
   return { draft, update, reset: () => setDraft(initial), field, bind, sheet };
 }
 
+type SignalDraftSheetProps = {
+  readonly open: boolean;
+  readonly launcherDraft: boolean;
+  readonly contacts: readonly SignalChat[];
+  readonly chatThumbnails?: Readonly<Record<string, string>>;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly runDesk: RunDesk;
+};
+
 /** Sheet for starting a new direct Signal conversation, picking an existing contact, opening Note to Self, or creating a group. */
 export function NewChatSheet({
   open,
@@ -216,16 +225,10 @@ export function NewChatSheet({
   onOpenGroup,
   onOpenNoteToSelf,
   runDesk,
-}: {
-  readonly open: boolean;
-  readonly launcherDraft: boolean;
-  readonly contacts: readonly SignalChat[];
-  readonly chatThumbnails?: Readonly<Record<string, string>>;
-  readonly onOpenChange: (open: boolean) => void;
+}: SignalDraftSheetProps & {
   readonly onSelectContact: (chat: SignalChat) => void;
   readonly onOpenGroup: () => void;
   readonly onOpenNoteToSelf: () => void;
-  readonly runDesk: RunDesk;
 }) {
   const { draft, update, field, bind, sheet } = useSignalDraft({
     recipient: "", title: "", joinLinkOpen: false, inviteLink: "",
@@ -369,14 +372,7 @@ export function NewGroupSheet({
   chatThumbnails = {},
   onOpenChange,
   runDesk,
-}: {
-  readonly open: boolean;
-  readonly launcherDraft: boolean;
-  readonly contacts: readonly SignalChat[];
-  readonly chatThumbnails?: Readonly<Record<string, string>>;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly runDesk: RunDesk;
-}) {
+}: SignalDraftSheetProps) {
   const { draft, update, reset, field, bind, sheet } = useSignalDraft<{
     title: string;
     selectedIds: readonly string[];

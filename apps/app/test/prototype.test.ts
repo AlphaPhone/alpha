@@ -1296,7 +1296,7 @@ it('Maps opens a saved place by position and its number on the keypad for review
   await phone.getByRole("heading", { name: "Blue Bottle Coffee" }).waitFor();
   expect(await offer()).not.toMatch(/Open saved place|Blue Bottle|Mint St/);
   await submit("Press Close place detail");
-  await clip.evaluate(style => { style.remove(); });
+  await clip.evaluate(style => { style.parentNode?.removeChild(style); });
   await submit("Press Search Maps");
   expect(await offer()).toContain("Raise the search");
   await submit("Press Raise the search");
