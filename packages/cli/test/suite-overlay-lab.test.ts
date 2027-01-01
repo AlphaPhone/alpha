@@ -1816,6 +1816,21 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const info = liveStep("files-preview", 5);
   expect(info.reply.test("File details\nVisible controls include Close, Rename, Delete.")).toBe(true);
   expect(info.reply.test("File details\nVisible controls include Close, AlphaPages5594.pdf.")).toBe(false);
+  const media = (labels: string[]) => liveUi(pkg, labels.map((label) => liveNode(label)).join(""));
+  const icon = "BetaIcon5594.png";
+  const loading = ["Close preview", "File actions", icon];
+  const image = liveStep("files-media", 2);
+  expect(image.after(media(loading))).toBe(false);
+  expect(image.after(media([...loading, icon]))).toBe(true);
+  expect(image.reply.test("File preview\nVisible controls include Close preview, File actions, " + icon + ".")).toBe(false);
+  const imageDetails = liveStep("files-media", 5);
+  const metadata = [icon, "Location", "Internal storage › AlphaPreviews5594", "Close", "Type"];
+  expect(imageDetails.after(media([...metadata, "Image"]))).toBe(true);
+  expect(imageDetails.after(media([...metadata, "PDF"]))).toBe(false);
+  expect(liveStep("files-media", 6).after(media([...loading, icon, "Details"]))).toBe(false);
+  const previous = liveStep("files-media", 10);
+  expect(previous.after(filePage(2))).toBe(false);
+  expect(previous.after(filePage(1))).toBe(true);
   expect(root.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(root.after(liveUi(pkg, liveNode("All files") + liveNode("Internal storage") + liveNode("Files options")))).toBe(true);
   const rename = (text: string, label = "Name") => liveUi(pkg, liveNode("Rename") + liveNode("Cancel")

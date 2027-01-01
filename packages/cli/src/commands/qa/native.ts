@@ -1181,6 +1181,32 @@ const previewFolder: Matches = ({ has, fields, labels, rowAboveDock }) => !field
 const previewPage = (page: 1 | 2): Matches => ({ has, fields }) => !fields.length && has(samplePdf) && !has(sampleImage)
   && has("Close preview") && has("File actions") && has("Page " + page + " of 2") && !has("Page " + (3 - page) + " of 2")
   && has("Previous page") && has("Next page") && !has("Details") && !has("Location");
+const imagePreview: Matches = ({ has, labels, fields }) => !fields.length && has("Close preview") && has("File actions")
+  && ![samplePdf, "Next page", "Previous page", "Details", "Location"].some(has)
+  && labels.filter((label) => label === sampleImage).length === 2;
+const readPreviews: LiveStep = {
+  prompt: "What controls are available", after: previewFolder,
+  reply: /^Files\s+Visible controls include (?:Files options, Parent folder|Parent folder, Files options), Internal storage, Open PDF in position 1, Open image in position 2\.$/u,
+};
+const openImage: LiveStep = { prompt: "Press Open image in position 2", reply: /^Done\.$/u, after: imagePreview };
+const closeImage: LiveStep = { prompt: "Tap Close preview", reply: /^Done\.$/u, after: previewFolder };
+const openPdf: LiveStep = { prompt: "Press Open PDF in position 1", reply: /^Done\.$/u, after: previewPage(1) };
+const nextPage: LiveStep = { prompt: "Press Next page", reply: /^Done\.$/u, after: previewPage(2) };
+const closePdf: LiveStep = { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder };
+
+function previewDetails(kind: "Image" | "PDF"): LiveStep[] {
+  const image = kind === "Image";
+  const details: Matches = ({ has }) => [image ? sampleImage : samplePdf, "Type", kind, "Location",
+    "Internal storage › AlphaPreviews5594", "Close"].every(has) && !has(image ? samplePdf : sampleImage) && !has("Preview");
+  return [
+    { prompt: "Press File actions", reply: /^Done\.$/u,
+      after: ({ has }) => has("Details") && has("Open in another app") && has("Share") && !has("Location") },
+    { prompt: "Press Details", reply: /^Done\.$/u, after: details },
+    { prompt: "What controls are visible right now", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
+      after: details },
+    { prompt: "Press Close", reply: /^Done\.$/u, after: image ? imagePreview : previewPage(2) },
+  ];
+}
 
 function readFolders(prompt: string, ready: Matches) {
   return (before: LiveWindow): LiveStep => {
@@ -1986,25 +2012,23 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-files-preview", app: "Files", initial: previewFolder,
     criterion: "Ask Alpha opens the PDF and image by position, checks Details privately and cancels a reviewed rename on the same PDF page",
     steps: [
-      { prompt: "What controls are available", after: previewFolder,
-        reply: /^Files\s+Visible controls include (?:Files options, Parent folder|Parent folder, Files options), Internal storage, Open PDF in position 1, Open image in position 2\.$/u },
-      { prompt: "Press Open PDF in position 1", reply: /^Done\.$/u, after: previewPage(1) },
-      { prompt: "Press Next page", reply: /^Done\.$/u, after: previewPage(2) },
-      { prompt: "Press File actions", reply: /^Done\.$/u,
-        after: ({ has }) => has("Details") && has("Open in another app") && has("Share") && !has("Location") },
-      { prompt: "Press Details", reply: /^Done\.$/u, after: ({ has }) =>
-        [samplePdf, "Type", "PDF", "Location", "Internal storage › AlphaPreviews5594", "Close"].every(has) && !has(sampleImage) },
-      { prompt: "What controls are visible right now", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
-        after: ({ has }) => has(samplePdf) && has("Location") && has("Close") && !has("Preview") },
-      { prompt: "Press Close", reply: /^Done\.$/u, after: previewPage(2) },
+      readPreviews, openPdf, nextPage, ...previewDetails("PDF"),
       { prompt: "Tap File actions", reply: /^Done\.$/u, after: ({ has }) => has("Rename") && has("Details") && !has("Location") },
       { prompt: "Press Rename", shownPrompt: "Press Rename", reply: /^Done\.$/u, after: renameDraft(samplePdf),
         review: { title: "Press “Rename”", detail: "Files\n\nThis opens the “Rename” dialog. Only you can confirm the change." } },
       ...renameAndCancel(samplePdf, previewPage(2)),
-      { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder },
-      { prompt: "Press Open image in position 2", reply: /^Done\.$/u, after: ({ has, labels }) => has("Close preview") && has("File actions")
-        && !has(samplePdf) && !has("Next page") && labels.filter((label) => label === sampleImage).length === 2 },
-      { prompt: "Tap Close preview", reply: /^Done\.$/u, after: previewFolder },
+      closePdf, openImage, closeImage,
+    ],
+  },
+  {
+    id: "live-files-media", app: "Files", initial: previewFolder,
+    criterion: "Ask Alpha identifies image controls, returns from Details to the same image and turns a PDF page in both directions",
+    steps: [
+      readPreviews, openImage,
+      { prompt: "What controls are visible", after: imagePreview, reply: /^File preview\s+Visible controls include Close preview, File actions\.$/u },
+      ...previewDetails("Image"), closeImage, openPdf, nextPage,
+      { prompt: "Press Previous page", reply: /^Done\.$/u, after: previewPage(1) },
+      closePdf,
     ],
   },
   {
