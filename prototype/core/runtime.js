@@ -832,7 +832,7 @@ function bootPrototype(config = {}) {
       return item === previous.item && action === previous.action && endpoint === previous.endpoint && menu === previous.menu;
     });
     const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16,
-      Clock: fixedTitle === "Alarms" || fixedTitle === "Timers" ? 16 : undefined }[S.view];
+      Clock: fixedTitle === "Alarms" ? 80 : fixedTitle === "Timers" ? 16 : undefined }[S.view];
     const rowLimit = { Contacts: 11, Maps: 12 }[S.view] ?? limit;
     const ordered = native && S.view === "Clock" && fixedTitle === "Alarms"
       ? [...candidates].sort((a, b) => Number(a.dataset.act === "clk-alarm-menu") - Number(b.dataset.act === "clk-alarm-menu"))
@@ -1107,6 +1107,7 @@ function bootPrototype(config = {}) {
               row?.item === clockRow.item && row.index === clockRow.index && row.menu === S.clk.alarmMenu)
             : clockRow.action === "clk-alarm-edit"
             ? after?.title === "Edit alarm" && S.clk.alarmEditor?.original === clockRow.item &&
+              after.page.querySelector("#clk-ed-label")?.value === clockRow.item.label &&
               after.controls.some(c => c.el.dataset.act === "clk-alarm-ed-cancel" && !c.disabled)
             : after?.title === "Timers" && after.controls.some(({ clockRow: row, disabled }) =>
               !disabled && row?.item === clockRow.item && row.index === clockRow.index &&

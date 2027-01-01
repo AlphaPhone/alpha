@@ -491,11 +491,14 @@ public final class NativeAppScreensTest {
         privateEdit.getExtras().putString("alarmId", "private");
         assertNull(AlphaNativeScreen.Offer.parse(component("clock"), List.of(privateEdit), 1));
         var fullAlarms = new ArrayList<Control>();
-        for (int row = 1; row <= 8; row++) {
+        for (int row = 1; row <= 40; row++) {
             fullAlarms.add(button("Edit alarm in row " + row));
             fullAlarms.add(button("Alarm options in row " + row));
         }
-        assertNotNull(parse("clock", "clock-alarms", fullAlarms.toArray(Control[]::new)));
+        var denseAlarms = parse("clock", "clock-alarms", fullAlarms.toArray(Control[]::new));
+        assertNotNull(denseAlarms);
+        assertNotNull(denseAlarms.measured(AlphaNativeScreen.Operation.parse(pressAlarm.put("label", "Alarm options in row 40"))));
+        assertNull(parse("clock", "clock-alarms", button("Edit alarm in row 65"), button("Alarm options in row 65")));
         fullAlarms.add(button("New alarm"));
         assertNull(parse("clock", "clock-alarms", fullAlarms.toArray(Control[]::new)));
         assertEquals("Photo library is open in Photos.", parse("photos", "photos-all", button("Albums")).summary(tab, "Photos"));

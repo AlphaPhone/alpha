@@ -3381,9 +3381,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           displayed: [{ role: "button", label: "Select" }] } as const;
         expect(await ask("Which menu is open?", clockOptions)).toMatchObject({ text: "[answer] Clock options is open.", toolCalls: [] });
         expect(await ask("Press Select", clockOptions)).toMatchObject(proposal({ type: "screen_press", label: "Select" }));
-        const alarmRow = "Alarm options in row 2";
+        const alarmRow = "Alarm options in row 6";
+        const alarmList = ["Alarms", "Timers", "Stopwatch", "World", "New alarm",
+          ...["Edit alarm", "Alarm options"].flatMap(action => Array.from({ length: 6 }, (_, i) => action + " in row " + (i + 1)))];
         expect(await ask(`Press ${alarmRow}`, { view: "clock", reading: { layer: "clock-alarms", text: "Alarms" },
-          displayed: [{ role: "button", label: "Edit alarm in row 2" }, { role: "button", label: alarmRow }] }))
+          displayed: alarmList.map(label => ({ role: "button" as const, label })) }))
           .toMatchObject(proposal({ type: "screen_press", label: alarmRow }));
         const alarmOptions = { view: "clock", reading: { layer: "clock-alarm-options", text: "Alarm options" },
           displayed: [{ role: "button", label: "Edit" }] } as const;

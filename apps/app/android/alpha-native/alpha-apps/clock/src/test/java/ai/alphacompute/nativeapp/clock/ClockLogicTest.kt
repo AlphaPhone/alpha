@@ -359,18 +359,54 @@ class ClockLogicTest {
     }
 
     // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    // spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded"
     @Test
     fun editingAnAlarmRetiresItsSnooze() {
         val persistence = InMemoryClockPersistence()
         val store = ClockStore(persistence, RecordingScheduler())
         val alarm = requireNotNull(store.createAlarmDirectly(6, 30))
+        requireNotNull(store.createAlarmDirectly(10, 30))
+        val first = setOf("Edit alarm in row 1", "Alarm options in row 1")
+        val second = setOf("Edit alarm in row 2", "Alarm options in row 2")
+        val rows = first + second
+        fun offered(clock: ClockStore, labels: Set<String> = rows): Set<String>? {
+            val frames = ClockScreenFrames { labels.associateWith { it } }
+            val state = clock.uiState.value
+            frames.rendered(state)
+            val actions = ScreenActions<Any, ClockScreenFrame> { clock.clockScreenSurface(it, frames) }
+            return actions.offer(Any(), frames.current(state))?.targets?.map { it.label }?.toSet()
+        }
+        assertEquals(rows, offered(store))
         assertTrue(store.triggerAlarmRinging(alarm.id))
         assertTrue(store.snoozeAlarm(alarm.id))
+        assertEquals(second, offered(store))
+        assertEquals(second, offered(ClockStore(persistence, RecordingScheduler())))
+        assertTrue(store.openAlarmOptions(AlarmRow(store.uiState.value.overview, 0)))
+        val menu = requireNotNull(store.uiState.value.alarmOptions)
+        assertNull(offered(store, rows + menu.marker + EDIT_ALARM_OPTION))
+        assertTrue(store.closeAlarmOptions(menu))
         val edit = requireNotNull(store.openEditAlarmDraft(alarm.id))
+        assertNull(offered(store, setOf(CANCEL_ALARM_LABEL, ALARM_LABEL_FIELD)))
         assertTrue(store.updateAlarmDraftTime(edit, 8, 45))
         assertNotNull(store.saveAlarmDraft(edit))
+        assertEquals(rows, offered(store))
         assertTrue(persistence.loadMeta(snoozeKey(alarm.id)).isNullOrEmpty())
         assertFalse(store.dismissAlarm(alarm.id))
+        val row = AlarmRow(store.uiState.value.overview, 0)
+        assertTrue(store.openAlarmOptions(row))
+        val reopened = requireNotNull(store.uiState.value.alarmOptions)
+        assertEquals(setOf(EDIT_ALARM_OPTION), offered(store, rows + reopened.marker + EDIT_ALARM_OPTION))
+        persistence.putMeta(snoozeKey(alarm.id), row.alarm.nextTriggerEpochMs.toString())
+        store.reloadFromPersistence()
+        assertNull(store.uiState.value.alarmOptions)
+        assertEquals(second, offered(store))
+        assertTrue(store.dismissAlarm(alarm.id))
+        assertEquals(rows, offered(store))
+        for (hour in 11..15) requireNotNull(store.createAlarmDirectly(hour, 30))
+        val visible = ClockTab.entries.map { it.label }.toSet() + NEW_ALARM_LABEL + (1..6).flatMap {
+            listOf("Edit alarm in row $it", "Alarm options in row $it")
+        }
+        assertEquals(visible, offered(store, visible + "Alarm options in row 7"))
     }
 
     // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"

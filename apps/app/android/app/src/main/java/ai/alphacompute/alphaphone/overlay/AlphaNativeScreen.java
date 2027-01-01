@@ -101,6 +101,7 @@ final class AlphaNativeScreen {
     private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
     private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
     private static final int SAVED_ROWS_CONTROL_LIMIT = 60;
+    private static final int ALARM_LIST_CONTROL_LIMIT = 80;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
     private static final String NATIVE_PHONE_VOICEMAIL = "phone-voicemail";
@@ -1074,7 +1075,7 @@ final class AlphaNativeScreen {
             int controlLimit = switch (app.activity().getPackageName()) {
                 case NATIVE_NOTES, REMINDERS_PACKAGE, CALENDAR_PACKAGE -> SAVED_ROWS_CONTROL_LIMIT;
                 case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
-                default -> NATIVE_CLOCK.equals(activity) ? Math.max(CLOCK_ALARM_DRAFT.size() - 1, SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT) : 16;
+                default -> NATIVE_CLOCK.equals(activity) ? ALARM_LIST_CONTROL_LIMIT : 16;
             };
             if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
             SuiteScreenObservation.Profile suiteProfile = SuiteScreenObservation.profileFor(app.activity());
@@ -1287,6 +1288,7 @@ final class AlphaNativeScreen {
             }
             if (NATIVE_CLOCK.equals(activity)) {
                 int limit = clockAlarmDraft(layer) ? CLOCK_ALARM_DRAFT.size() - 1
+                    : "clock-alarms".equals(layer) ? ALARM_LIST_CONTROL_LIMIT
                     : "clock-timer".equals(layer) ? SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT : 16;
                 if (actions.size() > limit) return null;
                 if ("clock-alarms".equals(layer)) {

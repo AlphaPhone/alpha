@@ -31,6 +31,7 @@ internal const val CITY_OPTIONS_LABEL = "City options"
 internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
 private const val CLOCK_CONTROL_LIMIT = 16
+private const val ALARM_LIST_CONTROL_LIMIT = 80
 
 internal val RepeatPresets: List<Pair<String, Int>> = listOf(
     "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
@@ -224,7 +225,7 @@ internal val ClockUiState.overview: ClockScreenPage.Overview
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
     ringingAlert != null -> null
     alarmDraft != null -> when {
-        alarmDraft.isEditing && alarms.none { it == alarmDraft.original } -> null
+        alarmDraft.isEditing && alarms.none { it == alarmDraft.original && canReviewAlarm(it) } -> null
         alarmDraft.snoozeVisit != null -> ClockScreenPage.Snooze(alarmDraft.snoozeVisit, alarmDraft.snoozeMinutes)
         else -> ClockScreenPage.Alarm(alarmDraft)
     }
@@ -318,7 +319,7 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
 
     val controls: List<ScreenControl> = when (val page = frame.page) {
         is ClockScreenPage.AlarmOptions -> {
-            if (!page.visible(frame.mounts)) return null
+            if (!page.visible(frame.mounts) || !uiState.value.canReviewAlarm(page.row.alarm)) return null
             listOf(ScreenControl.Button(EDIT_ALARM_OPTION) { edit(page.row) })
         }
         is ClockScreenPage.Snooze -> buildList {
@@ -478,14 +479,15 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }?.let(::add)
             }
             for (index in page.alarms.indices) {
-                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_ALARMS) break
+                if (size >= ALARM_LIST_CONTROL_LIMIT || index >= MAX_ALARMS) break
                 val row = AlarmRow(page, index)
+                if (!uiState.value.canReviewAlarm(row.alarm)) continue
                 button(row.label) { edit(row) }?.let(::add)
             }
             for (index in page.alarms.indices) {
-                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_ALARMS) break
+                if (size >= ALARM_LIST_CONTROL_LIMIT || index >= MAX_ALARMS) break
                 val row = AlarmRow(page, index)
-                if (row.label !in frame.mounts) continue
+                if (row.label !in frame.mounts || !uiState.value.canReviewAlarm(row.alarm)) continue
                 button(row.optionsLabel) {
                     if (frames.current(uiState.value) !== frame || !openAlarmOptions(row)) return@button false
                     val after = uiState.value

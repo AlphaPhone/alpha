@@ -1841,9 +1841,9 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(imageDetails.after(media([...metadata, "Image"]))).toBe(true);
   expect(imageDetails.after(media([...metadata, "PDF"]))).toBe(false);
   expect(liveStep("files-media", 6).after(media([...loading, icon, "Details"]))).toBe(false);
-  const previous = liveStep("files-media", 10);
-  expect(previous.after(filePage(2))).toBe(false);
-  expect(previous.after(filePage(1))).toBe(true);
+  const previousPage = liveStep("files-media", 10);
+  expect(previousPage.after(filePage(2))).toBe(false);
+  expect(previousPage.after(filePage(1))).toBe(true);
   expect(root.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(root.after(liveUi(pkg, liveNode("All files") + liveNode("Internal storage") + liveNode("Files options")))).toBe(true);
   const rename = (text: string, label = "Name") => liveUi(pkg, liveNode("Rename") + liveNode("Cancel")

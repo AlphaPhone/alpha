@@ -342,10 +342,11 @@ function clockRows(clk) {
       ? [{ item, index, menu, action: "clk-alarm-edit", label: "Edit" }] : [];
   }
   if (clk.tab === "Alarms") return clk.alarms.slice(0, 64).map((item, index) => {
+    if (item.status !== "Idle") return { item, index };
     const suffix = clk.alarms.length === 1 ? "" : " in row " + (index + 1);
     return {
       item, index, action: "clk-alarm-edit", label: "Edit alarm" + suffix,
-      options: item.status === "Idle" && { item, index, action: "clk-alarm-menu", label: "Alarm options" + suffix },
+      options: { item, index, action: "clk-alarm-menu", label: "Alarm options" + suffix },
     };
   });
   if (clk.tab !== "Timers") return [];
@@ -398,7 +399,7 @@ function renderAlarmsTab(clk) {
         <div class="list-row" style="align-items:center">
           <button type="button" class="list-row-body" style="text-align:left" data-act="clk-alarm-edit" data-id="${esc(a.id)}" data-proto-id="clk-alarm-open-${esc(a.id)}"
             data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-            ${!menu && rows[index] ? `data-native-control="${rows[index].label}" data-clock-row="${index}"` : ""}>
+            ${!menu && rows[index]?.label ? `data-native-control="${rows[index].label}" data-clock-row="${index}"` : ""}>
             <span class="clk-alarm-time">${esc(fmtAlarmTime(a))}</span>
             <span class="list-row-sub">${esc(a.label || "Alarm")} · ${esc(fmtAlarmDays(a.days))}</span>
             ${a.status === "Ringing" ? `<span style="margin-top:0.25rem">${ui.statusDot({ status: "error", label: "Ringing" })}</span>` : ""}
@@ -598,6 +599,7 @@ function renderAlarmEditorSheet(clk) {
     title: ed.id ? "Edit alarm" : "New alarm",
     description: ed.enabled === false ? "This alarm will stay off." : `Rings ${alarmCountdown(ed, clk.nowSec)}`,
     closeAct: "clk-alarm-ed-cancel",
+    closeAttrs: ui.native(ed.id ? "Close Edit alarm" : "Close New alarm", true),
     scrimAct: "clk-alarm-ed-cancel",
     body: `<div class="prod-stack"${P.nativeSuite ? ` data-native-title="${ed.id ? "Edit alarm" : "New alarm"}"` : ""} style="padding:0">
       <div class="clk-stepper" data-proto-id="clk-ed-stepper">
@@ -1999,6 +2001,7 @@ P.registerDomain("clock-reminders", {
     if (S.clk.alarms.some((a) => a.status === "Ringing") || S.clk.timers.some((t) => t.status === "Ringing")) return true;
     if (S.rem.dueAlertId) { S.rem.dueAlertId = null; return true; }
     if (S.view === "Clock") {
+      if (S.clk.alarmMenu) { S.clk.alarmMenu = null; return true; }
       if (S.clk.alarmEditor?.picker) { delete S.clk.alarmEditor.picker; return true; }
       if (S.clk.alarmEditor) { S.clk.alarmEditor = null; return true; }
       if (S.clk.addCityOpen) { S.clk.addCityOpen = false; return true; }

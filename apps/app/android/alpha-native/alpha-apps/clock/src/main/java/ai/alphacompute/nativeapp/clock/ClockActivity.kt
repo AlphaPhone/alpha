@@ -214,7 +214,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private val screenMounts = ClockScreenMounts(::captureScreen)
     private val screenFrames = ClockScreenFrames { page ->
-        screenMounts.visibleControls(page, rowViewportBottom(), window.decorView)
+        screenMounts.visibleControls(page, rowViewportBottom())
     }
     private var renderedClock: ClockUiState? = null
     private var screenForeground by mutableStateOf(false)
