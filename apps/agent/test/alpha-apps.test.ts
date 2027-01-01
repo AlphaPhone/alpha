@@ -3470,6 +3470,20 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(`Press ${back}`, {
           view: "workflows", displayed: [{ role: "button", label: back }], reading: { layer: "workflows-detail", text: "Workflow details" },
         })).toMatchObject(proposal({ type: "screen_press", label: back }));
+        for (const [view, layer, text, role, label] of [
+          ["maps", "maps-search", "Search Maps", "field", "Search"],
+          ["maps", "maps-search", "Map search", "button", "Raise the search"],
+          ["calendar", "calendar-reminder", "Reminder", "button", "Back to calendar"],
+        ] as const) {
+          const panel = { view, displayed: [{ role, label }] };
+          const app = view === "maps" ? "Maps" : "Calendar";
+          expect(await ask("What do you see?", { ...panel, reading: { layer, text } })).toMatchObject({
+            text: `[answer] ${text} is open in ${app}. I can see ${label}.`, toolCalls: [],
+          });
+          expect(await ask("What do you see?", { ...panel, reading: { layer, text: "Private title" } })).toMatchObject({
+            text: `[answer] In ${app}, I can see ${label}.`, toolCalls: [],
+          });
+        }
         for (const label of ["Raise the search", "Lower the search", "Show half the search", "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"]) {
           expect(await ask(`Press ${label}`, {
             view: "maps", displayed: [{ role: "button", label }], reading: { layer: "maps-search", text: "Map search" },
@@ -3841,6 +3855,23 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expectUnavailable(vibrate, { ...nativeAlarm, displayed: [...nativeAlarm.displayed, { ...literalButton, disabled: true }] });
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
+        for (const [view, layer, text, label, other] of [
+          ["clock", "clock-timer", "Timers", "Alarms", "New timer"],
+          ["phone", "phone-recents", "Recent calls", "Keypad", "Clear search"],
+          ["photos", "photos-all", "Photo library", "Albums", "Open item in position 1"],
+        ] as const) {
+          const button = { role: "button", label } as const;
+          const section = { view, reading: { layer, text }, displayed: [button, { role: "button", label: other }] } as const;
+          const tap = `Tap the ${label} tab`;
+          expect(await ask("List the tabs", section)).toMatchObject({ text: `[answer] Button “${label}”.`, toolCalls: [] });
+          expect(await ask("Name one available tab", section)).toMatchObject({ text: `[answer] ${label}`, toolCalls: [] });
+          expect(await ask(tap, section)).toMatchObject(proposal({ type: "screen_press", label }));
+          await expectUnavailable(`Tap the ${other} tab`, section);
+          await expectUnavailable(tap, { ...section, view: "files" });
+          await expectUnavailable(tap, { ...section, reading: { layer: `${view}-details`, text } });
+          await expectUnavailable(tap, { ...section, displayed: [{ ...button, disabled: true }] });
+          await expectUnavailable(tap, { ...section, displayed: [button, button] });
+        }
         expect(await ask("Tap the new note button", { displayed: [{ role: "button", label: "New note" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "New note" }),
         );

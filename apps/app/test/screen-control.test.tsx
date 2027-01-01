@@ -19,7 +19,7 @@ import type { Mount } from "../src/areas.ts";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import assistant from "../src/assistant/index.tsx";
 import { bindScreenControlVisit, describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
-import { nativePressTarget, nativeScreenShown, screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
+import { nativePressTarget, nativeScreenRequest, nativeScreenShown, screenAction, screenReadCommand, screenReadReply, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
 import { DeleteMessageDialog } from "../src/messages/DeleteMessageDialog.tsx";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
@@ -1070,8 +1070,28 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     expect(JSON.stringify(privateSent)).not.toContain(privateRecipient);
   });
 
-  it("preserves public flash/light selections and pins lens targets on native Camera layers", () => {
+  it('preserves public flash/light selections and pins native lens and tab targets (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
     const lease = crypto.randomUUID();
+    for (const [view, layer, label, other] of [
+      ["clock", "clock-timer", "Alarms", "New timer"],
+      ["phone", "phone-recents", "Keypad", "Clear search"],
+      ["photos", "photos-all", "Albums", "Open item in position 1"],
+    ]) {
+      const button = { role: "button" as const, label };
+      const offer = { view, layer, revision: 1, lease, actionable: [0, 1], controls: [button, { ...button, label: other }] };
+      const words = `Tap the ${label} tab.`;
+      const operation = { type: "screen_press", label } as const;
+      const captured = nativeScreenShown(offer, view, 1, false, true);
+      expect(captured?.description.controls).toEqual(offer.controls);
+      expect(nativeScreenRequest(offer, words)).toEqual(operation);
+      expect(nativeScreenRequest(offer, `Press the ${label} button`)).toEqual(operation);
+      expect(screenRunNow(operation, false, screenVisit(captured, words))).toBe("ControlRunsNow");
+      expect(nativeScreenRequest(offer, `Tap the ${other} tab`)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, view: "files" }, words)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, layer: `${view}-details` }, words)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, actionable: [1] }, words)).toBe("unavailable");
+      expect(nativeScreenRequest({ ...offer, controls: [button, button] }, words)).toBe("unavailable");
+    }
     const photoOffer = {
       view: "camera",
       layer: "camera-photo",

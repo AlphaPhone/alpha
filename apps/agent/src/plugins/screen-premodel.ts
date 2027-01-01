@@ -222,7 +222,8 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return unavailable;
   const target = choice.control.label;
   const role = choice.control.role === "toggle" ? "button" : choice.control.role;
-  if (named && role !== named[2].toLowerCase()) return unavailable;
+  if (named && role !== named[2].toLowerCase()
+    && !(named[2].toLowerCase() === "tab" && nativeSectionButton(screen, choice.control))) return unavailable;
   const pluralTab = named && choice.control.role === "tab" && target.toLowerCase() === label.toLowerCase() + "s";
   const uniqueSearch = typed && /^search$/iu.test(label) && /^search(?: |$)/iu.test(target)
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
@@ -1097,6 +1098,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-edit-event", "Edit event"],
     ["calendar-event-detail", "Event details"],
     ["calendar-month", "Month picker"],
+    ["calendar-reminder", "Reminder"],
     ["calendar-search", "Search events"],
     ["calendar-reminder-draft", "Calendar reminder draft"],
     ["calendar-reminder-discard", "Discard calendar draft?"],
@@ -1152,6 +1154,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["maps", new Map([
     ["maps-main", "Maps"],
+    ["maps-search", "Search Maps"],
     ["maps-place-detail", "Place details"],
     ["maps-results", "Map search results"],
     ["maps-saved", "Saved places"],
@@ -1267,13 +1270,23 @@ const driveSections = new Set([
   "Home", "Home \u00b7 Suggested", "Home \u00b7 Activity", "Starred", "Shared", "Files", "Files \u00b7 My Drive", "Files \u00b7 Shared drives",
 ]);
 
-const nativeSectionTabs = new Map([
-  ["browser-bookmarks", "Bookmarks"], ["browser-history", "History"],
-  ["clock-alarms", "Alarms"], ["clock-timer", "Timers"], ["clock-timers", "Timers"],
-  ["clock-stopwatch", "Stopwatch"], ["clock-world", "World"],
-  ["phone-recents", "Recents"], ["phone-contacts", "Contacts"], ["phone-keypad", "Keypad"], ["phone-voicemail", "Voicemail"],
-  ["photos-all", "Library"], ["photos-albums", "Albums"], ["photos-videos", "Videos"],
+const nativeSectionTabs = new Map<string, ReadonlyMap<string, string>>([
+  ["browser", new Map([["browser-bookmarks", "Bookmarks"], ["browser-history", "History"]])],
+  ["clock", new Map([
+    ["clock-alarms", "Alarms"], ["clock-timer", "Timers"], ["clock-timers", "Timers"],
+    ["clock-stopwatch", "Stopwatch"], ["clock-world", "World"],
+  ])],
+  ["phone", new Map([
+    ["phone-recents", "Recents"], ["phone-contacts", "Contacts"], ["phone-keypad", "Keypad"], ["phone-voicemail", "Voicemail"],
+  ])],
+  ["photos", new Map([["photos-all", "Library"], ["photos-albums", "Albums"], ["photos-videos", "Videos"]])],
 ]);
+
+function nativeSectionButton({ view, layer, tab }: ScreenDescription, { role, label }: ScreenControl): boolean {
+  if (role !== "button" || view === "browser" || layer === undefined || tab !== undefined) return false;
+  const sections = nativeSectionTabs.get(view);
+  return sections?.has(layer) === true && [...sections.values()].includes(label);
+}
 
 function screenTitles(screen: ScreenDescription) {
   const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
@@ -1416,7 +1429,6 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   if (read === "menu") return { facts: [sharedScreenText(screen, true)], partial: screen.truncated };
   const { view, panel } = screenTitles(screen);
   const list = typeof read === "object" && read.kind === "list" ? read : undefined;
-  const clockTabs = list?.role === "tab" && screen.view === "clock" && /^clock-(?:alarms|timers?|stopwatch|world)$/u.test(screen.layer ?? "");
   const timerPresets = screen.view === "clock" && /^clock-timers?$/u.test(screen.layer ?? "");
   const requested = screen.controls.flatMap((control) => {
     const { role, label, disabled } = control;
@@ -1426,7 +1438,7 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
         if ((role !== "option" && role !== "button") || !durationLabel.test(label)) return [];
         if (list?.section && list.section !== (panel ?? screen.tab) && !(list.section === "Timers" && label.endsWith(" timer"))) return [];
       } else if (read.role !== undefined && role !== read.role) {
-        const nativeTab = clockTabs && role === "button" && /^(?:Alarms|Timers|Stopwatch|World)$/u.test(label);
+        const nativeTab = read.role === "tab" && nativeSectionButton(screen, control);
         const snooze = list?.role === "option" && panel === "Snooze duration" && role === "button" && durationLabel.test(label);
         const pressableChoice = read.role === "button" && read.kind !== "label" && !disabled && (role === "toggle"
           || ((role === "tab" || (role === "option" && !timerPresets)) && control.value !== "selected"));
@@ -1446,7 +1458,7 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   });
   if (read === "tab") {
     const [active, other] = screen.controls.filter(({ role, value }) => role === "tab" && value === "selected");
-    const sectionTab = screen.view === "drive" && screen.layer === "Drive" ? panel : nativeSectionTabs.get(screen.layer ?? "");
+    const sectionTab = screen.view === "drive" && screen.layer === "Drive" ? panel : nativeSectionTabs.get(screen.view)?.get(screen.layer ?? "");
     if (sectionTab && screen.tab !== undefined && screen.tab !== sectionTab) return { facts: [], partial: screen.truncated };
     if (!active && sectionTab && panel === screen.text
       && (shared === undefined || shared.split("\nvisible text:\n")[1]?.split("\n", 1)[0] === panel)) {
