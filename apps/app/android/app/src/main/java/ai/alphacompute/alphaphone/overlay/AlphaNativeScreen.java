@@ -975,13 +975,13 @@ final class AlphaNativeScreen {
             Map.entry(NATIVE_PHONE_KEYPAD, "Keypad"), Map.entry(NATIVE_PHONE_VOICEMAIL, "Voicemail"),
             Map.entry("photos-all", "Photo library"), Map.entry("photos-videos", "Videos"), Map.entry("photos-albums", "Albums"));
         private static final Set<String> MENU_LAYERS = Set.of(
-            "launcher-home-menu", "browser-menu", "clock-options", "clock-city-options", CLOCK_ALARM_OPTIONS,
+            "launcher-home-menu", "browser-menu", "calendar-event-actions", "clock-options", "clock-city-options", CLOCK_ALARM_OPTIONS,
             "files-tools", "files-preview-actions", "files-preview-options",
-            "inbox-menu", "inbox-options", "inbox-message-actions",
+            "inbox-menu", "inbox-options", "inbox-message-actions", "inbox-folders",
             NATIVE_NOTES_OPTIONS, NATIVE_NOTE_OPTIONS, "notes-options", "notes-editor-actions", "notes-detail-actions",
             "photos-tools", "photos-albums-tools", "photos-album-tools", "photos-selection-tools", "photos-viewer-actions",
             REMINDERS_FILTERS, "reminders-sort-filter", "slack-menu", "slack-options", "slack-conversation-options",
-            "telegram-menu", "telegram-options", "telegram-chat-options");
+            "telegram-menu", "telegram-options", "telegram-chat-options", "workflows-actions");
 
         String text() {
             return title == null ? labels : title;

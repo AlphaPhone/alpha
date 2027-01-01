@@ -825,9 +825,20 @@ class TelegramAppTest {
         val chat = MountedSearchPill { drawing(store.uiState.value.inChatSearchQuery) }
         var messageVisit: Long? = null
         var visibleFilters = emptySet<String>()
-        fun current() = frameCache.frame(store.uiState.value, messageVisit = messageVisit, visibleFilters = visibleFilters)
+        var visibleOpener = emptySet<String>()
+        var visibleSheet = emptySet<String>()
+        var redraw: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        fun current() = frameCache.frame(
+            store.uiState.value,
+            messageVisit = messageVisit,
+            visibleFilters = visibleFilters,
+            visibleNewChat = if (store.uiState.value.newChatDialogOpen) visibleSheet else visibleOpener,
+        )
         val actions = ScreenActions<Any, TelegramScreenFrame> { frame ->
-            store.telegramScreenSurface(frame) { matches -> current()?.let(matches) }
+            store.telegramScreenSurface(frame) { matches ->
+                redraw?.await()
+                current()?.let(matches)
+            }
         }
         val assistant = Any()
         fun offered() = requireNotNull(actions.offer(assistant, current())).targets
@@ -937,14 +948,48 @@ class TelegramAppTest {
         assertEquals(TelegramChatFilter.ALL, store.uiState.value.filter)
         assertFalse(offered().any { it.role == "selected" })
         visibleFilters += "All"
+        assertFalse(offered().any { it.label == TELEGRAM_NEW_CHAT_LABEL })
+        visibleOpener = setOf(TELEGRAM_NEW_CHAT_LABEL)
+        val pendingOpener = offered().single { it.label == TELEGRAM_NEW_CHAT_LABEL }
+        assertNull(actions.perform(assistant, current(), pendingOpener.id, ScreenInput.Press))
+        assertTrue(store.uiState.value.newChatDialogOpen)
+        assertNull(actions.offer(assistant, current()))
+        store.setNewChatDialogOpen(false)
+        visibleSheet = setOf(TELEGRAM_USERNAME_LABEL, TELEGRAM_NEW_CHAT_CANCEL_LABEL)
         act(TELEGRAM_NEW_CHAT_LABEL)
         assertFalse(offered().any { it.label in visibleFilters })
         assertFalse(store.uiState.value.needsSecureWindow())
+        val hiddenField = offered().single { it.label == TELEGRAM_USERNAME_LABEL }
+        visibleSheet -= TELEGRAM_USERNAME_LABEL
+        assertEquals(false, actions.perform(assistant, current(), hiddenField.id, ScreenInput.Fill("@hidden")))
+        assertEquals("", store.uiState.value.newChatUsername)
+        val hiddenCancel = offered().single()
+        visibleSheet = setOf(TELEGRAM_USERNAME_LABEL)
+        assertEquals(false, actions.perform(assistant, current(), hiddenCancel.id, ScreenInput.Press))
+        assertTrue(store.uiState.value.newChatDialogOpen)
+        val username = offered().single()
+        assertEquals(false, actions.perform(assistant, current(), username.id, ScreenInput.Fill("Login code 123456")))
+        assertEquals("", store.uiState.value.newChatUsername)
+        val delayed = offered().single()
+        val drawingSheet = kotlinx.coroutines.CompletableDeferred<Unit>()
+        redraw = drawingSheet
+        val filling = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, current(), delayed.id, ScreenInput.Fill("@same"))
+        }
+        assertEquals("@same", store.uiState.value.newChatUsername)
+        store.setNewChatDialogOpen(false)
+        store.setNewChatDialogOpen(true)
+        store.updateNewChatUsername("@same")
+        redraw = null
+        drawingSheet.complete(Unit)
+        assertNull(filling.await())
+        visibleSheet += TELEGRAM_NEW_CHAT_CANCEL_LABEL
         act(TELEGRAM_USERNAME_LABEL, ScreenInput.Fill("@synthetic"))
         assertEquals("@synthetic", store.uiState.value.newChatUsername)
         assertNull(store.uiState.value.activeChatId)
         act("Cancel")
         assertFalse(store.uiState.value.newChatDialogOpen)
+        visibleOpener = emptySet()
 
         store.openChat("user:777000")
         assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))

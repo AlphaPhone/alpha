@@ -1108,6 +1108,7 @@ public final class AlphaSuitePolicyTest {
             var current = offered.formatted(label);
             var result = SuiteScreenObservation.offer(inbox, current);
             assertNotNull(result);
+            assertEquals("Mail folders", result.publicTitle());
             assertTrue(SuiteScreenObservation.readsInboxFolder(inbox, result.layer(), result.controls().get(0).role(), label));
             assertNull(SuiteScreenObservation.offer(other, current));
             assertNull(SuiteScreenObservation.offer(inbox, current.replace("\"option\"", "\"button\"")));
@@ -4058,6 +4059,19 @@ public final class AlphaSuitePolicyTest {
         for (String layer : List.of("calendar-search", "calendar-event-detail", "calendar-new-event")) {
             assertNull(SuiteScreenObservation.offer(calendar, displayed.replace("calendar-day", layer)));
         }
+        String menu = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-event-actions","revision":9,
+             "controls":[{"role":"button","label":"Edit event","id":"%s"}]}
+            """.formatted(id);
+        var actions = SuiteScreenObservation.offer(calendar, menu);
+        assertNotNull(actions);
+        assertEquals("Event actions", actions.publicTitle());
+        assertEquals(List.of(new SuiteScreenObservation.Control(id, "button", "Edit event", null, false)), actions.controls());
+        assertNull(SuiteScreenObservation.offer(otherCarrier, menu));
+        assertNull(SuiteScreenObservation.offer(mislabeled, menu));
+        assertNull(SuiteScreenObservation.offer(calendar, menu.replace("Edit event", "Delete event")));
+        assertNull(SuiteScreenObservation.offer(calendar, menu.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(SuiteScreenObservation.offer(calendar, menu.replace("\"id\":", "\"value\":\"private\",\"id\":")));
         var search = displayed.replace("calendar-day", "calendar-search")
             .replace("\"button\",\"label\":\"Today\"", "\"field\",\"label\":\"Search events\"");
         var results = SuiteScreenObservation.offer(calendar, search);

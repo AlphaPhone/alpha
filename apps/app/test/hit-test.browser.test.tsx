@@ -57,6 +57,14 @@ function suiteOffer() {
   return suiteBridge()?.read()?.offer;
 }
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function expectMenuAnswer(view: string, title: string) {
+  const read = screenReadCommand("Which menu is open?", screenShown(view, 1, false, true, false));
+  if (!read) throw new Error(`Expected a local menu answer in ${view}`);
+  expect(screenReadReply(read, true)).toBe(`${title} is open.`);
+  return read;
+}
+
 function expectSelectedTab(offer: ReturnType<typeof suiteOffer>, label: string) {
   expect(offer?.controls.filter((control) => control.role === "tab" && control.value !== undefined))
     .toEqual([{ role: "tab", label, value: "selected" }]);
@@ -3169,6 +3177,14 @@ describe("Browser hit-test", () => {
     await expect.element(rows.getByText("Desk check", { exact: true })).toBeVisible();
     expect(rows.element()).toBe(appliedList);
     expect([listReads.length, runWrites.length]).toEqual(beforeDismiss);
+    await rows.getByText("Desk check", { exact: true }).click();
+    await page.getByRole("button", { name: "More automation actions", exact: true }).click();
+    const automationMenu = page.getByRole("menu", { name: "More automation actions", exact: true });
+    await expect.element(automationMenu).toBeVisible();
+    expectMenuAnswer("workflows", "More automation actions");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(automationMenu).not.toBeInTheDocument();
+    await back.click();
     await actThin("Filter workflows");
     await expect.element(filters.getByRole("radio", { name: "Prompts", exact: true })).toBeChecked();
     await actThin("All types");
@@ -3178,6 +3194,7 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: "Workflow actions", exact: true }).click();
     const remove = page.getByRole("menuitem", { name: "Remove workflow", exact: true });
     await expect.element(remove).toBeVisible();
+    expectMenuAnswer("workflows", "Workflow actions");
     expect(suiteOffer()).toMatchObject({ layer: "workflows-actions", controls: [
       { role: "button", label: "Remove workflow", consequence: "destructive" },
     ] });
@@ -3360,6 +3377,7 @@ describe("Browser hit-test", () => {
     await actThin("More folders");
     const draft = page.getByRole("menuitemradio", { name: "Drafts", exact: true });
     await expect.element(draft).toBeVisible();
+    const foldersRead = expectMenuAnswer("inbox", "Mail folders");
     expect(suiteOffer()).toMatchObject({ view: "inbox", layer: "inbox-folders", controls: expect.arrayContaining([
       expect.objectContaining({ role: "option", label: "Drafts" }) as unknown,
     ]) as unknown });
@@ -3370,6 +3388,8 @@ describe("Browser hit-test", () => {
     expect(suiteBridge()?.perform(staleDrafts)).toBe("refused");
     await actThin("More folders");
     await expect.element(draft).toBeVisible();
+    expect(screenReadReply(foldersRead, true)).not.toContain("Mail folders");
+    expectMenuAnswer("inbox", "Mail folders");
     const chooseDrafts = suiteOffer()?.controls.find(({ label }) => label === "Drafts")?.id ?? "";
     try {
       expect(suiteBridge()?.perform(chooseDrafts)).toBe("pending");
@@ -3483,6 +3503,7 @@ describe("Browser hit-test", () => {
     await actions.click();
     const save = page.getByRole("menuitem", { name: "Save to Gmail", exact: true });
     await expect.element(save).toBeVisible();
+    expectMenuAnswer("inbox", "Draft actions");
     expect(suiteOffer()).toBeUndefined();
     await save.click();
     const review = page.getByRole("dialog", { name: "Save to Gmail Drafts?", exact: true });
@@ -3593,6 +3614,7 @@ describe("Browser hit-test", () => {
           .map((label) => ({ label, role: "button", id: expect.any(String) as unknown })) });
         expect(JSON.stringify(menu)).not.toMatch(/Private|newsletter|@mail.test|g30|Mark read|Trash|Archive|Send/u);
         if (action === "Reply") {
+          expectMenuAnswer("inbox", "More actions");
           const retired = menu?.controls[0]?.id ?? "";
           await userEvent.keyboard("{Escape}");
           await expect.element(options).toHaveAttribute("aria-expanded", "false");
@@ -4264,6 +4286,7 @@ describe("Browser hit-test", () => {
     const rootReads = library.files.calls.length;
     const emptySelectionTitle = page.getByRole("heading", { name: "0 selected", exact: true });
     await actThin("Files options");
+    expectMenuAnswer("files", "Files options");
     await actThin("Select");
     await expect.element(emptySelectionTitle).toBeVisible();
     await expect.element(song).toHaveAttribute("aria-pressed", "false");

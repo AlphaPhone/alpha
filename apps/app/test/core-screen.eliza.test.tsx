@@ -86,7 +86,11 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       return {
         ready: () => Promise.resolve(undefined),
         stopped: ({ id }: { id: string }) => { stopped.push(id); return Promise.resolve(); },
-        current: (asked: { lease: string }) => Promise.resolve({ current: asked.lease === lease }),
+        current: (asked: { lease: string; observe?: boolean }) => Promise.resolve({
+          current: asked.lease === lease,
+          ...(asked.observe && view === "reminders" ? { chatHeight: "sheet" } : {}),
+          ...(asked.observe && view === "clock" ? { chatHeight: "full" } : {}),
+        }),
         prepare: (asked: { lease: string; label: string }) => {
           if (asked.lease !== lease || asked.label !== "Create") return Promise.resolve({});
           const nonce = crypto.randomUUID();
@@ -257,6 +261,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(prompts).toBe(true);
     const filters = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Press Prompts"));
     expect(filters?.asked).toContain("workflows-filters");
+    expect(filters?.asked).not.toContain("chatHeight");
     expect(filters?.asked).toMatch(/"value"\s*:\s*"selected"/u);
     const beforeSelected = exchanges.filter(({ path }) => path.endsWith("/messages/stream")).length;
     lease = crypto.randomUUID();
@@ -283,7 +288,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "selected" && kind === "finished")).toBeDefined(), 60_000);
     const menu = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(selected))?.asked;
     const menuRequest: unknown = JSON.parse(menu ?? "{}");
-    expect(menuRequest).toMatchObject({ metadata: { screen: { view: "reminders", layer: "reminders-filters", controls: [
+    expect(menuRequest).toMatchObject({ metadata: { observation: { chatHeight: "sheet" }, screen: { view: "reminders", layer: "reminders-filters", controls: [
       { role: "option", label: "Due date", value: "selected" },
       { role: "option", label: "High priority", value: "selected" },
       { role: "option", label: "All priorities" },
@@ -300,7 +305,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "clock-tabs" && kind === "finished")).toBeDefined(), 60_000);
     const clock = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(tabs))?.asked;
     const tabRequest: unknown = JSON.parse(clock ?? "{}");
-    expect(tabRequest).toMatchObject({ metadata: { screen: { view: "clock", layer: "clock-timers", tab: "Timers", controls: [
+    expect(tabRequest).toMatchObject({ metadata: { observation: { chatHeight: "full" }, screen: { view: "clock", layer: "clock-timers", tab: "Timers", controls: [
       { role: "tab", label: "Timers", value: "selected" },
       { role: "tab", label: "Alarms" },
     ] } } });
