@@ -3209,15 +3209,21 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(ordinary?.controls.map(({ label }) => label)).not.toContain(field);
     expect(ordinary?.controls.map(({ label }) => label)).not.toContain(toggle);
 
+    const requestField = async (words: string, ticket: number) => {
+      await type(words, ticket);
+      const screen = sent();
+      expect(screen?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
+      expect(JSON.stringify(screen)).not.toContain(value);
+      expect(row(59)?.value).toBe(items[59]?.t);
+    };
+    await requestField(`Type ${value} into the ${field} field`, 2);
+
     world.ask.nextReplyChunks = ["Review the checklist edit on your phone."];
     world.ask.nextActions = () => {
       review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
       return [reviewProposal("crowded-fill")];
     };
-    await type(`Fill ${field} with ${value}`, 2);
-    expect(sent()?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
-    expect(JSON.stringify(sent())).not.toContain(value);
-    expect(row(59)?.value).toBe(items[59]?.t);
+    await requestField(`Fill ${field} with ${value}`, 3);
     await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined()));
     await press("Approve");
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "crowded-fill" })]);

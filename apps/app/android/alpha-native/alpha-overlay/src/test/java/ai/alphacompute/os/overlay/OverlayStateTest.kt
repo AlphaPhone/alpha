@@ -719,6 +719,12 @@ class OverlayStateTest {
         assertTrue(tab.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
         assertEquals(1, sentPrompts.size)
 
+        val privateRequest = "Could you please fill Message Alpha on the Ask Alpha sheet with  private words  "
+        assertEquals(spoken.copy(composerText = privateRequest), AssistSheetReducer.executeChatTurn(spoken, liveTransport, privateRequest))
+        assertEquals(AssistSheetReducer.Submission.Local(prepared),
+            AssistSheetReducer.beginSubmission(prepared, privateRequest, AssistSheetReducer.SubmissionOrigin.Launch))
+        assertEquals(1, sentPrompts.size)
+
         val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)
             as AssistSheetReducer.Submission.Local
         assertEquals(prepared.composerText, stagedRead.state.composerText)
@@ -796,8 +802,10 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(edited) { true })
         assertEquals(retained, visit.submit(edited) { true })
 
-        val polite = visit.edit(base, "  Please fill Message Alpha with $literal")
-        assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(polite) { true })
+        for (prefix in listOf("  Please ", "Please, ", "Could you please ", "Would you please, ", "Can you ")) {
+            val polite = visit.edit(base, prefix + "fill Message Alpha with $literal")
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(polite) { true })
+        }
         val scoped = "Fill Message Alpha on the Ask Alpha sheet with private draft"
         val local = visit.edit(base, scoped)
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = "private draft")), visit.submit(local) { true })
@@ -811,6 +819,8 @@ class OverlayStateTest {
         )) {
             val held = visit.edit(blocked, scoped)
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(held), visit.submit(held) { true })
+            val polite = visit.edit(blocked, "Would you please $scoped")
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(polite), visit.submit(polite) { true })
         }
         val unrelated = visit.edit(base, "Please fill Message Alpha without sending anything")
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(unrelated) { error("No fill delimiter") })
@@ -820,6 +830,7 @@ class OverlayStateTest {
             "Please fill Message Alpha with: private draft", "Fill Message Alpha with—private", "Fill Message Alpha with\u00A0private",
             "Fill Message Alpha on the Ask Alpha sheet with", "Please fill Message Alpha on the Ask Alpha sheet with: private draft",
             "Fill Message Alpha on the Ask Alpha sheet with private\nwords",
+            "Can you fill Message Alpha on the Ask Alpha sheet with: private",
         )) {
             val invalidEdit = visit.edit(base, invalid)
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(invalidEdit), visit.submit(invalidEdit) { true })
@@ -846,6 +857,9 @@ class OverlayStateTest {
             "Describe the screen", "What do you see?", "Please click Next", "Fill Message Alpha with text",
             "List the visible fields",
             "Fill Message Alpha with  private draft", "Please fill Message Alpha on the Ask Alpha sheet with  private draft",
+            "Could you please fill Message Alpha on the Ask Alpha sheet with: private draft",
+            "Type Tokyo into the Search cities field", "Could you please enter private words in the Title field",
+            "Type private draft into the Title field.",
             "Fill Message Alpha on the Ask Alpha sheet with: private draft", "Fill Message Alpha with\tprivate draft",
         )) {
             val turn = choiceTurn.copy(answer = choiceTurn.answer.replace("Yes share=Yes", "$command=Skip"))

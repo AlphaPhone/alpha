@@ -1,9 +1,11 @@
 package ai.alphacompute.nativeapp.workflows
 
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -13,7 +15,6 @@ internal const val WORKFLOWS_SEARCH_LABEL = "Search routines"
 internal const val WORKFLOWS_REFRESH_LABEL = "Refresh workflows"
 internal const val WORKFLOWS_BACK_LABEL = "Back"
 internal const val WORKFLOWS_FILTER_LABEL = "Filter workflows"
-private const val WORKFLOWS_CONTROL_LIMIT = 16
 
 internal enum class WorkflowLayer(val id: String) {
     LIST("workflows-list"),
@@ -141,8 +142,8 @@ internal fun WorkflowsStore.workflowsScreenSurface(
             if (state.offersRoutineRows()) {
                 val positions = frame.rows.groupingBy { it.position }.eachCount()
                 val routines = state.routines.groupBy { it.id }
-                val limit = WORKFLOWS_CONTROL_LIMIT - controls.size
-                frame.rows.asSequence().filter { it.position in 1..999_999_999 && positions[it.position] == 1 }
+                val limit = SCREEN_CONTROL_LIMIT - controls.size
+                frame.rows.asSequence().filter { it.position in screenRowPositions && positions[it.position] == 1 }
                     .mapNotNull { row ->
                         val routine = routines[row.routine.id]?.singleOrNull()
                         if (routine == null || routine != row.routine || routine.removed || routine.kind in state.unavailableKinds) null

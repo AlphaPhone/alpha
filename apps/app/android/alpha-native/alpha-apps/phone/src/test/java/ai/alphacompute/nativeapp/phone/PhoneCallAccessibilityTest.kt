@@ -45,6 +45,8 @@ class PhoneCallAccessibilityTest {
     private val state = mutableStateOf(PhoneUiState())
     private val actions = mutableListOf<String>()
     private var dockTop = 0
+    private val buttons = ScreenPlacements(PhoneTab.RECENTS) {}
+    private val visibleKeys get() = buttons.visibleButtons(PhoneTab.KEYPAD, dockTop.toFloat())
     private val mounts = PhoneScreenMounts({ dockTop.toFloat() }) { _, _ -> false }
     private val drawnDraft get() = mounts.drawn.value.contactDraft?.draft
 
@@ -60,14 +62,13 @@ class PhoneCallAccessibilityTest {
             val view = ComposeView(controller.get())
             view.setParentCompositionContext(recomposer)
             controller.get().setContentView(view)
-            val filters = ScreenPlacements(Unit) {}
             view.setContent {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     val density = LocalDensity.current
                     dockTop = height - rememberAppBarOwnerInsets(Unit).getBottom(density)
                     PhoneScreen(
                         uiState = state.value, onSelectTab = {}, onSelectRecentsFilter = {},
-                        recentsFilters = filters, onRetryVoicemail = {}, onSearchChange = {},
+                        buttons = buttons, onRetryVoicemail = {}, onSearchChange = {},
                         onSearchPillPlaced = { _, _ -> }, onToggleExpandRecent = {},
                         onRecentRowDrawn = { _, _ -> }, onEnrichRecent = {}, onSelectContact = {},
                         onContactRowDrawn = { _, _ -> }, onOpenRecentContact = {},
@@ -146,6 +147,7 @@ class PhoneCallAccessibilityTest {
                     } == true
             }.map { it.touchBoundsInRoot }
             assertEquals(12, keys.size)
+            assertEquals("123456789*0#".map(Char::toString).toSet() + "Backspace", visibleKeys)
             val call = controls(nodes, "Place call").getValue("Place call").touchBoundsInRoot
             keys.forEachIndexed { index, key ->
                 assertTrue(key.toString(), key.width >= 48 && key.height >= 48 && key.bottom <= call.top)
@@ -170,9 +172,12 @@ class PhoneCallAccessibilityTest {
             }
             val range = panel.config[SemanticsProperties.VerticalScrollAxisRange]
             assertTrue(range.maxValue() > 0f)
+            val lastRow = setOf("*", "0", "#")
+            assertTrue(visibleKeys.intersect(lastRow).isEmpty())
             assertTrue(panel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, range.maxValue()))
             frame()
             val shown = frame()
+            assertTrue(visibleKeys.containsAll(lastRow))
             val call = controls(shown, "Place call").getValue("Place call")
             val row = shown.filter { node ->
                 node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&

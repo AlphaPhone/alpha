@@ -454,6 +454,40 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(search.availableOn("browser-address"));
         assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
             AlphaOverlayChatClient.namedPhoneUse("Fill my Search Google or type a URL field with tea")));
+        for (String request : List.of("Can you fill this Address with tea  with roses.",
+            "Could you please fill the Address field with tea  with roses.",
+            "Would you type tea  with roses. into my Address field?",
+            "Please,type tea  with roses. into the Address field?",
+            "Can you please, enter tea  with roses. in Address field?",
+            "Would you type tea  with roses. into my Address field", "Please enter tea  with roses. in Address")) {
+            assertNull(AlphaOverlayChatClient.namedPhoneUse(request));
+            assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+        }
+        for (String request : List.of("Enter Exact  words in Find in page", "Could you please type Exact  words into the Find in page field",
+            "Enter Exact  words in Find in page field.")) {
+            assertEquals(fill, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+        }
+        assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
+            AlphaNativeScreen.BrowserCommand.localRequest("Type tea into this Search Google or type a URL")));
+        String longest = "a".repeat(4_000);
+        var bounded = AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest("Type " + longest + " in Address"));
+        assertNotNull(bounded);
+        assertEquals(longest, bounded.value());
+        for (String request : List.of("Type " + longest + "x into Address", "Type private into Address and press Go",
+            "Type private into Address field? and press Go", "Type private into Address field? in Find in page field.",
+            "Type private into Address?",
+            "Type private into Address in Find in page", "Enter words in London into Address", "Type private into Address field field",
+            "Type private  into Address", "Type  private into Address", "Enter private into the\tAddress",
+            "Type \u00a0private into Address", "Enter private\u2028words in Find in page",
+            "Would you enter private\ntext in my Find in page", "Type \"private\" into Address", "Enter into Address")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
+            assertTrue(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
+        }
+        for (String request : List.of("Please type something into Library", "Can you enter text into Addressbook",
+            "Would you press the Menu button", "Could you fill my Address without a prompt")) {
+            assertNull(AlphaNativeScreen.BrowserCommand.localRequest(request));
+            assertFalse(AlphaNativeScreen.BrowserCommand.targetsDraft(request));
+        }
         for (String request : List.of("Please fill my Address with: draft", "Fill THIS Find in page with key\nwords",
             "Fill this Address field with", "Fill my Find in page field with  private",
             "Fill my\tSearch Google or type a URL with words", "Fill this Address with")) {
@@ -782,6 +816,9 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertScreenReadReply("Which tab is selected?", visible, false,
             "Turn on See screen to describe the active app screen.");
         assertScreenReadReply("What tab is active here?", visible, true, "I can’t tell which tab is selected here.");
+        String menu = "Which menu is open?";
+        assertScreenReadReply(menu, visible, false, "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply(menu, visible, true, "I can’t tell which menu is open here.");
         assertScreenReadReply("List the visible fields", visible, false,
             "Turn on See screen to describe the active app screen.");
         String followUp = "Scroll down — what else is on this screen?";
@@ -830,6 +867,14 @@ public final class AlphaOverlayChatClientVoiceTest {
                 {"role":"field","label":"Search cities","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"},
                 {"role":"button","label":"Clear","id":"d1222868-ee84-4b79-8f3b-85504961a3b0"}]}
             """);
+        var options = clockOffer("""
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-city-options","revision":3,"controls":[]}
+            """);
+        var optionsMetadata = AlphaNativeScreen.metadata(options, null, null, 0L);
+        var nativeClock = new ComponentName("ai.alphacompute.native.clock", "ai.alphacompute.nativeapp.clock.ClockActivity");
+        var alarmOptions = AlphaNativeScreen.Offer.parse(nativeClock,
+            List.of(nativeAction("clock", "clock-alarm-options", "button", "Edit")), 1);
+        var alarmMetadata = AlphaNativeScreen.metadata(alarmOptions, null, null, 0L);
         var cityMetadata = AlphaNativeScreen.metadata(city, null, null, 0L);
         var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
         assertEquals("Timers", metadata.getJSONObject("screen").getString("tab"));
@@ -842,6 +887,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             turn -> { throw new AssertionError("A screen question cannot perform an action"); }, () -> null,
             () -> AlphaScreenContextActivity.Access.HIDDEN, "clock");
         String tab = "Which tab is selected?";
+        assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead("Which menu is open and press Remove"));
+        assertTrue(AlphaIpcContract.isScreenCommandChoice(menu));
         assertEquals(AlphaIpcContract.ScreenRead.NONE, AlphaIpcContract.screenRead("What tab is active and press Alarms"));
         String selected = "Clock has the “Timers” tab selected.";
         String durations = "Available timer presets include 3m, 10m.";
@@ -858,6 +905,13 @@ public final class AlphaOverlayChatClientVoiceTest {
             new ClockRead(tab, timers, metadata, true, selected), new ClockRead(tab, timers, metadata, false, unavailable),
             new ClockRead(tab, timers, notes, true, unavailable),
             new ClockRead("WHAT tab is currently active right now!", timers, metadata, true, selected),
+            new ClockRead(menu, options, optionsMetadata, true, "City options is open."),
+            new ClockRead(menu, options, optionsMetadata, false, unavailable),
+            new ClockRead(menu, options, notes, true, unavailable),
+            new ClockRead(menu, alarmOptions, alarmMetadata, true, "Alarm options is open."),
+            new ClockRead(menu, alarmOptions, alarmMetadata, false, unavailable),
+            new ClockRead(menu, alarmOptions, notes, true, unavailable),
+            new ClockRead(menu, city, cityMetadata, true, AlphaNativeScreen.MENU_UNAVAILABLE),
             new ClockRead(panel + "?", city, cityMetadata, true, cityAnswer),
             new ClockRead(fields, city, cityMetadata, true, cityAnswer),
             new ClockRead(fields, city, cityMetadata, false, unavailable))) {
@@ -2841,7 +2895,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
     @Test
     public void screenDescriptionNeedsItsOriginalVisitBeforeSynthesisAndPlayback() throws Exception {
-        for (String stage : List.of("current", "queued", "permission", "offer", "switched", "playing")) {
+        for (String stage : List.of("current", "queued", "permission", "offer", "switched", "playing", "menu")) {
             var listener = new RecordingListener();
             var permitted = new AtomicBoolean(true);
             var visible = new AtomicBoolean(true);
@@ -2856,11 +2910,15 @@ public final class AlphaOverlayChatClientVoiceTest {
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(permitted::get, () -> true, () -> false,
                     turn -> { throw new AssertionError("A description cannot start an action"); }, () -> null);
                 var source = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
-                client.sendPrompt("Describe the screen", source, true, true,
-                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
-                        "Find in page is open.", visible::get)), access, () -> false, null);
-                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
-                assertEquals(List.of("Find in page is open."), listener.assistantReplies);
+                if ("menu".equals(stage)) {
+                    assertTrue(client.speakText("Browser menu is open.", visible::get));
+                } else {
+                    client.sendPrompt("Describe the screen", source, true, true,
+                        (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
+                            "Find in page is open.", visible::get)), access, () -> false, null);
+                    assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                    assertEquals(List.of("Find in page is open."), listener.assistantReplies);
+                }
                 if ("queued".equals(stage)) visible.set(false);
                 ShadowLooper.shadowMainLooper().idle();
                 if ("queued".equals(stage)) {
@@ -2870,7 +2928,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                 }
                 assertEquals(List.of("synthesizeLocal"), calls);
                 if ("permission".equals(stage)) permitted.set(false);
-                if ("offer".equals(stage)) visible.set(false);
+                if ("offer".equals(stage) || "menu".equals(stage)) visible.set(false);
                 if ("switched".equals(stage)) client.retireScreenSpeech();
                 var audio = new JSONObject().put("playbackId", "screen");
                 ready.get().accept(audio);

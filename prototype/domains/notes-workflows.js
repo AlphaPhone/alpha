@@ -1654,6 +1654,47 @@ function renderNativeWorkflowEditor(S) {
   </div>`;
 }
 
+function workflowListing(wf, query) {
+  const showRuns = P.nativeSuite && !showWorkflowStatus(wf.filterType);
+  const showRun = run => wf.filterType === "History" ||
+    [run.approval, run.deviceApproval].some(approval => approval?.status === "Pending");
+  const filtered = wf.items.filter((i) => {
+    if (showRuns) return i.status !== "Removed" && i.runs?.some(showRun);
+    if (query && ![i.name, i.description, i.instructions, i.schedule].some(text => text?.toLowerCase().includes(query))) return false;
+    if (wf.filterType !== "All") {
+      const map = { Reminders: "Reminder", Prompts: "Prompt", Workflows: "Workflow", Schedules: "Schedule" };
+      if (i.kind !== map[wf.filterType]) return false;
+    }
+    if (P.nativeSuite && wf.filterStatus !== "All") return i.status !== "Removed" && i.enabled === (wf.filterStatus === "Active");
+    if (wf.filterStatus === "Active") return i.status === "Active" || i.status === "Scheduled" || i.status === "Waiting for you";
+    if (wf.filterStatus === "Inactive") return i.status === "Paused";
+    if (wf.filterStatus === "Removed") return i.status === "Removed";
+    return i.status !== "Removed";
+  });
+  return { filtered, showRun, showRuns };
+}
+
+P.captureRoutine = (S, el) => {
+  const wf = S.wf;
+  const owner = P.reviewOwner(S);
+  const position = Number(el.dataset.routinePosition);
+  const item = wf.items.find(entry => entry.id === el.dataset.id);
+  if (!item || !owner || wf.items.some(entry => entry !== item && entry.id === item.id)) return;
+  const version = item.version;
+  const live = () => S.view === "Workflows" && P.nativeSuite && owner() && S.account.signedIn &&
+    S.wf === wf && !wf.loadError && wf.freshness === "UpToDate" && item.status !== "Removed" &&
+    item.version === version && wf.items.includes(item);
+  const current = () => live() && wf.screen === "List" && !wf.filterSheetOpen && showWorkflowStatus(wf.filterType) &&
+    el.isConnected && !el.disabled && el.dataset.nativeControl === "Open routine in position " + position &&
+    workflowListing(wf, wf.searchQuery.trim().toLowerCase()).filtered[position - 1] === item;
+  if (!current()) return;
+  return {
+    current,
+    arrived: after => live() && wf.screen === "Detail" && wf.selectedId === item.id &&
+      after?.title === "Workflow details" && after.controls.some(c => !c.disabled && c.label === "Back"),
+  };
+};
+
 function renderWorkflowsView(S) {
   const wf = S.wf;
   const signedOut = S.scenario === "signed-out";
@@ -1734,28 +1775,13 @@ function renderWorkflowsView(S) {
   }
 
   // Main Workflows List
-  const showRuns = P.nativeSuite && !showWorkflowStatus(wf.filterType);
-  const ordinary = !P.nativeSuite && listing && S.account.signedIn && !signedOut && P.reviewOwner(S) &&
+  const ordinary = listing && S.account.signedIn && !signedOut && P.reviewOwner(S) &&
     !wf.loadError && wf.freshness === "UpToDate";
   const toolbar = !P.nativeSuite && S.account.signedIn && !signedOut ? listSearch({
     label: "Search workflows", input: "wf-search", clear: "wf-clear-search", query: wf.searchQuery, offered: ordinary,
   }) : null;
   const query = P.nativeSuite || toolbar ? wf.searchQuery.trim().toLowerCase() : "";
-  const showRun = run => wf.filterType === "History" ||
-    [run.approval, run.deviceApproval].some(approval => approval?.status === "Pending");
-  const filtered = wf.items.filter((i) => {
-    if (showRuns) return i.status !== "Removed" && i.runs?.some(showRun);
-    if (query && ![i.name, i.description, i.instructions, i.schedule].some(text => text?.toLowerCase().includes(query))) return false;
-    if (wf.filterType !== "All") {
-      const map = { Reminders: "Reminder", Prompts: "Prompt", Workflows: "Workflow", Schedules: "Schedule" };
-      if (i.kind !== map[wf.filterType]) return false;
-    }
-    if (P.nativeSuite && wf.filterStatus !== "All") return i.status !== "Removed" && i.enabled === (wf.filterStatus === "Active");
-    if (wf.filterStatus === "Active") return i.status === "Active" || i.status === "Scheduled" || i.status === "Waiting for you";
-    if (wf.filterStatus === "Inactive") return i.status === "Paused";
-    if (wf.filterStatus === "Removed") return i.status === "Removed";
-    return i.status !== "Removed";
-  });
+  const { filtered, showRuns, showRun } = workflowListing(wf, query);
   const filterLabel = P.nativeSuite
     ? WORKFLOW_FILTERS[wf.filterType] + (showRuns || wf.filterStatus === "All" ? "" : " · " + wf.filterStatus)
     : wf.filterType === "All" && wf.filterStatus === "All"
@@ -1805,10 +1831,13 @@ function renderWorkflowsView(S) {
             const displayStatus = hasPendingAppr ? "Waiting for you" : item.status;
             // Spec rule: power switch ONLY on non-removed Routine (Workflow) and Prompt rows!
             const showSwitch = item.status !== "Removed" && (item.kind === "Workflow" || item.kind === "Prompt");
-            const open = ordinary && item.kind === "Workflow" && item.status !== "Removed" && !hasPendingAppr;
+            const open = ordinary && item.status !== "Removed" && (P.nativeSuite || (item.kind === "Workflow" && !hasPendingAppr));
+            const label = "Open routine in position " + (index + 1);
             return `<div class="list-row" data-proto-id="wf-row-${esc(item.id)}">
               <button type="button" class="prod-row" style="flex:1;min-width:0;text-align:left;gap:0.75rem" data-act="wf-open-detail" data-id="${esc(item.id)}" data-proto-id="wf-open-${esc(item.id)}"
-                ${open ? `data-screen-label="Open routine in position ${index + 1}"` : "data-screen-withheld"}>
+                ${!open ? "data-screen-withheld" : P.nativeSuite
+                  ? `data-native-control="${label}" data-routine-position="${index + 1}"`
+                  : `data-screen-label="${label}"`}>
                 <span class="list-row-icon">${ui.icon(kindIcon(item.kind), "ico-sm")}</span>
                 <span class="list-row-body">
                   <span class="list-row-title">${esc(item.name)}</span>

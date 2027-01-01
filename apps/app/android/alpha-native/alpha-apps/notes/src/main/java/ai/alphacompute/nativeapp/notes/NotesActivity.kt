@@ -566,7 +566,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle,
                 is NotesScreenControl.FolderChip, NotesScreenControl.CLEAR_FOLDER, NotesScreenControl.SHOW_ALL,
                 NotesScreenControl.PIN, NotesScreenControl.MOVE_CHIP, NotesScreenControl.MOVE_MENU, NotesScreenControl.CLOSE_MOVE,
-                NotesScreenControl.PAUSE_RECORDING, NotesScreenControl.RESUME_RECORDING, NotesScreenControl.CLOSE_TRASH ->
+                NotesScreenControl.PAUSE_RECORDING, NotesScreenControl.RESUME_RECORDING, NotesScreenControl.CLOSE_TRASH,
+                NotesScreenControl.DONE ->
                     placed.coordinates.fullyDrawnBounds()?.let { it.bottom <= rowBottom } == true
                 else -> if (placed.visit == null) {
                     placed.coordinates.fullyDrawnBounds() != null
@@ -582,7 +583,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         }
     }
 
-    override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
+    override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state, ::closeEditorSafely)
 
     // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
     private fun openBodyDictation(shown: NotesUiState, target: NoteBodyTarget) {

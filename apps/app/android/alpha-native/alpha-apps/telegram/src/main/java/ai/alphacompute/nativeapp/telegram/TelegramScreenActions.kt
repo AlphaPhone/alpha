@@ -25,6 +25,7 @@ class TelegramScreenFrame internal constructor(
     internal val savedPeer: String? = null,
     internal val search: DrawnSearchPill<TelegramUiState>? = null,
     internal val messageVisit: Long? = null,
+    internal val visibleFilters: Set<String> = emptySet(),
 )
 
 internal class TelegramScreenFrameCache {
@@ -32,18 +33,27 @@ internal class TelegramScreenFrameCache {
     val chat = SearchPillFrames<TelegramUiState> { it.inChatSearchQuery }
     private var presented: TelegramScreenFrame? = null
 
-    fun frame(state: TelegramUiState?, mountedSavedPeer: String? = null, messageVisit: Long? = null): TelegramScreenFrame? {
+    fun frame(
+        state: TelegramUiState?,
+        mountedSavedPeer: String? = null,
+        messageVisit: Long? = null,
+        visibleFilters: Set<String> = emptySet(),
+    ): TelegramScreenFrame? {
         val safe = state?.takeIf { it.canOfferScreen() }
         val open = safe?.takeUnless { it.newChatDialogOpen || it.chatsMenuOpen }
-        list.foregroundChanged(open != null && open.activeChatId == null)
+        val onList = open != null && open.activeChatId == null
+        val filters = if (onList) visibleFilters else emptySet()
+        list.foregroundChanged(onList)
         chat.foregroundChanged(open?.activeChatId != null && open.inChatSearchOpen)
         val search = if (open?.activeChatId == null) list.capture(open) else chat.capture(open)
         val saved = open?.takeIf { mountedSavedPeer != null && it.activeChatId == null && !it.loadingChats }
             ?.let { list -> list.displayedChats.singleOrNull { it.chat == mountedSavedPeer && list.isSavedMessages(it) }?.chat }
         val message = messageVisit?.takeIf { open?.activeChat?.canPost == true && !open.sendingMessage && !open.draftingReply }
         val previous = presented
-        if (previous?.state !== safe || previous?.search !== search || previous?.savedPeer != saved || previous?.messageVisit != message) {
-            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), saved, search, message) }
+        if (previous?.state !== safe || previous?.search !== search || previous?.savedPeer != saved ||
+            previous?.messageVisit != message || previous?.visibleFilters != filters
+        ) {
+            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), saved, search, message, filters) }
         }
         return presented
     }
@@ -173,10 +183,14 @@ internal fun TelegramStore.telegramScreenSurface(
                 setChatsMenuOpen(true)
                 confirm { it.activeChatId == null && it.chatsMenuOpen }
             })
-            for (filter in TelegramChatFilter.entries.filterNot { it == state.filter }) {
-                add(ScreenControl.Button(filter.label) {
-                    setFilter(filter)
-                    confirm { it.activeChatId == null && it.isSignedIn && it.filter == filter && !it.loadingChats }
+            for (filter in TelegramChatFilter.entries) {
+                if (filter.label !in frame.visibleFilters) continue
+                add(if (filter == state.filter) ScreenControl.SelectedOption(filter.label) else ScreenControl.Button(filter.label) {
+                    if (uiState.value !== state) return@Button false
+                    if (!setFilter(filter)) return@Button null
+                    val expected = uiState.value
+                    if (expected.filter != filter || expected.loadingChats) return@Button null
+                    confirmFrame { it.state === expected && filter.label in it.visibleFilters }?.takeIf { it }
                 })
             }
         },

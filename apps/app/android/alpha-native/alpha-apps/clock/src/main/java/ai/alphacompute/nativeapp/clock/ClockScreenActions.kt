@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.first
 internal const val NEW_ALARM_LABEL = "New alarm"
 internal const val CANCEL_ALARM_LABEL = "Cancel"
 internal const val ALARM_LABEL_FIELD = "Alarm label"
+internal const val EDIT_ALARM_OPTION = "Edit"
 internal const val DISMISS_ALERT_LABEL = "Dismiss"
 internal const val SNOOZE_ALERT_LABEL = "Snooze"
 internal const val NEW_TIMER_LABEL = "New timer"
@@ -29,7 +31,6 @@ internal const val ADD_CITY_LABEL = "Add city"
 internal const val CITY_OPTIONS_LABEL = "City options"
 internal const val CLOSE_CITY_PICKER_LABEL = "Close add city"
 internal const val SEARCH_CITY_LABEL = "Search cities"
-private const val CLOCK_CONTROL_LIMIT = 16
 
 internal val RepeatPresets: List<Pair<String, Int>> = listOf(
     "Weekdays" to AlarmScheduleCalculator.MASK_WEEKDAYS,
@@ -96,6 +97,13 @@ internal sealed interface ClockScreenPage {
         override val layer: String = if (draft.isEditing) "clock-edit-alarm" else "clock-new-alarm"
     }
 
+    data class AlarmOptions(val row: AlarmRow) : ClockScreenPage {
+        override val layer: String = "clock-alarm-options"
+        val marker: String get() = "$layer:${row.page.revision}:${row.index}"
+        fun visible(mounts: Map<String, Any>) =
+            marker in mounts && EDIT_ALARM_OPTION in mounts && row.label in mounts && row.optionsLabel in mounts
+    }
+
     data class Snooze(val visit: Long, val minutes: Int) : ClockScreenPage {
         override val layer: String = "clock-snooze"
     }
@@ -136,7 +144,9 @@ internal data class CityRow(override val page: ClockScreenPage.Overview, val ind
 
 internal data class AlarmRow(override val page: ClockScreenPage.Overview, val index: Int) : ClockRow {
     val alarm: AlarmRecord get() = page.alarms[index]
-    override val label: String get() = if (page.alarms.size == 1) "Edit alarm" else "Edit alarm in row ${index + 1}"
+    private val suffix: String get() = if (page.alarms.size == 1) "" else " in row ${index + 1}"
+    override val label: String get() = "Edit alarm$suffix"
+    val optionsLabel: String get() = "Alarm options$suffix"
 }
 
 internal val TimerStatus.buttonLabel: String
@@ -186,8 +196,13 @@ internal fun ClockStore.selectCity(result: CityResult): WorldCityRecord? {
     return addWorldCity(city.city, city.region, city.timeZoneId)
 }
 
+internal val ClockUiState.alarmOptions: ClockScreenPage.AlarmOptions?
+    get() = optionsIndex?.takeIf { canBrowseClock(ClockTab.ALARMS) && it in alarms.indices }?.let {
+        ClockScreenPage.AlarmOptions(AlarmRow(overview, it))
+    }
+
 internal val ClockUiState.cityOptions: ClockScreenPage.CityOptions?
-    get() = cityOptionsIndex?.takeIf { canBrowseClock(ClockTab.WORLD) && it in worldCities.indices }?.let {
+    get() = optionsIndex?.takeIf { canBrowseClock(ClockTab.WORLD) && it in worldCities.indices }?.let {
         ClockScreenPage.CityOptions(screenRevision, it, worldCities[it])
     }
 
@@ -209,12 +224,12 @@ internal val ClockUiState.overview: ClockScreenPage.Overview
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
     ringingAlert != null -> null
     alarmDraft != null -> when {
-        alarmDraft.isEditing && alarms.none { it == alarmDraft.original } -> null
+        alarmDraft.isEditing && alarms.none { it == alarmDraft.original && canReviewAlarm(it) } -> null
         alarmDraft.snoozeVisit != null -> ClockScreenPage.Snooze(alarmDraft.snoozeVisit, alarmDraft.snoozeMinutes)
         else -> ClockScreenPage.Alarm(alarmDraft)
     }
     cityPickerVisit != null -> cityPicker
-    cityOptionsIndex != null -> cityOptions
+    optionsIndex != null -> alarmOptions ?: cityOptions
     selectedTab == ClockTab.TIMER && timerCreatorVisit != null -> ClockScreenPage.TimerDraft(
         timerCreatorVisit, timerCreatorHours, timerCreatorMinutes, timerCreatorSeconds, timerCreatorLabel,
     )
@@ -265,7 +280,8 @@ internal class ClockScreenFrames(
         if (expected.screenRevision != before.revision + 1) return null
         val expectedPage = expected.screenPage() ?: return null
         fun ClockScreenFrame.matches() = revision == expected.screenRevision && page == expectedPage &&
-            label in mounts && (card == null || card in mounts)
+            label in mounts && (card == null || card in mounts) &&
+            (page !is ClockScreenPage.AlarmOptions || page.visible(mounts))
         val settled = drawn.first { next ->
             next == null || next.foreground !== before.foreground ||
                 (next.revision != before.revision && next.revision != expected.screenRevision) ||
@@ -292,7 +308,19 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
     fun field(label: String, action: suspend (String) -> Boolean?): ScreenControl.Field? =
         ScreenControl.Field(label, fill = action).takeIf { label in frame.mounts }
 
+    suspend fun edit(row: AlarmRow): Boolean? {
+        if (frames.current(uiState.value) !== frame) return false
+        val visit = openEditAlarmDraft(row.alarm.id, frame.page) ?: return false
+        val after = uiState.value
+        if (after.alarmDraft?.visit != visit || after.alarmDraft.original != row.alarm) return null
+        return frames.confirm(frame, after, CANCEL_ALARM_LABEL) { uiState.value }
+    }
+
     val controls: List<ScreenControl> = when (val page = frame.page) {
+        is ClockScreenPage.AlarmOptions -> {
+            if (!page.visible(frame.mounts) || !uiState.value.canReviewAlarm(page.row.alarm)) return null
+            listOf(ScreenControl.Button(EDIT_ALARM_OPTION) { edit(page.row) })
+        }
         is ClockScreenPage.Snooze -> buildList {
             if (CLOSE_SNOOZE_LABEL !in frame.mounts) return null
             fun choose(label: String, minutes: Int?) = ScreenControl.Button(label) {
@@ -382,7 +410,7 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
             if (SEARCH_CITY_LABEL !in frame.mounts) return@buildList
             val world = frame.mounts[ClockTab.WORLD.label] ?: return@buildList
             for (result in page.results()) {
-                if (size >= CLOCK_CONTROL_LIMIT) break
+                if (size >= SCREEN_CONTROL_LIMIT) break
                 if (!result.enabled) continue
                 button(result.label) {
                     if (frames.current(uiState.value) !== frame) return@button false
@@ -424,7 +452,7 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
             }
             entry?.let(::add)
             for (index in page.cities.indices) {
-                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_WORLD_CITIES) break
+                if (size >= SCREEN_CONTROL_LIMIT || index >= MAX_WORLD_CITIES) break
                 val row = CityRow(page, index)
                 if (row.city.cardKey !in frame.mounts) continue
                 button(row.label) {
@@ -450,14 +478,20 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }?.let(::add)
             }
             for (index in page.alarms.indices) {
-                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_ALARMS) break
+                if (size >= SCREEN_CONTROL_LIMIT || index >= MAX_ALARMS) break
                 val row = AlarmRow(page, index)
-                button(row.label) {
-                    if (frames.current(uiState.value) !== frame) return@button false
-                    val visit = openEditAlarmDraft(row.alarm.id, page) ?: return@button false
+                if (!uiState.value.canReviewAlarm(row.alarm)) continue
+                button(row.label) { edit(row) }?.let(::add)
+            }
+            for (index in page.alarms.indices) {
+                if (size >= SCREEN_CONTROL_LIMIT || index >= MAX_ALARMS) break
+                val row = AlarmRow(page, index)
+                if (row.label !in frame.mounts || !uiState.value.canReviewAlarm(row.alarm)) continue
+                button(row.optionsLabel) {
+                    if (frames.current(uiState.value) !== frame || !openAlarmOptions(row)) return@button false
                     val after = uiState.value
-                    if (after.alarmDraft?.visit != visit || after.alarmDraft.original != row.alarm) return@button null
-                    frames.confirm(frame, after, CANCEL_ALARM_LABEL) { uiState.value }
+                    val menu = after.alarmOptions ?: return@button null
+                    frames.confirm(frame, after, menu.marker) { uiState.value }
                 }?.let(::add)
             }
         }

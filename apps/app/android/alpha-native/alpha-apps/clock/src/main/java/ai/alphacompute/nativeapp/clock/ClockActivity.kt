@@ -421,7 +421,9 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                     privateRing = source != null,
                     onSelectTab = store::selectTab,
                     onNewAlarm = { store.openNewAlarmDraft() },
-                    onEditAlarm = { store.openEditAlarmDraft(it, uiState.overview) },
+                    onEditAlarm = { store.openEditAlarmDraft(it, uiState.alarmOptions ?: uiState.overview) },
+                    onOpenAlarmOptions = { store.openAlarmOptions(it) },
+                    onCloseAlarmOptions = store::closeAlarmOptions,
                     onToggleAlarm = { store.toggleAlarm(it) },
                     onAcknowledgeMissed = { store.acknowledgeMissedAlarm(it) },
                     onDeleteAlarm = { store.deleteAlarm(it) },
@@ -519,6 +521,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         isActivityResumed = false
         captureScreen()
         store.uiState.value.cityOptions?.let(store::closeCityOptions)
+        store.uiState.value.alarmOptions?.let(store::closeAlarmOptions)
         contextPublisher.clear()
         super.onPause()
     }

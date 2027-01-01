@@ -926,7 +926,8 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (localBrowser()) nativeScreen.browserControl(command, live, reply);
         }
 
-        void localAssistantControl(AlphaNativeScreen.AssistantCommand command, AlphaIpcContract.ScreenRead read, BooleanSupplier live, Consumer<String> reply) {
+        void localAssistantControl(AlphaNativeScreen.AssistantCommand command, AlphaIpcContract.ScreenRead read,
+            BooleanSupplier live, BiConsumer<String, BooleanSupplier> reply) {
             if (!open() || !localAssistant || !live.getAsBoolean()) return;
             if (controlsToCheck == null) {
                 nativeScreen.localAssistantControl(command, read, live, reply);
@@ -935,7 +936,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             recheckControls(observed -> {
                 if (!open() || !live.getAsBoolean()) return;
                 if (observed && localAssistant) nativeScreen.localAssistantControl(command, read, live, reply);
-                else reply.accept(AlphaNativeScreen.ASSISTANT_UNSEEN);
+                else reply.accept(AlphaNativeScreen.ASSISTANT_UNSEEN, null);
             });
         }
 

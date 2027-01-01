@@ -12,7 +12,7 @@
 *{box-sizing:border-box}
 body,h1,h2,p{margin:0}
 body{color:var(--text);background:#fff;overscroll-behavior-y:none}
-body.dark{--text:white;--sub:#bfc1d6;--fine:#c3c8df}
+body.dark{--text:white;--sub:#bfc1d6;--fine:#c3c8df;background:#040572}
 body:has(dialog[open]){overflow:hidden}
 button,a{font:inherit;letter-spacing:inherit;color:inherit;cursor:pointer;border:none;background:none;padding:0;text-decoration:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 button,a,nav{transition:background .25s,color .25s,transform .3s,box-shadow .3s,opacity .25s}
@@ -44,7 +44,7 @@ nav a[aria-current],nav a:hover,.source:hover{color:var(--blue)}
 #stage{position:fixed;inset:0;isolation:isolate;overflow:clip;user-select:none;background:#f8faff}
 .sky,.night,.waves,#scene{position:absolute;inset:0;pointer-events:none}
 .sky{background:radial-gradient(ellipse 55% 75% at 83% 57%,#cedbff88,transparent 88%),linear-gradient(150deg,#fff 24%,#f7f9ff 55%,#d7e3ff 100%)}
-.night{opacity:0;background:radial-gradient(ellipse 51% 65% at 77% 58%,#192a90,#090d2b 65%,#060718)}
+.night{inset:-1px;opacity:0;background:radial-gradient(ellipse 51% 65% at 77% 58%,#192a90,#090d2b 65%,#060718)}
 .waves{inset:-3.5% -4%;will-change:transform;mask-image:linear-gradient(to bottom,transparent,black 16%,black 86%,transparent 99%)}
 #silk,.reverse{display:block;width:100%;height:100%;position:absolute;inset:0}
 .reverse{transform:scaleX(-1)}
@@ -79,7 +79,7 @@ header::before{content:'';position:absolute;inset:0;z-index:-1;background:#f9fbf
   .address:hover{text-decoration:underline}
 }
 main{height:966vh;height:966svh}
-.deep{position:absolute;inset:0;background:radial-gradient(ellipse 85% 90% at 52% 5%,#2639ff,#0000ce 69%,#040572);opacity:0;pointer-events:none}
+.deep{position:absolute;inset:-1px;background:radial-gradient(ellipse 85% 90% at 52% 5%,#2639ff,#0000ce 69%,#040572);opacity:0;pointer-events:none}
 #stage.jump .story.active>*{animation:arrive .3s ease-out}
 
 @keyframes arrive{from{opacity:.45;transform:translateY(5px)}to{opacity:1;transform:none}}

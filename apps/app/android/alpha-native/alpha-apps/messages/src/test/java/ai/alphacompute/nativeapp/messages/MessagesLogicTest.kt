@@ -184,7 +184,7 @@ class MessagesLogicTest {
         )
         val otpFixture = otpThread.copy(id = "sys-thread-603", senderName = "Harbor Verification Fixture", unreadCount = 0)
         val newer = List(59) { n ->
-            unreadFixture.copy(id = "sys-thread-${700 + n}", senderName = "Harbor $n", lastUpdatedEpochSec = unreadFixture.lastUpdatedEpochSec + n + 1)
+            readFixture.copy(id = "sys-thread-${700 + n}", senderName = "Harbor $n", lastUpdatedEpochSec = unreadFixture.lastUpdatedEpochSec + n + 1)
         }
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
@@ -411,7 +411,12 @@ class MessagesLogicTest {
         provider.perms = grants
         assertTrue(actions.invalidate() === assistant)
         assertNull(actions.invalidate())
-        val oldPosition = requireNotNull(offer()).conversationRows().single().id
+        newer.take(20).forEachIndexed { index, thread ->
+            mounts.row(MountedMessageRow(listMount, thread, newer.size - index) { true }, true)
+        }
+        val crowded = requireNotNull(offer()).conversationRows()
+        assertEquals(((40..59) + 61).map { "Open conversation in position $it" }, crowded.map { it.label })
+        val oldPosition = crowded.last().id
         store.updateSearch("Harbor Read Fixture")
         searchDrawing = SearchPillDrawing("Harbor Read Fixture", clearVisible = true)
         drawList()
@@ -788,8 +793,12 @@ class MessagesLogicTest {
         var bottom = 800f
         val mounts = MessagesScreenMounts { bottom }
         val assistant = Any()
+        var actionVisit = Any()
         val actions = ScreenActions<Any, MessagesScreenFrame> {
-            store.messagesScreenSurface(it, mounts, dispatcher, refreshThread = store::refreshFromSystemTelephony)
+            val offered = actionVisit
+            store.messagesScreenSurface(it, mounts, dispatcher, refreshThread = store::refreshFromSystemTelephony) {
+                actionVisit === offered
+            }
         }
         fun frame() = mounts.frame(store.uiState.value)
         fun offer() = requireNotNull(actions.offer(assistant, frame()))
@@ -849,6 +858,11 @@ class MessagesLogicTest {
             assertEquals(recent, store.uiState.value.activeThread)
         }
         extra = previous
+        val covered = press(loadThread)
+        actionVisit = Any()
+        assertEquals(false, covered.await())
+        assertEquals(recent, store.uiState.value.activeThread)
+        assertEquals("Unsent draft", store.uiState.value.composerText)
         val interrupted = press(loadThread)
         mounts.foregroundChanged(false)
         mounts.foregroundChanged(true)

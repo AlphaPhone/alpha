@@ -4113,43 +4113,66 @@ describe("Browser hit-test", () => {
     expect(suiteBridge()?.perform(beforeReview)).toBe("refused");
     expect(suiteOffer()).toBeUndefined();
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
-    const retainedMessage = revisedMessage.element();
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     const openTextFile = page.getByRole("button", { name: /^Open Private reviewed Inbox attachment\.txt/u });
-    await openTextFile.click();
-    await review.getByRole("button", { name: "Open", exact: true }).click();
     const preview = page.getByRole("dialog", { name: privateFile, exact: true });
-    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
     const closeFile = preview.getByRole("button", { name: "Close", exact: true });
-    await expect.element(closeFile).toBeEnabled();
-    const attachmentOffer = suiteOffer();
-    expect(attachmentOffer).toMatchObject({ layer: "inbox-attachment", controls: [
-      { role: "button", label: "Close", id: expect.any(String) as unknown },
-    ] });
-    const attachmentScreen = seeScreen(document);
-    expect([attachmentScreen?.layer, attachmentScreen?.controls.map(({ control }) => control.label)]).toEqual(["Attachment", ["Close"]]);
-    expect([JSON.stringify(attachmentOffer), attachmentScreen?.text].join(" ")).not.toMatch(/Private reviewed Inbox|Fixture private content|SHA-256|Save as|Save/u);
-    const olderAttachment = attachmentOffer?.controls[0]?.id ?? "";
+    const openPreview = async (retiredClose?: string) => {
+      await openTextFile.click();
+      await expect.element(review).toBeVisible();
+      if (retiredClose) expect(suiteBridge()?.perform(retiredClose)).toBe("refused");
+      expect(suiteOffer()).toBeUndefined();
+      await review.getByRole("button", { name: "Open", exact: true }).click();
+      await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
+      await expect.element(closeFile).toBeEnabled();
+      if (retiredClose) expect(suiteBridge()?.perform(retiredClose)).toBe("refused");
+      const attachmentOffer = suiteOffer();
+      expect(attachmentOffer).toMatchObject({ layer: "inbox-attachment", controls: [
+        { role: "button", label: "Close", id: expect.any(String) as unknown },
+      ] });
+      const attachmentScreen = seeScreen(document);
+      expect([attachmentScreen?.layer, attachmentScreen?.controls.map(({ control }) => control.label)]).toEqual(["Attachment", ["Close"]]);
+      expect([JSON.stringify(attachmentOffer), attachmentScreen?.text].join(" ")).not.toMatch(/Revised|Private reviewed Inbox|Fixture private content|SHA-256|Save as|Save/u);
+      return attachmentOffer?.controls[0]?.id ?? "";
+    };
+    const closePreview = async (retiredClose: string) => {
+      const reader = revisedMessage.element();
+      await openPreview(retiredClose);
+      const before = [[...world.inbox.bodyReads], [...world.inbox.attachmentReads], world.inbox.savedAttachments.size, [...world.inbox.changes]];
+      const closed = await actThin("Close");
+      await expect.element(preview).not.toBeInTheDocument();
+      await expect.element(openTextFile).toBeEnabled();
+      expect(revisedMessage.element()).toBe(reader);
+      expect([world.inbox.bodyReads, world.inbox.attachmentReads, world.inbox.savedAttachments.size, world.inbox.changes]).toEqual(before);
+      return closed;
+    };
+    const retainedMessage = revisedMessage.element();
+    const olderAttachment = await openPreview();
     await closeFile.click();
     await expect.element(preview).not.toBeInTheDocument();
     await expect.element(openTextFile).toBeEnabled();
-    await openTextFile.click();
-    await expect.element(review).toBeVisible();
-    expect(suiteBridge()?.perform(olderAttachment)).toBe("refused");
-    expect(suiteOffer()).toBeUndefined();
-    await review.getByRole("button", { name: "Open", exact: true }).click();
-    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
-    expect(suiteBridge()?.perform(olderAttachment)).toBe("refused");
-    const beforeAttachmentClose = [[...world.inbox.bodyReads], [...world.inbox.attachmentReads], world.inbox.savedAttachments.size, [...world.inbox.changes]];
-    await actThin("Close");
-    await expect.element(preview).not.toBeInTheDocument();
-    await expect.element(openTextFile).toBeEnabled();
+    const closedAttachment = await closePreview(olderAttachment);
     expect(revisedMessage.element()).toBe(retainedMessage);
-    expect([world.inbox.bodyReads, world.inbox.attachmentReads, world.inbox.savedAttachments.size, world.inbox.changes]).toEqual(beforeAttachmentClose);
     expect(world.inbox.attachmentReads).toEqual(["g1/2", "g1/2"]);
     expect(world.inbox.savedAttachments.size).toBe(0);
     await actThin("Back to the list");
     await expect.element(revised).toHaveFocus();
     expect(list.element()).toBe(retained);
+    await actThin("Search email");
+    await search.fill("Revised");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(standup).not.toBeInTheDocument();
+    await expect.element(revised).toBeEnabled();
+    expect(list.element().firstElementChild?.contains(revised.element())).toBe(true);
+    await actThin("Open email in position 1", undefined, true);
+    await expect.element(openTextFile).toBeEnabled();
+    await closePreview(closedAttachment);
+    await actThin("Back to the list");
+    await expect.element(search).toHaveValue("Revised");
+    await expect.element(revised).toBeEnabled();
+    expect(suiteOffer()?.layer).toBe("inbox-search");
+    await actThin("Back to inbox");
+    await expect.element(standup).toBeEnabled();
     world.inbox.offline = true;
     await page.getByRole("button", { name: "Mail options", exact: true }).click();
     await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();
@@ -4180,7 +4203,7 @@ describe("Browser hit-test", () => {
     await actThin("Back to the list");
     await expect.element(revised).toBeVisible();
     expect(suiteOffer()).toEqual(messageList);
-    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], ["g1/2", "g1/2"]]);
+    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], ["g1/2", "g1/2", "g1/2"]]);
   }, 30_000);
 
   const openSuiteFiles = async () => {
@@ -5621,20 +5644,30 @@ describe("Browser hit-test", () => {
     const quickToday = page.getByRole("button", { name: "Today", exact: true });
     const quickTomorrow = page.getByRole("button", { name: "Tomorrow", exact: true });
     await expect.element(quick).toBeEnabled();
+    const opening = (position: number) => suiteOffer()?.controls.find(({ label }) => label === `Open reminder in position ${position}`);
+    const expectRowsWithheld = () => {
+      const offer = suiteOffer();
+      expect(offer?.controls.some(({ label }) => label.startsWith("Open reminder in position "))).toBe(false);
+      const screen = seeScreen(document);
+      const description = JSON.stringify([offer, screen?.text, screen?.controls.map(({ control }) => control)]);
+      for (const value of [privateList, alphabetical.title, alphabetical.notes, scheduled.title, "Private quick add draft"]) {
+        expect(description).not.toContain(value);
+      }
+    };
+    await expect.poll(() => opening(2)?.id).toBeDefined();
+    const beforeQuick = opening(2)?.id ?? "";
+    expect(beforeQuick).not.toBe("");
     await quick.fill("Private quick add draft");
     await expect.element(quick).toHaveValue("Private quick add draft");
+    expect(suiteBridge()?.perform(beforeQuick)).toBe("refused");
+    expectRowsWithheld();
     await quickToday.click();
     await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
     await expect.element(quickTomorrow).toHaveAttribute("aria-pressed", "false");
-    const openDuringQuickDraft = () => {
-      const id = suiteOffer()?.controls.find(({ label }) => label === "Open reminder in position 2")?.id ?? "";
-      expect(id).not.toBe("");
-      expect(suiteBridge()?.perform(id)).toBe("refused");
-    };
-    openDuringQuickDraft();
+    expectRowsWithheld();
     await expect.element(quick).toHaveValue("Private quick add draft");
     await quick.fill("");
-    openDuringQuickDraft();
+    expectRowsWithheld();
     await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
     await quick.fill("Private quick add draft");
     const quickOffer = suiteOffer();
@@ -5664,7 +5697,6 @@ describe("Browser hit-test", () => {
     expect(suiteBridge()?.perform(closedDraft, "Closed quick draft")).toBe("refused");
     await expect.element(quick).toHaveValue("");
 
-    const opening = (position: number) => suiteOffer()?.controls.find(({ label }) => label === `Open reminder in position ${position}`);
     const second = page.getByText(alphabetical.title, { exact: true });
     await expect.element(second).toBeVisible();
     await expect.poll(() => opening(1)?.id).toBeDefined();
@@ -11054,7 +11086,7 @@ describe("Browser hit-test", () => {
     expect(world.calendar.phoneSaves).toBe(0);
   }, 30_000);
 
-  // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+  // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"; spec/app/calendar/editor.md, "Story: Write an event"
   // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   // spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
   // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"; spec/app/calendar/index.md, "Choosing a layout closes the menu, and the agenda goes back to today"
@@ -11182,6 +11214,35 @@ describe("Browser hit-test", () => {
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "launcher-calendar-refresh", outcome: "applied" }));
     await expect.element(readError).not.toBeInTheDocument();
     expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private Calendar Event|private-launcher-calendar-fixture|Private lunch/u);
+    const hour = "New event at 11 AM";
+    const timeline = page.getByRole("region", { name: "Calendar timeline", exact: true });
+    const freeHour = timeline.getByRole("button", { name: hour, exact: true });
+    const slot = { type: "screen_press", label: hour } as const;
+    const currentHour = () => screenVisit(screenShown("calendar", 1, false, true, false), `Press ${hour}`);
+    const port = timeline.element();
+    port.scrollTop = 0;
+    await expect.poll(() => screenRunNow(slot, false, currentHour())).toBe("ControlRunsNow");
+    const wednesday = currentHour();
+    port.scrollTop = port.scrollHeight;
+    expect(freeHour.element().getBoundingClientRect().top).toBeLessThan(port.getBoundingClientRect().top);
+    expect(screenRunNow(slot, false, wednesday)).toBe("ControlNotRun");
+    port.scrollTop = 0;
+    await expect.poll(() => screenRunNow(slot, false, wednesday)).toBe("ControlRunsNow");
+    await openAfterAskSheet(alpha, page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "T 26", exact: true }));
+    const event = timeline.getByRole("button", { name: /Private Calendar Event/ });
+    await expect.element(event).toBeVisible();
+    event.element().scrollIntoView({ block: "center", behavior: "instant" });
+    await expect.poll(() => seeScreen(document)?.controls.some(({ control }) => control.label === "Open event in position 2")).toBe(true);
+    expect(seeScreen(document)?.controls.some(({ control }) => control.label === "New event at 9 AM")).toBe(false);
+    freeHour.element().scrollIntoView({ block: "center", behavior: "instant" });
+    await expect.poll(() => screenRunNow(slot, false, currentHour())).toBe("ControlRunsNow");
+    expect(screenRunNow(slot, false, wednesday)).toBe("ControlNotRun");
+    await page.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await ask("launcher-calendar-hour", hour);
+    await expect.element(page.getByLabelText("Calendar date", { exact: true })).toHaveValue("2026-11-26");
+    await expect.element(page.getByLabelText("Start time", { exact: true })).toHaveValue("11:00");
+    await expect.element(page.getByLabelText("End time", { exact: true })).toHaveValue("12:00");
+    await ask("launcher-calendar-hour-back", "Back to calendar");
     await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
     await page.getByRole("button", { name: "New event", exact: true }).click();
     const title = page.getByRole("textbox", { name: "Title", exact: true });
@@ -11806,8 +11867,7 @@ describe("Browser hit-test", () => {
     expect(staleTitle).not.toBe("");
     await form.getByRole("button", { name: "Back to event", exact: true }).click();
     await expect.element(heading).toBeVisible();
-    await page.getByRole("button", { name: "Event actions", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Edit event", exact: true }).click();
+    await actThin("Edit event");
     await expect.element(titleField).toHaveValue(title);
     expect(suiteBridge()?.perform(staleTitle, "Stale title")).toBe("refused");
     // spec/app/calendar/writing.md, "Times are minutes of the day; the start stays within the day and nudges by fifteen minutes"
@@ -12026,6 +12086,9 @@ describe("Browser hit-test", () => {
     await actThin("Menu");
     const blankMenu = suiteOffer();
     expect(blankMenu?.controls.map(({ label }) => label)).toEqual(["Close menu", "New tab", libraryLabel]);
+    const menuRead = screenReadCommand("What menu is in front?", screenShown("browser", 1, false, true, false));
+    if (!menuRead) throw new Error("Expected a local Browser menu reply");
+    expect(screenReadReply(menuRead, true)).toBe("Browser menu is open.");
     const clippedLibrary = blankMenu?.controls.find(({ label }) => label === libraryLabel)?.id;
     expect(clippedLibrary).toBeTypeOf("string");
     const scrollPanel = menuPanel.element();
@@ -12046,6 +12109,7 @@ describe("Browser hit-test", () => {
     await expect.element(menuPanel).not.toBeInTheDocument();
     await menu.click();
     await expect.element(menuPanel).toBeVisible();
+    expect(screenReadReply(menuRead, true)).not.toContain("Browser menu");
     expect(suiteBridge()?.perform(earlierLibrary ?? "")).toBe("refused");
     await actThin("Close menu");
     await expect.element(field).toHaveValue("private local draft");

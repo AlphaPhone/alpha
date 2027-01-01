@@ -1,10 +1,11 @@
 name: fuzz
 
-# The fixed nightly profile checks 20,000 values with seed 2; repeat it with
-# `pnpm all check -- --nightly`. The shrunk
-# counterexamples a failing run saves come back as a pull request into its branch, or the default branch for a tag.
-# Beside it, the self-test of the tools runs without the tool runs earlier
-# self-tests kept.
+# The fixed nightly profile checks 20,000 values with seed 2 across parallel
+# shards so every job finishes well under GitHub's job timeout and
+# vibestack/run.ts's 60-minute tool CPU cap. Any shrunk counterexamples a
+# failing shard saves come back as one consolidated pull request into its
+# branch, or the default branch for a tag. Beside it, the self-test of the
+# tools runs without the tool runs earlier self-tests kept.
 on:
   schedule:
     - cron: "17 4 * * *"
@@ -13,31 +14,490 @@ on:
 permissions:
   contents: read
 
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+
 jobs:
-  vibestack-nightly-check:
-    name: fuzz
+  prepare-eliza:
+    name: fuzz prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_CACHE: ${{ secrets.TURBO_TOKEN != '' && 'local:rw,remote:r' || 'local:rw' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          job: prepare-eliza
+          verification: "false"
+          cache-verification: "false"
+          eliza: "true"
+          skip-prepare: "true"
+      - run: pnpm eliza
+      - name: Trim pinned Eliza checkout before caching
+        if: steps.setup.outputs.eliza-cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          commit=$(jq -er .commit eliza.lock.json)
+          branch=$(jq -er .branch eliza.lock.json)
+          commit12=${commit:0:12}
+          base="$HOME/.cache/alpha/eliza-vibestack"
+          root="$base/$commit12"
+          test -d "$root/.git"
+          for entry in "$base"/*; do
+            [[ "$(basename "$entry")" == "$commit12" ]] || rm -rf -- "$entry"
+          done
+          rm -rf -- \
+            "$root/.turbo" "$root/.spec-cache" "$root/.cache" "$root/gen/traces" \
+            "$root"/packages/*/gen/traces \
+            "$root/node_modules/.cache" "$root"/packages/*/node_modules/.cache
+          test "$(git -C "$root" rev-parse --verify 'HEAD^{commit}')" = "$commit"
+          ref="refs/remotes/origin/$branch"
+          if ! git -C "$root" merge-base --is-ancestor "$commit" "$ref"; then
+            git -C "$root" fetch --quiet --refetch --filter=blob:none --no-tags origin "+refs/heads/$branch:$ref"
+            git -C "$root" merge-base --is-ancestor "$commit" "$ref"
+          fi
+          git -C "$root" diff --quiet --exit-code "$commit" --
+          du -sh "$base" || true
+      - name: Save trimmed pinned Eliza checkout cache
+        if: steps.setup.outputs.eliza-cache-hit != 'true' && steps.setup.outputs.eliza-cache-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/alpha/eliza-vibestack
+          key: ${{ steps.setup.outputs.eliza-cache-key }}
+      - name: Generate specs and build workspace packages once
+        run: node vibestack/spec.ts tasks //#gen @repo/ui#gen build --concurrency=4 --log-order=stream
+      - name: Upload built workspace outputs for nightly shards
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-workspace-build
+          path: |
+            dist
+            gen
+            apps/*/gen
+            apps/*/dist
+            apps/app/.cache/hosted-slack
+            apps/cloud/.cache/public-pages
+            packages/*/gen
+            packages/*/dist
+            packages/design-system/generated
+            packages/ui/generated
+            vibestack/studio/gen
+            vibestack/studio/dist
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 1
+
+  fuzz-simulate:
+    name: fuzz simulate (${{ matrix.shard }}/12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: simulate-fuzz-${{ matrix.shard }}
+          verification: "true"
+          cache-verification: "false"
+          skip-prepare: "true"
+      - name: Run nightly Quint simulations shard ${{ matrix.shard }}/12
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: node vibestack/spec.ts ci precompute-simulations --nightly --shard "$SHARD" --shards "$SHARDS" --weights scripts/ci/simulation-weights.json
+
+  fuzz-prove:
+    name: fuzz prove (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: prove-fuzz-${{ matrix.shard }}
+          verification: "true"
+          cache-verification: "false"
+          skip-prepare: "true"
+      - name: Run fresh Dafny proofs shard ${{ matrix.shard }}/4
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: node vibestack/spec.ts ci precompute-proofs --nightly --shard "$SHARD" --shards "$SHARDS"
+
+  fuzz-app-test:
+    name: fuzz app tests (${{ matrix.shard }}/12)
+    needs: prepare-eliza
+    if: ${{ !cancelled() && needs.prepare-eliza.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: app-test-fuzz-${{ matrix.shard }}
+          verification: "false"
+          test-receipts: "true"
+          cache-verification: "false"
+          eliza: "true"
+          playwright: "true"
+          chromium-mode: shell
+          skip-prepare: "true"
+      - run: pnpm eliza
+      - name: Restore built workspace outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: fuzz-workspace-build
+          path: .
+      - name: Run @repo/app nightly node test shard ${{ matrix.shard }}/12
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: pnpm --filter @repo/app exec node ./node_modules/vitest/vitest.mjs run --project node --mode nightly --shard="$SHARD/$SHARDS"
+      - name: Stage newly saved counterexamples
+        id: stage-counterexamples
+        if: failure()
+        run: &stage-counterexamples |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/counterexamples" "$GITHUB_OUTPUT" <<'PY'
+          import pathlib, shutil, subprocess, sys
+
+          dest = pathlib.Path(sys.argv[1])
+          out_file = pathlib.Path(sys.argv[2])
+          raw = subprocess.check_output(
+              ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ":(glob)**/test/counterexamples/**"],
+          )
+          entries = [e for e in raw.split(b"\0") if e]
+          copied = 0
+          i = 0
+          while i < len(entries):
+              entry = entries[i]
+              status = entry[:2].decode("ascii", errors="replace")
+              i += 2 if ("R" in status or "C" in status) else 1
+              if "D" in status or "R" in status or "C" in status:
+                  continue
+              rel = entry[3:].decode("utf-8")
+              src = pathlib.Path(rel)
+              if src.is_symlink() or not src.is_file():
+                  continue
+              target = dest / src
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(src, target)
+              copied += 1
+          if copied:
+              with out_file.open("a", encoding="utf-8") as fh:
+                  fh.write("found=true\n")
+              print(f"Staged {copied} counterexample file(s) for upload.")
+          PY
+      - name: Upload counterexamples from shard
+        if: failure() && steps.stage-counterexamples.outputs.found == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: counterexamples-app-test-${{ matrix.shard }}
+          path: ${{ runner.temp }}/counterexamples
+          if-no-files-found: ignore
+          retention-days: 1
+
+  fuzz-non-app:
+    name: fuzz non-app, types & review
+    needs: prepare-eliza
+    if: ${{ !cancelled() && needs.prepare-eliza.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: build-and-unit-fresh
+          verification: "true"
+          cache-verification: "false"
+          eliza: "true"
+          playwright: "true"
+          chromium-mode: shell
+          skip-prepare: "true"
+      - run: pnpm eliza
+      - name: Restore built workspace outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: fuzz-workspace-build
+          path: .
+      - name: Run non-app nightly checks, types, review, and package suites
+        run: |
+          set -euo pipefail
+          status=0
+          echo "::group::check (types, static tests, prototype, review)"
+          node vibestack/spec.ts check --nightly --only types,tests,prototype,review --skip-tests || status=1
+          echo "::endgroup::"
+          echo "::group::check (tests: root, apps/agent, apps/cloud, apps/site)"
+          node vibestack/spec.ts check --nightly --only tests,root,apps/agent,apps/cloud,apps/site || status=1
+          echo "::endgroup::"
+          echo "::group::@repo/design-system check"
+          pnpm --filter @repo/design-system check || status=1
+          echo "::endgroup::"
+          for pkg in @repo/deployment @repo/eliza-harness @repo/cli; do
+            echo "::group::$pkg nightly tests"
+            pnpm --filter "$pkg" exec vitest run --mode nightly || status=1
+            echo "::endgroup::"
+          done
+          echo "::group::@repo/ui nightly node tests"
+          pnpm --filter @repo/ui exec vitest run --project node --mode nightly || status=1
+          echo "::endgroup::"
+          exit "$status"
+      - name: Stage newly saved counterexamples
+        id: stage-counterexamples
+        if: failure()
+        run: *stage-counterexamples
+      - name: Upload counterexamples from non-app checks
+        if: failure() && steps.stage-counterexamples.outputs.found == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: counterexamples-non-app
+          path: ${{ runner.temp }}/counterexamples
+          if-no-files-found: ignore
+          retention-days: 1
+
+  fuzz-conformance:
+    name: fuzz conformance
+    needs: prepare-eliza
+    if: ${{ !cancelled() && needs.prepare-eliza.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: conformance-fuzz
+          verification: "false"
+          test-receipts: "true"
+          cache-verification: "false"
+          eliza: "true"
+          skip-prepare: "true"
+      - run: pnpm eliza
+      - name: Restore built workspace outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: fuzz-workspace-build
+          path: .
+      - name: Run nightly conformance drivers and recorded traces
+        run: |
+          set -euo pipefail
+          mapfile -t modules < <(python3 - <<'PY'
+          import json, pathlib
+
+          root = pathlib.Path(".")
+          found = set()
+          owners = [root, *sorted(root.glob("apps/*")), *sorted(root.glob("packages/*"))]
+          for owner in owners:
+              if not owner.is_dir():
+                  continue
+              for driver in (owner / "test" / "drivers").glob("*.ts"):
+                  if driver.is_file():
+                      found.add(driver.stem)
+              for trace in (owner / "test" / "traces").glob("*.jsonl"):
+                  if trace.is_file():
+                      found.add(trace.name.split(".", 1)[0])
+              pkg_file = owner / "package.json"
+              if pkg_file.is_file():
+                  scripts = json.loads(pkg_file.read_text(encoding="utf-8")).get("scripts", {})
+                  if isinstance(scripts, dict):
+                      for key in scripts:
+                          if isinstance(key, str) and key.startswith("driver:"):
+                              found.add(key[len("driver:"):])
+          for name in sorted(found):
+              print(name)
+          PY
+          )
+          if (( ${#modules[@]} == 0 )); then
+            echo "No conformance drivers or recorded traces found."
+            exit 0
+          fi
+          status=0
+          for module in "${modules[@]}"; do
+            echo "::group::conformance ($module, nightly)"
+            node vibestack/spec.ts conformance "$module" --nightly || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - name: Stage newly saved counterexamples
+        id: stage-counterexamples
+        if: failure()
+        run: *stage-counterexamples
+      - name: Upload counterexamples from conformance drivers
+        if: failure() && steps.stage-counterexamples.outputs.found == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: counterexamples-conformance
+          path: ${{ runner.temp }}/counterexamples
+          if-no-files-found: ignore
+          retention-days: 1
+
+  fuzz-explore:
+    name: fuzz explore
+    needs: prepare-eliza
+    if: ${{ !cancelled() && needs.prepare-eliza.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: explore-fuzz
+          verification: "false"
+          test-receipts: "true"
+          cache-verification: "false"
+          eliza: "true"
+          playwright: "true"
+          chromium-mode: both
+          skip-prepare: "true"
+      - run: pnpm eliza
+      - name: Restore built workspace outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: fuzz-workspace-build
+          path: .
+      - name: Run nightly Bombadil page exploration
+        run: node vibestack/spec.ts explore --nightly
+
+  fuzz-studio:
+    name: fuzz studio
+    needs: prepare-eliza
+    if: ${{ !cancelled() && needs.prepare-eliza.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: studio-fuzz
+          verification: "true"
+          cache-verification: "false"
+          eliza: "false"
+          playwright: "true"
+          chromium-mode: both
+          skip-prepare: "true"
+      - name: Restore built workspace outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: fuzz-workspace-build
+          path: .
+      - name: Run Vibestack Studio nightly check
+        run: (cd vibestack/studio && node ../spec.ts check --nightly)
+      - name: Stage newly saved counterexamples
+        id: stage-counterexamples
+        if: failure()
+        run: *stage-counterexamples
+      - name: Upload counterexamples from Studio
+        if: failure() && steps.stage-counterexamples.outputs.found == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: counterexamples-studio
+          path: ${{ runner.temp }}/counterexamples
+          if-no-files-found: ignore
+          retention-days: 1
+
+  counterexamples-pr:
+    name: fuzz counterexamples PR
+    needs: [prepare-eliza, fuzz-simulate, fuzz-prove, fuzz-app-test, fuzz-non-app, fuzz-conformance, fuzz-explore, fuzz-studio]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
-    env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_CACHE: local:rw,remote:r
-      TURBO_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
+      - name: Download saved counterexamples from failing shards
+        continue-on-error: true
+        uses: actions/download-artifact@v8
         with:
-          cache-verification: "false"
-      - run: pnpm eliza
-      # --nightly bypasses the inner verification cache and always exercises the real application.
-      - run: pnpm all check --continue --concurrency=4 -- --nightly
-      - if: failure()
+          pattern: counterexamples-*
+          path: ${{ runner.temp }}/counterexamples-in
+          merge-multiple: true
+      - name: Open pull request for any newly saved counterexamples
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: fuzz/${{ github.run_id }}
           BASE_BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}
+          COUNTEREXAMPLES_DIR: ${{ runner.temp }}/counterexamples-in
         run: |
+          set -euo pipefail
+          python3 - "$COUNTEREXAMPLES_DIR" <<'PY'
+          import pathlib, shutil, sys
+
+          src_root = pathlib.Path(sys.argv[1])
+          if not src_root.is_dir():
+              sys.exit(0)
+          repo_root = pathlib.Path(".").resolve()
+          applied = 0
+          for src in sorted(src_root.rglob("*")):
+              if src.is_symlink() or not src.is_file():
+                  continue
+              rel = src.relative_to(src_root)
+              parts = rel.parts
+              if any(p in ("", ".", "..") for p in parts):
+                  continue
+              # Accept only paths containing a .../test/counterexamples/<file> segment.
+              is_ce = any(
+                  parts[i] == "test" and parts[i + 1] == "counterexamples"
+                  for i in range(len(parts) - 2)
+              )
+              if not is_ce:
+                  continue
+              dst = (repo_root / rel).resolve()
+              if not dst.is_relative_to(repo_root) or dst.is_symlink():
+                  continue
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(src, dst)
+              applied += 1
+          if applied:
+              print(f"Applied {applied} counterexample file(s) from shard artifacts.")
+          PY
           counterexamples=':(glob)**/test/counterexamples/**'
           [[ -n "$(git status --porcelain -- "$counterexamples")" ]] || exit 0
           git add -- "$counterexamples"
@@ -49,9 +509,11 @@ jobs:
           git push origin "$BRANCH"
           gh pr create --base "$BASE_BRANCH" --head "$BRANCH" --title "Fuzz counterexamples, nightly profile" \
             --body "The nightly fuzz run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID failed and saved these shrunk traces. Each is a regression test: decide whether the application or the spec is wrong, fix that, and keep the trace."
+
   vibestack-fixture-selftests:
     name: selftest (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
@@ -60,8 +522,12 @@ jobs:
         shard: [a, b, c, rest]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
         with:
           job: selftest-${{ matrix.shard }}
           cache-verification: "false"
-      - run: pnpm selftest:tools:${{ matrix.shard }}
+      - env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm "selftest:tools:$SHARD"

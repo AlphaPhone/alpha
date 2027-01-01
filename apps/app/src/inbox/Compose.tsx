@@ -138,8 +138,9 @@ function draftEdits({ runtime, state, words, mail, lettersStore, writable }: {
       const writing = () => runtime.runSync(Effect.flatMap(Writing, (machine) => machine.get()));
       const pending = words.pending ?? emptyAddressFields;
       const address = field !== "text" && field !== "subject";
+      if (field !== "text" && /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value)) return undefined;
       if (address && value !== "") {
-        if (value.length > 4_000 || /[\p{Cc}\p{Cs}]/u.test(value) || !acceptable(value)) return undefined;
+        if (value.length > 4_000 || !acceptable(value)) return undefined;
         const key = value.toLowerCase();
         const sameAddress = (other: string) => other.trim().toLowerCase() === key;
         if ([words.to, words.cc, words.bcc].some((line) => line.some(sameAddress))

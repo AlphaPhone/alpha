@@ -441,6 +441,20 @@ class SqliteClockPersistence private constructor(
         }
     }
 
+    override fun loadMeta(requested: List<String>): Map<String, String>? = access {
+        dbHelper.readableDatabase.query(
+            ClockDbSchema.TABLE_SYNC_META,
+            arrayOf(ClockDbSchema.COL_META_KEY, ClockDbSchema.COL_META_VALUE),
+            "${ClockDbSchema.COL_META_KEY} IN (${requested.joinToString { "?" }})",
+            requested.toTypedArray(),
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) }
+        }
+    }.getOrNull()
+
     override fun loadMeta(key: String): String? {
         return access {
             dbHelper.readableDatabase.query(

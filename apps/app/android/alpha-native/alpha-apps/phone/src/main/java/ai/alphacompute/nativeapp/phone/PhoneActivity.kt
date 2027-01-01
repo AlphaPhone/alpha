@@ -74,7 +74,8 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private lateinit var voicemailPlayer: VoicemailAudioPlayer
     private var renderedState: PhoneUiState? = null
     private val mounts = PhoneScreenMounts(::rowViewportBottom) { state, source -> store.canOpenContactDraft(state, source) }
-    private val recentsFilters = ScreenPlacements(Unit) { currentScreen() }
+    private val buttons = ScreenPlacements(PhoneTab.RECENTS) { currentScreen() }
+    override val screenDock get() = renderedState?.selectedTab?.screenDock ?: super.screenDock
     private val voicemailObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = requestRefresh()
     }
@@ -170,7 +171,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         uiState = uiState,
                         onSelectTab = store::selectTab,
                         onSelectRecentsFilter = { store.selectRecentsFilter(it, uiState) },
-                        recentsFilters = recentsFilters,
+                        buttons = buttons,
                         onRetryVoicemail = ::requestRefresh,
                         onSearchChange = store::updateSearch,
                         onSearchPillPlaced = { pill, visible ->
@@ -365,7 +366,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
             state,
             allowsRecentRows = state != null && store.canUseRecentRows(state),
             allowsContactRows = state != null && store.canReadContactRows(state),
-            visibleFilters = recentsFilters.visible(Unit),
+            visibleButtons = state?.let { buttons.visibleButtons(it.selectedTab, rowViewportBottom()) }.orEmpty(),
         ).also(::screenRendered)
     }
 

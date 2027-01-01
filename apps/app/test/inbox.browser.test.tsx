@@ -1,4 +1,4 @@
-import { readTurnContext } from "@elizaos/agent";
+import { NOT_DISPATCHED, readTurnContext } from "@elizaos/agent";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -104,6 +104,15 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
     await expect.element(field).toHaveValue(value);
     await expect.element(field).not.toHaveFocus();
   }
+  const mail = inbox.runtime(alpha);
+  const revision = async () => (await mail.runPromise(Writing.use((machine) => machine.get()))).letter.revision;
+  const beforeSubject = await revision();
+  for (const [operationId, value] of [["subject-line-break", "Site\nvisit"], ["subject-tab", "Site\tvisit"]]) {
+    await send(`Fill Subject with ${value}`, proposeDirect(world, review, operationId, { type: "screen_fill", label: "Subject", value }));
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId, outcome: "failed", code: NOT_DISPATCHED }));
+    await expect.element(subject).toHaveValue("");
+    expect(await revision()).toBe(beforeSubject);
+  }
   const title = "Site visit";
   await send(`Fill Subject with ${title}`, proposeDirect(world, review, "fill-inbox-subject", { type: "screen_fill", label: "Subject", value: title }));
   const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
@@ -127,7 +136,6 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   expect([contactReads, world.telephony.contactPermissionRequests, world.inbox.changes, world.inbox.attached]).toEqual([[], 0, [], []]);
 
   // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
-  const mail = inbox.runtime(alpha);
   const confirmation = page.getByRole("dialog", { name: "Send this email?", exact: true });
   const requests = world.ask.metadata.length;
   await later(alpha, 2000);

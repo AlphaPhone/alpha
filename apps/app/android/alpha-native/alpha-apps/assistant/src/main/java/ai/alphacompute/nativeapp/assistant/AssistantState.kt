@@ -650,7 +650,7 @@ class AssistantStore(
             val notice = if (skippedCount > 0) {
                 "Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files (15 MB total) can be attached."
             } else {
-                null
+                state.attachmentNotice.takeIf { state.attachmentRead != null }
             }
             state.copy(
                 attachedScreenshots = combined,
@@ -1243,12 +1243,13 @@ class AssistantStore(
         val question = turn.replyContent().choices.singleOrNull { it.name == name } ?: return
         val option = question.options.getOrNull(index) ?: return
         questions.take(session, name) ?: return
-        submitPrompt(explicitPrompt = option.value)
+        submitPrompt(explicitPrompt = option.value, replyChoice = true)
     }
 
     suspend fun submitPrompt(
         explicitPrompt: String? = null,
         fromVoice: Boolean = false,
+        replyChoice: Boolean = false,
         ownerVisit: () -> Any? = { null },
     ) {
         val currentState = currentScreenState() ?: return
@@ -1430,6 +1431,7 @@ class AssistantStore(
                 prompt = quotedPrompt,
                 threadId = threadId,
                 images = pendingScreenshots.map { it.toWireImage() },
+                replyChoice = replyChoice,
                 calendarRequest = { conversation ->
                     if (isCurrent() && sendingSession != null) runCatching {
                         durable?.storedRequest(sendingSession, threadId, conversation, userTurn)?.let {

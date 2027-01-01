@@ -228,8 +228,12 @@ object AlphaOverlayBrokerProtocol {
         clientMessageId: String? = null,
         calendarDelivery: Boolean = false,
         calendarOwner: Boolean = false,
+        replyChoice: Boolean = false,
     ): BrokerRequestFrame {
-        require(reviewedEmail == null || (images.isEmpty() && sharedAttachments.isEmpty() && activeContext == null))
+        if (reviewedEmail != null || replyChoice) {
+            require(images.isEmpty() && sharedAttachments.isEmpty() && activeContext == null)
+        }
+        require(!replyChoice || (reviewedEmail == null && !calendarDelivery))
         val safeId = java.net.URLEncoder.encode(conversationId.trim(), "UTF-8").replace("+", "%20")
         val root = JSONObject().put("text", prompt.trim())
         if (clientMessageId != null) root.put("clientMessageId", clientMessageId)
@@ -248,7 +252,7 @@ object AlphaOverlayBrokerProtocol {
         }
         val metadata = JSONObject().put("source", "os-overlay")
         if (reviewedEmail != null) metadata.put("reviewedEmail", JSONObject(reviewedEmail.json))
-        if (askBeforeActing || reviewedEmail != null) {
+        if (askBeforeActing || reviewedEmail != null || replyChoice) {
             metadata.put("askBeforeActing", true)
         }
         if (activeContext != null) {
@@ -283,6 +287,7 @@ object AlphaOverlayBrokerProtocol {
             headersJson = JSONObject(AssistantReplyEnvelope.headers)
                 .put("x-elizaos-client-id", "alpha-overlay")
                 .apply {
+                    if (replyChoice) put(AlphaIpcContract.REPLY_CHOICE_HEADER, "1")
                     if (calendarDelivery && clientMessageId != null && reviewedEmail == null) {
                         put("X-Alpha-Calendar-Completion", "1")
                         if (calendarOwner && !askBeforeActing && activeContext?.isSensitive != true &&

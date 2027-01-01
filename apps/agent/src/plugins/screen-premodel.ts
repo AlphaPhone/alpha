@@ -127,11 +127,31 @@ function validInboxScreen({ view, layer, text, controls, truncated }: ScreenDesc
 }
 
 function screenWords(text: string): string {
-  return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please )?)(?=(?:press|tap|click|fill) )/iu, "");
+  return text.replace(/^(?:please[ ,]+|(?:can|could|would) you (?:please[ ,]+)?)(?=(?:press|tap|click|fill|type|enter) )/iu, "");
+}
+
+const unsafeTypedValue = /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|[\p{Cc}\p{Zl}\p{Zp}"“”]| in(?:to)? |[.!?]$/iu;
+
+const typedFieldRequest = /^(?:type|enter) (.+?) in(?:to)? (?:the )?(.+?) field[.!?]*$/iu;
+
+function fieldRequest(text: string): boolean {
+  const words = screenWords(text);
+  return /^fill /iu.test(words) || typedFieldRequest.test(words);
+}
+
+function qualifiedFieldAllowed({ controls, view, layer, truncated }: ScreenDescription, target: ScreenControl): boolean {
+  if (truncated || view === "home") return false;
+  const owner = layer?.split("-", 1)[0];
+  if (layer && owner && owner !== view && (screenPanelTitles.get(owner)?.has(layer) || nativePanelTitles.get(owner)?.has(layer))) return false;
+  const run = screenControlRun(target, false);
+  if (run === "ControlNotRun") return false;
+  return run === "ControlNeedsReview" || !/^message$/iu.test(target.label)
+    || (view === "inbox" && controls.some((field) => field.role === "field" && field.label === "Subject" && !field.disabled));
 }
 
 /** Resolve field aliases and reviewed qualifiers against the current screen only. */
-function namedScreenRequest(request: string, { controls, view, layer, truncated }: ScreenDescription): string | undefined {
+function namedScreenRequest(request: string, screen: ScreenDescription): string | undefined {
+  const { controls, view, layer, truncated } = screen;
   if (view === "inbox") {
     const typed = /^(?:type|enter) (.+) (?:in|into) (?:the )?(to|cc|bcc)(?: field)?$/iu.exec(request);
     if (typed && controls.some((control) => control.role === "field" && inboxAddressControl(control))) {
@@ -158,7 +178,7 @@ function namedScreenRequest(request: string, { controls, view, layer, truncated 
   }
   const search = /^(?:tap|click|press)(?: on)? (?:the )?search (?:bar|field) and (?:type|enter) (.+)$/iu.exec(request)?.[1];
   if (search !== undefined) {
-    if (truncated || /(?:\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|send|type|enter|search|submit))\b|["\u201c\u201d]| (?:in|into) |[.!?]$)/iu.test(search)
+    if (truncated || unsafeTypedValue.test(search)
       || controls.some(({ role, label }) => role !== "field" && /^search (?:bar|field)$/iu.test(label))
       || controls.filter(({ role, label }) => role === "field" && /\bsearch\b/iu.test(label)).length !== 1) return undefined;
     return "Type " + search + " into the search field";
@@ -180,14 +200,7 @@ function namedScreenRequest(request: string, { controls, view, layer, truncated 
       || (other !== match && other.lead === lead && other.suffix === suffix))) return undefined;
     const command = "Fill " + target.label + " with " + request.slice(start);
     if (!suffix && lead === "fill ") return command;
-    if (truncated || view === "home") return undefined;
-    const owner = layer?.split("-", 1)[0];
-    if (layer && owner && owner !== view && (screenPanelTitles.get(owner)?.has(layer) || nativePanelTitles.get(owner)?.has(layer))) return undefined;
-    const run = screenControlRun(target, false);
-    if (run === "ControlNotRun") return undefined;
-    if (run !== "ControlNeedsReview" && /^message$/iu.test(target.label)
-      && (view !== "inbox" || !controls.some((field) => field.role === "field" && field.label === "Subject" && !field.disabled))) return undefined;
-    return command;
+    return qualifiedFieldAllowed(screen, target) ? command : undefined;
   }
   const press = /^(?:press|tap|click) ((.+) in ([a-z][a-z0-9-]*))$/iu.exec(request);
   if (!press || truncated || press[3]?.toLowerCase() !== view
@@ -224,14 +237,16 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const fill = literalScreenFill(controls, request);
   const named = press && !controls.some((control) => control.label.toLowerCase() === press.toLowerCase())
     ? /^(?:the )?(.+?) (button|tab)$/iu.exec(press) : undefined;
-  const typed = /^(?:type|enter) (.+?) (?:in|into) (?:the )?(.+?) field$/iu.exec(request);
+  const typed = typedFieldRequest.exec(request);
   const set = fill ? undefined : /^set (?:the )?(.+?) to (.+)$/iu.exec(request)
     ?? /^fill in (?:the )?(.+?) with (.+)$/iu.exec(request);
   const supplied = typed?.[1] ?? set?.[2];
   if (truncated && (named || supplied)) return undefined;
-  if (supplied && /(?:\b(?:then|instead|unless|without)\b|["\u201c\u201d]| (?:in|into) )/iu.test(supplied)) return undefined;
+  if (set && supplied && /(?:\b(?:then|instead|unless|without)\b|["\u201c\u201d]| (?:in|into) )/iu.test(supplied)) return undefined;
   const label = named?.[1] ?? press ?? fill?.label ?? typed?.[2] ?? set?.[1] ?? /^fill (.+?) with .+$/iu.exec(request)?.[1];
   if (label === undefined) return undefined;
+  if (typed && (!supplied || supplied.length > 4_000 || supplied !== supplied.trim() || unsafeTypedValue.test(supplied)
+    || label !== label.trim() || /[\p{Cc}\p{Zl}\p{Zp}"“”]| in(?:to)? /iu.test(label))) return withheldFill;
   const unavailable: UnavailableControl | undefined = /^set /iu.test(request)
     || /\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open))\b/iu.test(label)
     ? undefined : { type: "unavailable", action: press ? "screen_press" : "screen_fill", label };
@@ -239,11 +254,14 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   if (choice.kind !== "one" || screenControlRun(choice.control, false) === "ControlNotRun") return unavailable;
   const target = choice.control.label;
   const role = choice.control.role === "toggle" ? "button" : choice.control.role;
-  if (named && role !== named[2].toLowerCase()) return unavailable;
-  const pluralTab = named && choice.control.role === "tab" && target.toLowerCase() === label.toLowerCase() + "s";
+  const section = named?.[2].toLowerCase() === "tab" && (role === "tab" || nativeSectionButton(screen, choice.control));
+  if (named && role !== named[2].toLowerCase() && !section) return unavailable;
+  const pluralTab = section && target.toLowerCase() === label.toLowerCase() + "s";
   const uniqueSearch = typed && /^search$/iu.test(label) && /^search(?: |$)/iu.test(target)
     && controls.filter((c) => c.role === "field" && /\bsearch\b/iu.test(c.label)).length === 1;
   if (target.toLowerCase() !== label.toLowerCase() && !pluralTab && !uniqueSearch) return unavailable;
+  if (typed && (!qualifiedFieldAllowed(screen, choice.control) || controls.some((other) =>
+    other !== choice.control && other.role === "field" && other.label.toLowerCase() === target.toLowerCase()))) return withheldFill;
   if (press !== undefined) {
     if (controls.some((other) => other !== choice.control && other.role !== "field" && other.label.toLowerCase() === target.toLowerCase())) return unavailable;
     if (choice.control.answers || dedicatedPress.test(target)) return undefined;
@@ -569,7 +587,7 @@ async function screenTarget(
   const turn = deviceTurnFor(runtime, message);
   if (!turn || turn.message.content.inReplyTo || turn.message.content.attachments?.length || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
   const { observation, screen, voiceUi, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
-  if (observation?.sensitive === true && /^fill /iu.test(screenWords(request)) && /^fill /iu.test(screenWords(turn.ownerText))) {
+  if (observation?.sensitive === true && fieldRequest(request) && fieldRequest(turn.ownerText)) {
     return { ...withheldFill, turn };
   }
   const metadata = asRecord(turn.message.content.metadata);
@@ -1124,6 +1142,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-edit-event", "Edit event"],
     ["calendar-event-detail", "Event details"],
     ["calendar-month", "Month picker"],
+    ["calendar-reminder", "Reminder"],
     ["calendar-search", "Search events"],
     ["calendar-reminder-draft", "Calendar reminder draft"],
     ["calendar-reminder-discard", "Discard calendar draft?"],
@@ -1136,6 +1155,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["camera-video", "Camera video mode"],
   ])],
   ["clock", new Map([
+    ["clock-alarm-options", "Alarm options"],
     ["clock-alarms", "Alarms"],
     ["clock-edit-alarm", "Edit alarm"],
     ["clock-new-alarm", "New alarm"],
@@ -1178,6 +1198,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["maps", new Map([
     ["maps-main", "Maps"],
+    ["maps-search", "Search Maps"],
     ["maps-place-detail", "Place details"],
     ["maps-results", "Map search results"],
     ["maps-saved", "Saved places"],
@@ -1293,13 +1314,23 @@ const driveSections = new Set([
   "Home", "Home \u00b7 Suggested", "Home \u00b7 Activity", "Starred", "Shared", "Files", "Files \u00b7 My Drive", "Files \u00b7 Shared drives",
 ]);
 
-const nativeSectionTabs = new Map([
-  ["browser-bookmarks", "Bookmarks"], ["browser-history", "History"],
-  ["clock-alarms", "Alarms"], ["clock-timer", "Timers"], ["clock-timers", "Timers"],
-  ["clock-stopwatch", "Stopwatch"], ["clock-world", "World"],
-  ["phone-recents", "Recents"], ["phone-contacts", "Contacts"], ["phone-keypad", "Keypad"], ["phone-voicemail", "Voicemail"],
-  ["photos-all", "Library"], ["photos-albums", "Albums"], ["photos-videos", "Videos"],
+const nativeSectionTabs = new Map<string, ReadonlyMap<string, string>>([
+  ["browser", new Map([["browser-bookmarks", "Bookmarks"], ["browser-history", "History"]])],
+  ["clock", new Map([
+    ["clock-alarms", "Alarms"], ["clock-timer", "Timers"], ["clock-timers", "Timers"],
+    ["clock-stopwatch", "Stopwatch"], ["clock-world", "World"],
+  ])],
+  ["phone", new Map([
+    ["phone-recents", "Recents"], ["phone-contacts", "Contacts"], ["phone-keypad", "Keypad"], ["phone-voicemail", "Voicemail"],
+  ])],
+  ["photos", new Map([["photos-all", "Library"], ["photos-albums", "Albums"], ["photos-videos", "Videos"]])],
 ]);
+
+function nativeSectionButton({ view, layer, tab }: ScreenDescription, { role, label }: ScreenControl): boolean {
+  if (role !== "button" || view === "browser" || layer === undefined || tab !== undefined) return false;
+  const sections = nativeSectionTabs.get(view);
+  return sections?.has(layer) === true && [...sections.values()].includes(label);
+}
 
 function screenTitles(screen: ScreenDescription) {
   const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
@@ -1323,7 +1354,8 @@ function screenTitles(screen: ScreenDescription) {
 
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
-  "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions", "City options", "Clock options", "Sort and filter",
+  "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions",
+  "Alarm options", "City options", "Clock options", "Sort and filter",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {
@@ -1441,7 +1473,6 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   if (read === "menu") return { facts: [sharedScreenText(screen, true)], partial: screen.truncated };
   const { view, panel } = screenTitles(screen);
   const list = typeof read === "object" && read.kind === "list" ? read : undefined;
-  const clockTabs = list?.role === "tab" && screen.view === "clock" && /^clock-(?:alarms|timers?|stopwatch|world)$/u.test(screen.layer ?? "");
   const timerPresets = screen.view === "clock" && /^clock-timers?$/u.test(screen.layer ?? "");
   const requested = screen.controls.flatMap((control) => {
     const { role, label, disabled } = control;
@@ -1451,7 +1482,7 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
         if ((role !== "option" && role !== "button") || !durationLabel.test(label)) return [];
         if (list?.section && list.section !== (panel ?? screen.tab) && !(list.section === "Timers" && label.endsWith(" timer"))) return [];
       } else if (read.role !== undefined && role !== read.role) {
-        const nativeTab = clockTabs && role === "button" && /^(?:Alarms|Timers|Stopwatch|World)$/u.test(label);
+        const nativeTab = read.role === "tab" && nativeSectionButton(screen, control);
         const snooze = list?.role === "option" && panel === "Snooze duration" && role === "button" && durationLabel.test(label);
         const pressableChoice = read.role === "button" && read.kind !== "label" && !disabled && (role === "toggle"
           || ((role === "tab" || (role === "option" && !timerPresets)) && control.value !== "selected"));
@@ -1471,7 +1502,7 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   });
   if (read === "tab") {
     const [active, other] = screen.controls.filter(({ role, value }) => role === "tab" && value === "selected");
-    const sectionTab = screen.view === "drive" && screen.layer === "Drive" ? panel : nativeSectionTabs.get(screen.layer ?? "");
+    const sectionTab = screen.view === "drive" && screen.layer === "Drive" ? panel : nativeSectionTabs.get(screen.view)?.get(screen.layer ?? "");
     if (sectionTab && screen.tab !== undefined && screen.tab !== sectionTab) return { facts: [], partial: screen.truncated };
     if (!active && sectionTab && panel === screen.text
       && (shared === undefined || shared.split("\nvisible text:\n")[1]?.split("\n", 1)[0] === panel)) {

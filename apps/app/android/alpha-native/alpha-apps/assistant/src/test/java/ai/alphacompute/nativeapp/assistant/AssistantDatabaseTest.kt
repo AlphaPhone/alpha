@@ -187,6 +187,7 @@ class AssistantDatabaseTest {
     }
 
     // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
     @Test
     fun onlyAPersistedOwnerRequestFromThisVisitOptsIntoDirectCalendarHandoff() = runBlocking {
         val owner = session('8', 14)
@@ -201,6 +202,7 @@ class AssistantDatabaseTest {
                 store.submitPrompt(explicit) { source }
                 assertEquals(count + 1, api.sent.size)
                 val headers = JSONObject(api.sent.last().headersJson)
+                assertFalse(headers.has("X-Alpha-Reply-Choice"))
                 assertEquals("1", headers.getString("X-Alpha-Calendar-Completion"))
                 assertEquals(if (direct) "1" else null, headers.opt("X-Alpha-Calendar-Owner"))
             }
@@ -230,8 +232,27 @@ class AssistantDatabaseTest {
             store.editComposer("With earlier turns", visit)
             send(false)
             assertTrue(JSONObject(requireNotNull(api.sent.last().bodyJson)).getString("text").startsWith("Earlier in this chat:"))
+            api.terminal = { frame ->
+                val text = "Pick one\n[CHOICE:maps-share id=c7]\nSend now=Share\nSkip=No\n[/CHOICE]"
+                BrokerResponseFrame(frame.callId, 200, JSONObject().put("text", text).toString())
+            }
             store.editComposer("A fresh question", visit)
             send(true)
+            api.terminal = null
+            val shown = store.uiState.value
+            store.answerQuestion(shown, shown.visibleTurns.last(), "maps-share/c7", 1)
+            val answer = api.sent.last()
+            val headers = JSONObject(answer.headersJson)
+            assertEquals("1", headers.getString("X-Alpha-Reply-Choice"))
+            assertFalse(headers.has("X-Alpha-Calendar-Completion"))
+            assertFalse(headers.has("X-Alpha-Calendar-Owner"))
+            val body = JSONObject(requireNotNull(answer.bodyJson))
+            assertEquals("Skip", body.getString("text"))
+            assertTrue(body.getJSONObject("metadata").getBoolean("askBeforeActing"))
+            assertFalse(body.has("images"))
+            store.editComposer("Skip", visit)
+            send(true)
+            assertFalse(JSONObject(requireNotNull(api.sent.last().bodyJson)).getJSONObject("metadata").optBoolean("askBeforeActing"))
         }
         val temporary = AssistantStore(transport)
         temporary.editComposer("No durable store", visit)

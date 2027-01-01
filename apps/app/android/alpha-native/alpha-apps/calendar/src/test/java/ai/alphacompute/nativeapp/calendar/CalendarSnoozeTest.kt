@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.calendar
 import ai.alphacompute.nativeapp.common.ipc.CalendarReminderRequest
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
@@ -63,9 +64,11 @@ class CalendarSnoozeTest {
         assertFalse(store.snoozeReminder(first))
         assertFalse(store.snoozeReminder(shown))
         assertFalse(store.closeReminder(shown))
-        val frame = CalendarScreenFrame(shown, day, emptySet(), setOf(CLOSE_REMINDER_LABEL, "Snooze reminder 10 minutes"))
-        val controls = ScreenActions<Any, CalendarScreenFrame> { store.calendarScreenSurface(it) { null } }
-        assertNull(controls.offer(this, frame))
+        fun detailFrame(vararg labels: String) = CalendarScreenFrame(shown, day, emptySet(), setOf(CLOSE_REMINDER_LABEL, *labels))
+        val controls = ScreenActions<Any, CalendarScreenFrame> { current ->
+            store.calendarScreenSurface(current) { matches -> true.takeIf { matches(detailFrame()) } }
+        }
+        assertNull(controls.offer(this, detailFrame("Snooze reminder 10 minutes")))
         assertTrue(CalendarContextBuilder.fromState(shown, zone).sensitive)
         owner.rows = listOf(sibling, next)
         receipt.complete(true)
@@ -76,6 +79,16 @@ class CalendarSnoozeTest {
         assertEquals("Snoozed", next.status(day, 1436, zone))
         assertEquals(item.dueAt(zone), next.dueAt(zone))
         assertEquals("Snooze saved for 10 minutes.", shown.statusBanner)
+        assertEquals(CLOSE_REMINDER_LABEL, requireNotNull(controls.offer(this, detailFrame())).targets.single().label)
+        val banner = detailFrame(DISMISS_CALENDAR_STATUS_LABEL, "Snooze reminder 10 minutes")
+        val offer = requireNotNull(controls.offer(this, banner))
+        assertEquals(listOf(CLOSE_REMINDER_LABEL, DISMISS_CALENDAR_STATUS_LABEL), offer.targets.map { it.label })
+        assertFalse(offer.toString().contains(item.title))
+        val dismiss = offer.targets.last()
+        assertEquals(true, controls.perform(this, banner, dismiss.id, ScreenInput.Press))
+        assertNull(shown.statusBanner)
+        assertSame(next, shown.selectedReminder)
+        assertEquals(false, controls.perform(this, banner, dismiss.id, ScreenInput.Press))
         assertFalse(store.snoozeReminder(first))
         assertEquals(1, requests.size)
     }

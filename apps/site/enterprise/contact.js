@@ -22,14 +22,16 @@ export function setupContact(currentFocus){
     note.textContent='This form sends an email to the Alpha team.';
   }
   const initial=label.textContent;
-  globalThis.document.querySelectorAll('.contact').forEach(button=>button.onclick=()=>{
+  const invite=()=>{
     data.close();
     if(!custom)form.elements.focus.value=currentFocus();
     form.hidden=false;
     status.textContent='';
     status.className='';
     dialog.showModal();
-  });
+  };
+  globalThis.document.querySelectorAll('.contact').forEach(button=>button.onclick=invite);
+  if(globalThis.location.hash==='#contact')invite();
   form.onsubmit=async e=>{
     e.preventDefault();
     if(submit.disabled)return;

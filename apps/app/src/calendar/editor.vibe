@@ -286,17 +286,21 @@ export effect function takeSaved(fields: Fields): boolean!!(Editor.Machine | Key
 
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "The form's edits always build on the revision of the event as last read"
 /** Open the form: a new event blank on `day`, or `row` as last read; a draft set aside is offered back as it was, never replaced unseen. */
-export effect function startForm(edit: Event, day: number, row?: Row, hour?: number) {
+export effect function startForm(edit: Event, day: number, row?: Row, hour?: number, current?: (state: Editor.Editor) => boolean) {
   const editor = try Editor.Machine
   const state = try editor.get()
   const gate = try OwnerReady
-  if (gate.confirmed.get() !== state.owner || !Editor.enabled(state, edit)) return
+  const matches = (s: Editor.Editor) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner && (current === undefined || current(s))
+  if (!matches(state) || !Editor.enabled(state, edit)) return false
   if (state.banner !== "Available") {
     const fields: Fields = row === undefined ? blank(day, try (try Time).latest(), hour) : rowFields(row)
-    try ignore(keep(fields, state.owner, undefined, state))
+    const check = current === undefined ? undefined : effect { return matches(try editor.get()) }
+    const stored = try keep(fields, state.owner, check, state)
+    if (current !== undefined && !stored) return false
   }
-  const opened = try contained(editor.send(edit, (s) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner), "opening the form")
-  if (opened && edit.type === "newEvent" && View.asksAtNewEvent(try (try View.Machine).get())) try askForPhone()
+  const opened = try contained(editor.send(edit, matches), "opening the form")
+  if (current === undefined && opened && edit.type === "newEvent" && View.asksAtNewEvent(try (try View.Machine).get())) try askForPhone()
+  return opened
 }
 
 // spec/app/calendar/index.md, "Calendar asks for the phone's calendar only while it lacks it, and only once"

@@ -14,6 +14,7 @@ export interface SeenControl {
 /** What the view in front draws: the chosen tab, the layer in front of the view, its first heading, its labeled controls in screen order and its visible text, and whether reading stopped before the end of a very large page. */
 export interface SeenScreen {
   readonly root?: Element;
+  readonly panel?: { readonly element: Element; readonly visit: number };
   readonly tab?: string;
   readonly layer?: string;
   readonly panelTitle?: string;
@@ -659,6 +660,13 @@ function mapsCreditsScreen(holder: Element): SeenScreen {
   return { root: holder, layer: mapsCreditsLayer, controls, text: "Map credits" };
 }
 
+type ScreenRoot = Pick<SeenScreen, "root" | "panel">;
+
+/** A backdrop can keep the same dismissal control while its panel closes or changes. @throws {never} */
+export function sameScreenRoot(one: ScreenRoot, other: ScreenRoot): boolean {
+  return one.root === other.root && one.panel?.element === other.panel?.element && one.panel?.visit === other.panel?.visit;
+}
+
 /** What the view in front of `doc` draws now, or nothing while no page is mounted or the view is withheld: no control and no text while a withheld layer, such as a review, stands in front or the page lies covered with no layer over it. @throws {never} */
 export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
@@ -680,6 +688,12 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const credits = front === undefined ? page.querySelector(`[data-alpha-suite-layer="${mapsCreditsLayer}"]`) : null;
   if (credits !== null) return mapsCreditsScreen(credits);
   const root = front?.parentElement?.hasAttribute("data-screen-backdrop") ? front.parentElement : front ?? page;
+  let panel: SeenScreen["panel"];
+  if (front !== undefined && front !== root) {
+    const visit = layerVisit(front);
+    if (visit === undefined) return { controls: [], text: "" };
+    panel = { element: front, visit };
+  }
   const asks = front !== undefined && front.hasAttribute("data-screen-asks");
   const rawControls: SeenControl[] = [];
   const reading: Reading = { controls: rawControls, asks, lines: [], line: "", textLeft: elementsMost, controlsOnlyLeft: elementsMost };
@@ -691,6 +705,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const panelTitle = front === undefined ? undefined : layerName(front, surface);
   return {
     root,
+    ...(panel && { panel }),
     ...(tab === undefined ? {} : { tab }),
     ...(panelTitle === undefined ? {} : { layer: panelTitle, panelTitle }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
