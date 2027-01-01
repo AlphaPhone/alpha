@@ -1109,6 +1109,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["camera-video", "Camera video mode"],
   ])],
   ["clock", new Map([
+    ["clock-alarm-options", "Alarm options"],
     ["clock-alarms", "Alarms"],
     ["clock-edit-alarm", "Edit alarm"],
     ["clock-new-alarm", "New alarm"],
@@ -1296,7 +1297,8 @@ function screenTitles(screen: ScreenDescription) {
 
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
-  "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions", "City options", "Clock options", "Sort and filter",
+  "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions",
+  "Alarm options", "City options", "Clock options", "Sort and filter",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {

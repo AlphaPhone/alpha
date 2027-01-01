@@ -980,14 +980,32 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   const label = phone.getByRole("textbox", { name: "Alarm label" });
   const offered = await ask("What controls are visible");
   expect(offered).toContain("Edit alarm in row 2");
+  expect(offered).toContain("Alarm options in row 2");
   expect(offered).not.toMatch(/Wake up|Morning brief|Take vitamins|\d:\d\d|al-\d|Toggle|Delete/);
   const viewport = { width: 375, height: 812 };
   await page.setViewportSize({ ...viewport, height: 380 });
-  expect(await ask("What controls are visible")).not.toContain("Edit alarm in row 3");
+  expect(await ask("What controls are visible")).not.toMatch(/(?:Edit alarm|Alarm options) in row 3/);
   await phone.getByRole("button", { name: /Take vitamins/ }).evaluate(row => row.scrollIntoView({ block: "start" }));
-  expect(await ask("What controls are visible")).toContain("Edit alarm in row 3");
+  const scrolled = await ask("What controls are visible");
+  expect(scrolled).toContain("Edit alarm in row 3");
+  expect(scrolled).toContain("Alarm options in row 3");
   await page.setViewportSize(viewport);
+  await submit("Press Alarm options in row 2");
+  await receipt("Alarm options in row 2");
+  expect(await ask("Which menu is open?")).toContain("Alarm options is open.");
+  expect((await ask("What controls are visible")).trim()).toMatch(/^Alarm options\s+Edit$/);
+  for (const hidden of ["Edit alarm in row 2", "Alarm options in row 1", "New alarm", "Delete"]) {
+    expect(await ask("Press " + hidden)).toContain("couldn’t find");
+  }
+  await submit("Press Edit");
+  expect(await label.inputValue()).toBe("Morning brief");
+  await receipt("Edit");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
   await menu.nth(1).click();
+  const toggle = phone.getByRole("switch", { name: "Toggle Morning brief" });
+  await toggle.click();
+  await toggle.click();
+  expect(await ask("Press Edit")).toContain("can’t use this screen");
   expect(await ask("Press Edit alarm in row 2")).toContain("can’t use this screen");
   expect(await label.count()).toBe(0);
   await menu.nth(1).click();
@@ -1001,6 +1019,12 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   }
   await page.clock.fastForward(5000);
   expect(await ask("Press Edit alarm in row 2")).toContain("couldn’t find");
+  expect(await ask("Press Alarm options in row 2")).toContain("couldn’t find");
+  await submit("Press Alarm options");
+  await receipt("Alarm options");
+  await submit("Press Edit");
+  expect(await label.inputValue()).toBe("Morning brief");
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
   await submit("Press Edit alarm");
   expect(await label.inputValue()).toBe("Morning brief");
   await phone.getByRole("button", { name: "Cancel", exact: true }).click();

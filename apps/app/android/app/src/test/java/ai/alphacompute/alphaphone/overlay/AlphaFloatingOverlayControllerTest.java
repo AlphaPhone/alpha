@@ -3182,6 +3182,19 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("Edit alarm in row 64", row.getString("label"));
         assertEquals("button", row.getString("role"));
         assertEquals(2, row.length());
+        var rowOptions = AlphaNativeScreen.Offer.parse(clock, List.of(second, last,
+            nativeAction("clock", "clock-alarms", "button", "Alarm options in row 2")), 1);
+        var alarmMenu = AlphaNativeScreen.Offer.parse(clock, List.of(
+            nativeAction("clock", "clock-alarm-options", "button", "Edit")), 2);
+        assertEquals("Alarm options", AlphaNativeScreen.metadata(alarmMenu, null, null, 0L).getJSONObject("screen").getString("text"));
+        var pressOptions = AlphaOverlayChatClient.namedPhoneUse("Press Alarm options in row 2");
+        var pressEdit = AlphaOverlayChatClient.namedPhoneUse("Press Edit");
+        var command = new JSONObject().put("lease", edit.getString("lease")).put("role", "button");
+        assertNotNull(rowOptions.measured(AlphaNativeScreen.Operation.parse(command.put("label", pressOptions.label()))));
+        assertNull(rowOptions.measured(AlphaNativeScreen.Operation.parse(command.put("label", "Alarm options in row 64"))));
+        assertNotNull(alarmMenu.measured(AlphaNativeScreen.Operation.parse(command.put("label", pressEdit.label()))));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(second,
+            nativeAction("clock", "clock-alarm-options", "button", "Edit")), 2));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(single, second), 1));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(second, single), 1));
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-world", "button", "Edit alarm")), 1));
