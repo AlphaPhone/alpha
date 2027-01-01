@@ -343,6 +343,7 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
         List<String> seenPaths = new CopyOnWriteArrayList<>();
         AtomicReference<JSONObject> seenStreamBody = new AtomicReference<>();
         AtomicReference<JSONObject> seenUnaryBody = new AtomicReference<>();
+        AtomicReference<JSONObject> seenUnaryHeaders = new AtomicReference<>();
         CountDownLatch drivePrepareHit = new CountDownLatch(1);
         AtomicReference<String> currentOwnerForList = new AtomicReference<>("owner-unary-drive-1");
 
@@ -402,6 +403,7 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
                         }
                         if (routePath.endsWith("/messages")) {
                             seenUnaryBody.set(new JSONObject(rawBody));
+                            seenUnaryHeaders.set(payload.optJSONObject("headers"));
                             return responseLine(id, 200, new JSONObject().put("fullText", "Unary reply after switch.").toString());
                         }
                         return responseLine(id, 200, "{}");
@@ -467,6 +469,43 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
             assertNotNull(seenStreamBody.get());
             assertFalse(seenStreamBody.get().getJSONObject("metadata").optString("driveReviewTurn", "").isBlank());
             assertTrue(drivePrepareHit.await(5, TimeUnit.SECONDS));
+
+            // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+            CountDownLatch answered = new CountDownLatch(1);
+            JSONObject choiceHeaders = new JSONObject().put("X-Alpha-Reply-Choice", "1")
+                .put("X-Alpha-Owner-Scope", liveSession.get().ownerScope()).put("X-Alpha-Owner-Epoch", "1")
+                .put("x-elizaos-client-id", "alpha-overlay");
+            JSONObject choice = new JSONObject().put("text", "Skip").put("images", new JSONArray().put("old screenshot"))
+                .put("metadata", new JSONObject().put("contextLabel", "Private page").put("askBeforeActing", false));
+            service.executeRequestForPackageForTest(
+                assistantPkg, owner, "call-choice", "POST", "/api/conversations/" + CONV_ID + "/messages",
+                choice.toString().getBytes(StandardCharsets.UTF_8), choiceHeaders.toString(),
+                new IAlphaRequestCallback.Stub() {
+                    @Override public void onResponse(String callId, int status, byte[] body, ParcelFileDescriptor fd) {
+                        replyStatus.set(status);
+                        answered.countDown();
+                    }
+                    @Override public void onError(String callId, String code, String message) {
+                        replyStatus.set(null);
+                        answered.countDown();
+                    }
+                }
+            );
+            assertTrue(answered.await(5, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(200), replyStatus.get());
+            JSONObject answer = seenUnaryBody.getAndSet(null);
+            assertNotNull(answer);
+            assertEquals("Skip", answer.getString("text"));
+            assertFalse(answer.has("images"));
+            JSONObject metadata = answer.getJSONObject("metadata");
+            assertTrue(metadata.getBoolean("askBeforeActing"));
+            assertFalse(metadata.has("contextLabel"));
+            assertFalse(metadata.has("voiceUi"));
+            assertFalse(metadata.has("driveReviewTurn"));
+            assertEquals("applied", seenUnaryHeaders.get().getString("x-eliza-device-cut-off-effect"));
+            assertFalse(seenUnaryHeaders.get().has("x-elizaos-client-id"));
+            assertFalse(seenUnaryHeaders.get().has("x-eliza-device-key"));
+            assertFalse(seenUnaryHeaders.get().has("x-alpha-reply-choice"));
 
             // After owner switch, owner-2's GET /api/conversations does not contain owner-1's CONV_ID:
             // must stay unary and must NOT attach driveReviewTurn.

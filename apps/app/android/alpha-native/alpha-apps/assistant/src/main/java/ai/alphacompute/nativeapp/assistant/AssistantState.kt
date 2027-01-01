@@ -1243,12 +1243,13 @@ class AssistantStore(
         val question = turn.replyContent().choices.singleOrNull { it.name == name } ?: return
         val option = question.options.getOrNull(index) ?: return
         questions.take(session, name) ?: return
-        submitPrompt(explicitPrompt = option.value)
+        submitPrompt(explicitPrompt = option.value, replyChoice = true)
     }
 
     suspend fun submitPrompt(
         explicitPrompt: String? = null,
         fromVoice: Boolean = false,
+        replyChoice: Boolean = false,
         ownerVisit: () -> Any? = { null },
     ) {
         val currentState = currentScreenState() ?: return
@@ -1430,6 +1431,7 @@ class AssistantStore(
                 prompt = quotedPrompt,
                 threadId = threadId,
                 images = pendingScreenshots.map { it.toWireImage() },
+                replyChoice = replyChoice,
                 calendarRequest = { conversation ->
                     if (isCurrent() && sendingSession != null) runCatching {
                         durable?.storedRequest(sendingSession, threadId, conversation, userTurn)?.let {

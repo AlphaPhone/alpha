@@ -42,6 +42,7 @@ public final class AlphaIpcContract {
     public static final String PERMISSION_AGENT_IPC = "ai.alphacompute.permission.AGENT_IPC";
 
     public static final String ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER";
+    public static final String REPLY_CHOICE_HEADER = "X-Alpha-Reply-Choice";
     public static final String ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER";
     public static final String ACTION_CONTEXT_REGISTRY = "ai.alphacompute.ipc.ACTION_CONTEXT_REGISTRY";
 

@@ -712,6 +712,7 @@ interface AlphaAgentTransport : ResidentConnection {
         images: List<ChatImageAttachment>,
         attachments: List<String> = emptyList(),
         route: ConversationRoute = ConversationRoute.Latest,
+        replyChoice: Boolean = false,
         calendarRequest: (String) -> CalendarSubmission? = { null },
         admitDestination: (String?) -> Boolean = { true },
     ): AssistantAgentReply {
@@ -923,6 +924,7 @@ class ResilientAlphaAgentTransport(
         images: List<ChatImageAttachment>,
         attachments: List<String>,
         route: ConversationRoute,
+        replyChoice: Boolean,
         calendarRequest: (String) -> CalendarSubmission?,
         admitDestination: (String?) -> Boolean,
     ): AssistantAgentReply {
@@ -932,8 +934,9 @@ class ResilientAlphaAgentTransport(
             ownerSession === ResidentSession.unavailable -> probe
             else -> throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
         }
+        require(!replyChoice || (images.isEmpty() && attachments.isEmpty()))
         val call = chatTurns.start()
-        val askBeforeActing = askBeforeActingProvider()
+        val askBeforeActing = replyChoice || askBeforeActingProvider()
         val convId = when (route) {
             ConversationRoute.Latest -> resolveConversationId(sender, admitDestination)
             is ConversationRoute.New -> createConversation(sender)
@@ -941,17 +944,19 @@ class ResilientAlphaAgentTransport(
         } ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
         if (!admitDestination(convId)) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
         cachedConversation = session to convId
-        val history = (route as? ConversationRoute.New)?.earlierTurns.orEmpty()
+        val history = if (replyChoice) "" else (route as? ConversationRoute.New)?.earlierTurns.orEmpty()
         val wirePrompt = if (history.isBlank()) prompt else "Earlier in this chat:\n$history\n\n$prompt"
         val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
-        val calendar = if (session != null && session === ownerSession.value) calendarRequest(convId) else null
+        val calendar = if (!replyChoice && session != null && session === ownerSession.value) calendarRequest(convId) else null
         val clientMessageId = calendar?.clientMessageId
         val frame = BrokerRequestFrame(
             callId = call(),
             method = "POST",
             path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
-            headersJson = if (calendar == null) AssistantReplyEnvelope.headers else {
-                JSONObject(AssistantReplyEnvelope.headers).apply {
+            headersJson = when {
+                replyChoice -> JSONObject(AssistantReplyEnvelope.headers).put(AlphaIpcContract.REPLY_CHOICE_HEADER, "1").toString()
+                calendar == null -> AssistantReplyEnvelope.headers
+                else -> JSONObject(AssistantReplyEnvelope.headers).apply {
                     put("X-Alpha-Calendar-Completion", "1")
                     if (calendar.ownerInput && !askBeforeActing && history.isBlank() && attachments.isEmpty() && images.isEmpty()) {
                         put("X-Alpha-Calendar-Owner", "1")

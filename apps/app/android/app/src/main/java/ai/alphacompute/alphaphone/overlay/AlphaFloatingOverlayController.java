@@ -9548,6 +9548,11 @@ public final class AlphaFloatingOverlayController implements
         updateComposerActionButton();
         updatePillAppearance();
         scrollToLatestMessage();
+        if (answer != null) {
+            chatClient.sendChoice(text, sent.owner());
+            updateSheetComposerMode();
+            return;
+        }
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
         BooleanSupplier permitted = currentAssistConsent(visit);
         AlphaOverlayChatClient.NotesReader notes = visit == null ? null : (current, reply) ->
