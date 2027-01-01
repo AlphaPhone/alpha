@@ -406,7 +406,7 @@ function observed(
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
   const screen = nativeScreen === undefined
     ? screenShown(view, context.revision, sensitive, told, reviewWaits, ownerWords)
-    : nativeScreenShown(nativeScreen, view, context.revision, sensitive, told)
+    : nativeScreenShown(nativeScreen, view, context.revision, sensitive, told, ownerWords)
   const encoded = encodeTurnContext({
     observation: {
       view, revision: context.revision, sensitive, timeZone,

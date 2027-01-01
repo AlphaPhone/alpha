@@ -803,6 +803,12 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   const privateDescription = () => JSON.stringify([offer(), seeScreen(document)?.text, seeScreen(document)?.controls.map(({ control }) => control)]);
   for (const value of privateValues) expect(privateDescription()).not.toContain(value);
 
+  await press("Tomorrow");
+  expect(id(firstPosition)).toBeUndefined();
+  expect(id(secondPosition)).toBeUndefined();
+  for (const value of privateValues) expect(privateDescription()).not.toContain(value);
+  await press("Tomorrow");
+  await expect.poll(() => id(firstPosition)).toBeDefined();
   const beforeDue = id(firstPosition) ?? "";
   await later(alpha, 120_000);
   const overdue = page.getByRole("region", { name: "Overdue", exact: true });

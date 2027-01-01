@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -97,6 +98,7 @@ final class AlphaNativeScreen {
     private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final Set<Control> NOTE_PIN_ACTIONS = withButtons(Set.of(), "Pin note", "Unpin note");
+    private static final Set<Control> NOTE_EDITOR_EXITS = withButtons(Set.of(), "Back", "Done");
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
     private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
     private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
@@ -304,7 +306,7 @@ final class AlphaNativeScreen {
             if (NATIVE_CLOCK.equals(activity)) {
                 if (clockAlarmDraft(layer)) return CLOCK_ALARM_DRAFT.size() - 1;
                 return switch (layer) {
-                    case "clock-alarms" -> AlphaIpcContract.MAX_SCREEN_CONTROLS;
+                    case "clock-alarms", "clock-world", "clock-add-city" -> AlphaIpcContract.MAX_SCREEN_CONTROLS;
                     case "clock-timer" -> SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT;
                     default -> 16;
                 };
@@ -312,6 +314,7 @@ final class AlphaNativeScreen {
             if (layers.containsKey(layer)) {
                 switch (layer) {
                     case "photos-all", "photos-videos", "photos-albums", "photos-album",
+                        "calendar-day", "calendar-agenda", "calendar-search", WORKFLOWS_LIST,
                         NATIVE_PHONE_CONTACTS, NATIVE_PHONE_RECENTS, NATIVE_MESSAGES_LIST,
                         "maps-main", MAPS_PANE, MAPS_SAVED -> { return AlphaIpcContract.MAX_SCREEN_CONTROLS; }
                 }
@@ -354,6 +357,10 @@ final class AlphaNativeScreen {
     sealed interface AssistantCommand {
         Set<String> layers();
         Control control();
+
+        default boolean readsControls() {
+            return this == AssistantNavigation.READ;
+        }
 
         default boolean appOnly() {
             return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
@@ -569,9 +576,8 @@ final class AlphaNativeScreen {
                 Map.entry(NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis"))),
                 Map.entry(NATIVE_NOTE_RECORDING, withButtons(Set.of(), "Pause", "Resume")),
                 Map.entry(NATIVE_NOTE_KEEP, Set.of(new Control("button", "Keep"))),
-                Map.entry("notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
-                    new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
-                    new Control("button", "Add checklist"), new Control("button", "List item"))))),
+                Map.entry("notes-editor", withButtons(withField(withField(NOTE_EDITOR_EXITS, "Title"), "Note"),
+                    "More options", MOVE_TO_FOLDER, "Add checklist", "List item")))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
                 NATIVE_PHONE_RECENTS, withButtons(PHONE_LIST, "Contact", "Save"),
@@ -605,7 +611,7 @@ final class AlphaNativeScreen {
                 new Control("button", "Close search"), new Control("field", "Search events")),
             CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
             CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
-            "calendar-reminder", Set.of(new Control("button", "Back to calendar")),
+            "calendar-reminder", Set.of(CALENDAR_DISMISS, new Control("button", "Back to calendar")),
             "calendar-event-detail", withButtons(Set.of(CALENDAR_DISMISS), "Close event", "Edit event"))),
         new App(NATIVE_CLOCK, "Clock", Map.ofEntries(
             Map.entry("clock-alarms", withButtons(CLOCK_TABS, "New alarm")),
@@ -878,7 +884,8 @@ final class AlphaNativeScreen {
 
     private static boolean requiresNativeReview(App app, String layer, Control control) {
         if (NATIVE_NOTES.equals(app.activity().getPackageName())) {
-            return NATIVE_NOTES_FOLDER.equals(layer) || (NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control));
+            return NATIVE_NOTES_FOLDER.equals(layer) || (NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control))
+                || ("notes-editor".equals(layer) && NOTE_EDITOR_EXITS.contains(control));
         }
         if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer) || MAPS_RECENTER.equals(control);
         if (NATIVE_CAMERA.equals(app.activity())) {
@@ -1551,7 +1558,7 @@ final class AlphaNativeScreen {
             }
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
-                if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
+                if ("Add checklist".equals(control.label())) return "destructive";
                 if (!"More options".equals(control.label()) && !MOVE_TO_FOLDER.equals(control.label())) return "outward";
             }
             return "notes-list".equals(layer) && "New note".equals(control.label()) ? "outward" : null;
@@ -1742,6 +1749,9 @@ final class AlphaNativeScreen {
                 return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
+                if ("notes".equals(app) && "notes-editor".equals(layer) && NOTE_EDITOR_EXITS.contains(control)) {
+                    return "Notes\n\nClosing the editor can save changes or remove a blank note.";
+                }
                 if ("notes".equals(app) && NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control)) {
                     return "Pin note".equals(control.label())
                         ? "Notes\n\nThis pins the open note and saves the change. An empty note gets a default title."
@@ -2270,7 +2280,8 @@ final class AlphaNativeScreen {
         });
     }
 
-    void localAssistantControl(AssistantCommand command, ScreenRead read, BooleanSupplier live, Consumer<String> reply) {
+    void localAssistantControl(AssistantCommand command, ScreenRead read, BooleanSupplier live, BiConsumer<String, BooleanSupplier> answer) {
+        Consumer<String> reply = text -> answer.accept(text, null);
         Target target = foreground;
         if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant() || readBusy()) {
             reply.accept(ASSISTANT_UNSEEN);
@@ -2283,8 +2294,11 @@ final class AlphaNativeScreen {
                 reply.accept(ASSISTANT_UNSEEN);
                 return;
             }
-            if (command == AssistantNavigation.READ) {
-                reply.accept(offer.localAssistantSummary(read));
+            if (command.readsControls()) {
+                long generation = foregroundGeneration;
+                long expires = SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS;
+                answer.accept(offer.localAssistantSummary(read), () -> generation == foregroundGeneration
+                    && SystemClock.elapsedRealtime() < expires && live.getAsBoolean() && current(target));
                 return;
             }
             OfferedAction action = command.layers().contains(offer.layer()) ? offer.actions().get(command.control()) : null;

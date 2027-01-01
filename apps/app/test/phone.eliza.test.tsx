@@ -23,6 +23,8 @@ it('Fills the current native contact draft through Core (spec/app/assistant/cont
   const prompt = `Fill ${label} with ${value}`;
   const operation = { type: "screen_fill", label, value } satisfies DeviceOperation;
   let draftLabel = previousLabel;
+  const recentsLease = crypto.randomUUID();
+  let currentLease = lease;
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   const actions: unknown[] = [];
   const replies: { id: string; kind: string; text?: string }[] = [];
@@ -33,18 +35,22 @@ it('Fills the current native contact draft through Core (spec/app/assistant/cont
       sendEvent = emit;
       return {
         ready: () => Promise.resolve(undefined),
-        current: ({ lease: asked }: { lease: string }) => Promise.resolve({ current: asked === lease }),
+        current: ({ lease: asked }: { lease: string }) => Promise.resolve({ current: asked === currentLease }),
         review: () => Promise.resolve({ approved: false }),
         reply: (entry: { id: string; kind: string; text?: string }) => Promise.resolve(void replies.push(entry)),
       };
     },
     AlphaOverlayHost: () => ({
-      getNativeScreen: () => Promise.resolve({ screen: {
+      getNativeScreen: () => Promise.resolve({ screen: currentLease === recentsLease ? {
+        view: "phone", layer: "phone-recents", revision: 2, lease: recentsLease, actionable: [0],
+        controls: [{ role: "button", label: "Keypad" }],
+      } : {
         view: "phone", layer: "phone-new-contact", revision: 1, lease, actionable: [0],
         controls: [{ role: "field", label }],
       } }),
       performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => {
         actions.push(asked);
+        if (currentLease === recentsLease) return Promise.resolve({ applied: asked.lease === recentsLease && asked.role === "button" && asked.label === "Keypad" });
         if (asked.lease !== lease || asked.role !== "field" || asked.label !== label || asked.value === undefined) return Promise.resolve({ applied: false });
         draftLabel = asked.value;
         return Promise.resolve({ applied: true });
@@ -64,6 +70,15 @@ it('Fills the current native contact draft through Core (spec/app/assistant/cont
     const turn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(prompt));
     expect(turn?.asked).toContain("phone-new-contact");
     expect(turn?.asked).not.toContain(previousLabel);
+    currentLease = recentsLease;
+    const tap = "Tap the Keypad tab";
+    await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation: { type: "screen_press", label: "Keypad" } } }, tap);
+    await mine.script({ kind: "text", parts: ["[answer] Opening the keypad."] }, tap);
+    sendEvent?.("turn", { id: "keypad", text: tap, conversation });
+    const pressed = () => replies.find(({ id, kind }) => id === "keypad" && kind !== "preview");
+    await onScreen(() => expect(pressed()).toBeDefined(), 60_000);
+    expect(pressed()).toEqual({ id: "keypad", kind: "finished", text: "Done." });
+    expect(actions).toEqual([{ lease, role: "field", label, value }, { lease: recentsLease, role: "button", label: "Keypad" }]);
   } finally {
     unplug();
   }

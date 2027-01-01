@@ -192,7 +192,10 @@ public final class NativeAppScreensTest {
             assertFalse(control.has("value"));
             if ("Rename".equals(control.getString("label"))) assertEquals("destructive", control.getString("consequence"));
         }
-        for (String action : List.of("Share", "Delete", "Rename", "Open folder in position 1", "Select report.pdf")) {
+        var preview = screen(parse("files", "files-info", button("Close"), button("Preview"), button("Rename")));
+        assertFalse(preview.getJSONArray("controls").getJSONObject(1).has("consequence"));
+        assertNull(parse("files", "files-info", field("Preview")));
+        for (String action : List.of("Share", "Delete", "Rename", "Preview", "Open folder in position 1", "Select report.pdf")) {
             assertNull(parse("files", "files-selection", cancel, button(action)));
         }
     }
@@ -441,7 +444,10 @@ public final class NativeAppScreensTest {
         // spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities"
         var firstCity = button("City options in position 1");
         var lastCity = button("City options in position 24");
-        var cities = parse("clock", "clock-world", button("World"), firstCity, lastCity);
+        var pinned = new ArrayList<Control>();
+        pinned.add(button("World"));
+        for (int i = 1; i <= 24; i++) pinned.add(button("City options in position " + i));
+        var cities = parse("clock", "clock-world", pinned.toArray(Control[]::new));
         assertNotNull(cities);
         var openCity = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
             .put("role", "button").put("label", lastCity.label());
@@ -645,6 +651,16 @@ public final class NativeAppScreensTest {
     }
 
     @Test public void ownerCanReviewDiscardAndMailboxChangesButSearchDoesNotNeedReview() throws Exception {
+        var exits = screen(parse("notes", "notes-editor", button("Back"), button("Done"))).getJSONArray("controls");
+        for (int index = 0; index < exits.length(); index++) {
+            var exit = exits.getJSONObject(index);
+            assertEquals("destructive", exit.getString("consequence"));
+            assertTrue(checkReview("notes-editor", button(exit.getString("label"))).contains("blank note"));
+        }
+        assertFalse(screen(parse("notes", "notes-selection", button("Done"))).getJSONArray("controls").getJSONObject(0).has("consequence"));
+        var reminder = screen(parse("calendar", "calendar-reminder", button("Back to calendar"), button("Dismiss")));
+        assertFalse(reminder.getJSONArray("controls").getJSONObject(1).has("consequence"));
+        assertNull(parse("calendar", "calendar-reminder", button("Back to calendar"), button("Snooze reminder 10 minutes")));
         for (String layer : List.of("clock-new-alarm", "clock-edit-alarm", "calendar-new-event", "calendar-edit-event",
             "contacts-new", "contacts-edit")) checkReview(layer, button("Cancel"));
         for (String layer : List.of("reminders-editor", "reminders-edit-editor", "reminders-list")) checkReview(layer, button("Back"));
@@ -863,9 +879,13 @@ public final class NativeAppScreensTest {
         actions.add(action("maps", "maps-results", button("Open result in position 17")));
         assertNull(AlphaNativeScreen.Offer.parse(component("maps"), actions, 1));
         for (String layer : List.of("photos-all", "photos-videos", "photos-album", "photos-albums",
+            "calendar-day", "calendar-agenda", "calendar-search", "workflows-list", "clock-add-city",
             "phone-contacts", "phone-recents", "messages-list", "maps-main", "maps-saved", "maps-search")) {
             String view = layer.substring(0, layer.indexOf('-'));
             String prefix = switch (layer) {
+                case "calendar-day", "calendar-agenda", "calendar-search" -> "Open event";
+                case "workflows-list" -> "Open routine";
+                case "clock-add-city" -> "Add city in result";
                 case "phone-recents" -> "Expand recent call";
                 case "phone-contacts" -> "Open favorite contact";
                 case "messages-list" -> "Open conversation";
@@ -875,19 +895,25 @@ public final class NativeAppScreensTest {
             };
             var visible = new ArrayList<Control>();
             if (view.equals("maps")) visible.add(layer.equals("maps-saved") ? button("Close saved places") : field("Search"));
-            int last = view.equals("maps") ? 200 : 999999999;
-            while (visible.size() < 80) visible.add(button(prefix + " in position " + (last - 79 + visible.size())));
+            if (view.equals("clock")) visible.add(field("Search cities"));
+            int last = switch (view) {
+                case "maps" -> 200;
+                case "clock" -> 999;
+                default -> 999999999;
+            };
+            String row = prefix + (view.equals("clock") ? " position " : " in position ");
+            while (visible.size() < 80) visible.add(button(row + (last - 79 + visible.size())));
             var offer = parse(view, layer, visible.toArray(Control[]::new));
             assertNotNull(layer, offer);
             var description = screen(offer);
             assertTrue(layer, description.toString().getBytes(StandardCharsets.UTF_8).length <= 8192);
             var target = description.getJSONArray("controls").getJSONObject(79);
-            assertEquals(layer, prefix + " in position " + last, target.getString("label"));
+            assertEquals(layer, row + last, target.getString("label"));
             if ("Open item".equals(prefix)) assertEquals("outward", target.getString("consequence"));
             var operation = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
                 .put("role", "button").put("label", target.getString("label"));
             assertNotNull(layer, offer.measured(AlphaNativeScreen.Operation.parse(operation)));
-            visible.add(button(prefix + " in position 1"));
+            visible.add(button(row + 1));
             assertNull(layer, parse(view, layer, visible.toArray(Control[]::new)));
         }
     }

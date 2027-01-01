@@ -77,7 +77,7 @@ export function CalendarEventBlock({ block, first, showTime = true, className, s
 
 export type CalendarTimelineProps = Omit<ComponentProps<"div">, "children"> & {
   /** The first and last hour drawn, each with its label, such as "7 AM". */
-  hours: ReadonlyArray<{ hour: number; label: string }>;
+  hours: ReadonlyArray<{ hour: number; label: string; screen?: Pick<NonNullable<CalendarBlock["screen"]>, "bind" | "press"> }>;
   /** The day's timed events, each in its lane. */
   blocks?: ReadonlyArray<CalendarBlock>;
   /** The time now in hours from midnight, drawn as a line where the day shown is today. */
@@ -108,13 +108,15 @@ function TimelineDay({ hours, blocks, now, empty, columns, onSlotSelect }: Pick<
   const height = (last - first) * calendarHourHeight + 16;
   return (
     <div className="relative" style={{ height }}>
-      {hours.map(({ hour, label }) => (
+      {hours.map(({ hour, label, screen }) => (
         <div key={hour}>
           <div aria-hidden className="absolute right-4 left-15 h-px bg-border opacity-70" style={{ top: (hour - first) * calendarHourHeight + 8 }} />
           <div className="absolute left-0 w-12.5 text-right text-2xs leading-plain text-muted-foreground" style={{ top: (hour - first) * calendarHourHeight }}>{label}</div>
           {onSlotSelect && !columns ? (
-            <button type="button" aria-label={`New event at ${label}`} data-screen-withheld=""
-              onClick={() => onSlotSelect(hour)}
+            <button type="button" aria-label={`New event at ${label}`} data-screen-withheld={screen ? undefined : ""}
+              data-story='spec/app/calendar/editor.md, "Story: Write an event"' data-quint="newEvent"
+              data-screen-press-receipt={screen ? "" : undefined} data-screen-fully-visible={screen ? "" : undefined}
+              ref={screen?.bind} onClick={screen?.press ?? (() => onSlotSelect(hour))}
               style={{ top: (hour - first) * calendarHourHeight + 8, height: calendarHourHeight }}
               className={cn(focusRing, "absolute right-4 left-15 rounded-sm bg-transparent active:bg-accent/40 focus-visible:-outline-offset-focus")} />
           ) : null}

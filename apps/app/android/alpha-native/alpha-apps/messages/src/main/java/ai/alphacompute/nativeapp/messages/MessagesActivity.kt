@@ -433,10 +433,11 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
     override fun describeScreen(state: MessagesScreenFrame): ScreenSurface? {
         val visit = access.verified
-        return store.messagesScreenSurface(state, mounts, refreshThread = ::requestRefresh) {
+        val current = actionVisitCurrent {
             isActivityResumed && task.launches.pending == null &&
                 access.accepts(visit, state.state.draftOwner, transport.ownerSession.value)
         }
+        return store.messagesScreenSurface(state, mounts, refreshThread = ::requestRefresh, current = current)
     }
 
     private suspend fun handleIntent(intent: Intent?) {

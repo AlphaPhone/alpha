@@ -1073,7 +1073,21 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   expect(await seconds.innerText()).toBe("00");
   await button("Back to timers").click();
   expect(await button("Pause").count()).toBe(2);
+  const tabLabels = await ask("List the tabs");
+  expect(tabLabels).toContain("World");
+  expect(tabLabels).toContain("Timers (selected)");
+  expect(tabLabels).not.toMatch(/New timer|Pause/);
+  expect(await ask("Tap the New timer tab")).toContain("couldn’t find");
+  await submit("Tap the Alarm tab");
+  await receipt("Alarms");
   await submit("Press World");
+  const cities = await ask("What buttons are visible");
+  expect(cities).toContain("City options in position 2");
+  expect(cities).not.toMatch(/London|Tokyo|New York/);
+  await submit("Press City options in position 2");
+  await receipt("City options in position 2");
+  expect(await ask("What controls are visible")).not.toMatch(/Move up|Move down|Remove|Add city/);
+  await button("London options").click();
   await submit("Press Add city");
   const city = phone.getByRole("textbox", { name: "Search cities" });
   await submit("Type London into the Search cities field");
@@ -1089,6 +1103,11 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
     expect(await ask(request)).toContain("couldn’t find");
     expect(await city.inputValue()).toBe("London");
   }
+  expect(await ask("Press Add city in result position 1")).toContain("couldn’t find");
+  await submit("Fill Search cities with Berlin");
+  await submit("Press Add city in result position 1");
+  await receipt("Add city in result position 1");
+  await button("Berlin options").waitFor();
 });
 
 it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -1332,9 +1351,16 @@ it('Maps opens a saved place by position and its number on the keypad for review
 });
 
 it('Phone accepts forty dial characters and reopens the keys after deletion (spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none")', async () => {
-  const { phone, page, scenario } = await preview("index");
+  const { phone, page, scenario, ask, submit } = await preview("index");
   await selectNativeBuild(page);
   await scenario("phone-no-voicemail");
+  const tabs = await ask("List the tabs");
+  expect(tabs).toContain("Keypad");
+  expect(tabs).not.toContain("Voicemail");
+  await submit("Tap the Keypad tab");
+  await phone.getByRole("tab", { name: "Keypad", selected: true }).waitFor();
+  await submit("Tap the Recents tab");
+  await phone.getByRole("tab", { name: "Recents", selected: true }).waitFor();
   await phone.getByRole("tab", { name: "Keypad" }).click();
   const number = phone.getByRole("textbox", { name: "Phone number" });
   const key = phone.locator('[data-proto-id="keypad-key-7"]');
@@ -1566,6 +1592,7 @@ it('Offers only Back from a native reminder and returns to the same Calendar day
   expect(await control("cal-rem-unavailable").isVisible()).toBe(true);
 });
 
+// spec/app/calendar/index.md, "Schedule and Search open an event in the loaded window without changing the selected day"
 it.each(accountBuilds)('Resumes one kept event from another day or search in %s and discards only on confirmation (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async build => {
   const { page, phone, ask, submit } = await preview("index");
   if (build === "native") await selectNativeBuild(page);
@@ -1578,8 +1605,19 @@ it.each(accountBuilds)('Resumes one kept event from another day or search in %s 
   const name = "Unsent field visit";
   await button("Search events").click();
   await search.fill("Dentist");
+  if (build === "native") {
+    const result = await ask("What controls are visible");
+    expect(result).toContain("Open event in position 1");
+    expect(result).not.toMatch(/Dentist|Castro|4:30/);
+    await submit("Press Open event in position 1");
+    expect(await phone.locator('[data-proto-id="cal-event-header"] h1').innerText()).toBe("Dentist Checkup");
+    expect(await search.count()).toBe(0);
+    await submit("Press Close event");
+    expect(await search.inputValue()).toBe("Dentist");
+  }
   await submit("Press Reset event search");
   expect(await search.inputValue()).toBe("");
+  if (build === "native") expect(await ask("What controls are visible")).not.toContain("Open event in position");
   await submit("Press New event");
   const day = phone.locator('[data-act="cal-form-day"]').last();
   const dayLabel = await day.getAttribute("data-native-control") ?? await day.innerText();
@@ -1605,7 +1643,8 @@ it.each(accountBuilds)('Resumes one kept event from another day or search in %s 
   await phone.locator('[data-proto-id="cal-event-menu-btn"]').click();
   expect(await phone.locator('[data-act="cal-edit-event"]').count()).toBe(0);
   await phone.locator('[data-proto-id="cal-event-header-back"]').click();
-  await button("Search events").click();
+  if (build === "native") expect(await search.inputValue()).toBe("Dentist");
+  else await button("Search events").click();
   await search.fill(name);
   expect(await phone.locator('[data-act="cal-open-event"]').count()).toBe(0);
   await submit("Press Resume event draft");
@@ -1665,7 +1704,7 @@ it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews nati
   expect(await button("Resume event draft").count()).toBe(0);
 });
 
-// spec/app/calendar/index.md, "Story: Look at an event"
+// spec/app/calendar/index.md, "Story: Look at an event"; spec/app/calendar/editor.md, "Story: Write an event"
 it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
   const { phone, page, ask, submit } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
@@ -1677,6 +1716,14 @@ it('Retains the launcher Calendar reminder and its owner controls (spec/app/cale
   expect(await control("cal-ev-rsvp").innerText()).toContain("Invited");
   expect(await ask("What controls are visible")).not.toMatch(/Going|Maybe|Firmware Demo|Main Auditorium/);
   await phone.locator('[data-act="cal-close-detail"]').click();
+  await control("cal-hour-13").evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  const hours = await ask("What controls are visible");
+  expect(hours).toContain("New event at 1 PM");
+  expect(hours).not.toContain("New event at 2 PM");
+  await submit("Press New event at 1 PM");
+  expect(await control("cal-start-readout").innerText()).toBe("1:00 PM");
+  expect(await control("cal-end-readout").innerText()).toBe("2:00 PM");
+  await submit("Press Back to calendar");
   await control("cal-block-cal-rem-1").click();
   await control("cal-rem-done").click();
   await control("cal-rem-reopen").click();
@@ -1686,8 +1733,9 @@ it('Retains the launcher Calendar reminder and its owner controls (spec/app/cale
   expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
 });
 
+// spec/app/calendar/index.md, "An event opens from the rows shown, with what it offers"
 it('Opens only a matching unsaved Calendar draft in the native prototype (spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async () => {
-  const { page, phone, submit } = await preview("index");
+  const { page, phone, ask, submit } = await preview("index");
   await selectNativeBuild(page);
   const form = phone.locator('[data-proto-id="view-calendar-form"]');
   const event = phone.locator('.cal-event-block[data-id="ev-dentist"]');
@@ -1698,6 +1746,25 @@ it('Opens only a matching unsaved Calendar draft in the native prototype (spec/a
   expect(await form.locator('[data-proto-id="cal-end-readout"]').innerText()).toBe("7:00 PM");
   await form.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(await event.getAttribute("aria-label")).toContain("4:30 PM");
+  const openDentist = async (id: string) => {
+    await phone.locator(`[data-proto-id="${id}"]`).evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    const controls = await ask("What controls are visible");
+    expect(controls).toContain("Open event in position 7");
+    expect(controls).not.toMatch(/Open event in position [1-6]\b|Dentist|Castro|4:30|Hardware Standup|Firmware Demo/);
+    await submit("Press Open event in position 7");
+    expect(await phone.locator('[data-proto-id="cal-event-header"] h1').innerText()).toBe("Dentist Checkup");
+    const detail = await ask("What controls are visible");
+    expect(detail).toContain("Close event");
+    expect(detail).not.toMatch(/Dentist|Castro|4:30|insurance/);
+    await submit("Press Close event");
+  };
+  expect(await ask("What controls are visible")).not.toContain("Open event in position 7");
+  await openDentist("cal-block-ev-dentist");
+  await phone.locator('[data-proto-id="cal-month-trigger"]').click();
+  await phone.locator('[data-proto-id="cal-layout-tabs-agenda"]').click();
+  await openDentist("cal-ag-ev-ev-dentist");
+  await phone.locator('[data-proto-id="cal-month-trigger"]').click();
+  await phone.locator('[data-proto-id="cal-layout-tabs-timeline"]').click();
   await submit("Change the 4:30pm calendar event today to be at 6pm");
   await form.waitFor({ timeout: 3000 });
   await form.locator('[data-proto-id="cal-form-save"]').click();
@@ -1962,6 +2029,22 @@ it('Reviews schedule choices in the current native workflow draft and cancels wi
   const approve = review.getByRole("button", { name: "Approve" });
   const date = phone.getByRole("textbox", { name: "Date (YYYY-MM-DD)" });
   const name = phone.getByRole("textbox", { name: "Name", exact: true });
+  const edge = await rows.first().evaluate(row => {
+    const dock = document.querySelector(".asst-dock-pill-wrap,.asst-stowed-wrap,.asst-dock-shell");
+    const item = row.closest(".list-row");
+    if (!dock || !item) throw new Error("Expected Workflows and Ask Alpha together");
+    return dock.getBoundingClientRect().top - item.getBoundingClientRect().bottom + 1;
+  });
+  const clipped = await page.addStyleTag({ content: `[data-proto-id="wf-items-list"] { transform: translateY(${edge}px); }` });
+  expect(await ask("Press Open routine in position 1")).toContain("couldn’t find");
+  await clipped.evaluate(style => { style.parentNode?.removeChild(style); });
+  const controls = await ask("What buttons are visible");
+  expect(controls).toContain("Open routine in position 1");
+  expect(controls).not.toMatch(/Daily Morning Brief|Receipt Note Archiver|Evening Inbox Triage/);
+  await submit("Press Open routine in position 1");
+  await phone.locator('[data-proto-id="view-wf-detail"]').getByText("Daily Morning Brief", { exact: true }).first().waitFor();
+  await submit("Press Back");
+  expect(await rows.count()).toBe(before);
   await submit("Press Add to Workflows");
   await submit("Press Automation");
   expect(await ask("What controls are visible")).not.toContain("Date (YYYY-MM-DD)");

@@ -58,8 +58,7 @@ function initialClockState() {
     tab: P.nativeSuite ? "Alarms" : "World",
     nowSec: 9 * 3600 + 48 * 60 + 12, // 09:48:12
     deliveryWarning: "", // "" | "exact"
-    addCityOpen: false,
-    citySearch: "",
+    cityPicker: null,
     cityMenuId: null,
     cities: [
       { id: "nyc", city: "New York", region: "United States", offsetHrs: 3, abbr: "EST", dayDelta: "Today" },
@@ -283,8 +282,34 @@ function renderTimerRingSvg(remainSec, totalSec, ringing) {
 /* ============================================================================
    Clock Views
    ============================================================================ */
+function clockControl(item, row, slot = row?.index) {
+  return {
+    "data-id": item.id, "data-clock-row": P.nativeSuite && row?.label ? slot : undefined, ...ui.native(row?.label),
+    "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"',
+    "data-quint": "screenStepAllowed",
+  };
+}
+
+function cityResults(clk) {
+  if (!clk.cityPicker) return [];
+  const query = clk.cityPicker.query.trim().toLowerCase();
+  const pinned = clk.cities;
+  return WORLD_CATALOG.filter(c => c.city.toLowerCase().includes(query) || c.region.toLowerCase().includes(query))
+    .map((item, index) => {
+      const added = pinned.some(c => c.id === item.id);
+      if (added || pinned.length >= 24) return { item, index, added };
+      return {
+        item, index, action: "clk-city-add", label: "Add city in result position " + (index + 1),
+        arrived: after => after?.title === "World Clock" && !clk.cityPicker && clk.cities.length === pinned.length + 1 &&
+          pinned.every((city, i) => clk.cities[i] === city) && clk.cities.at(-1).id === item.id &&
+          after.controls.some(c => c.clockRow?.item === clk.cities.at(-1) && c.clockRow.index === pinned.length),
+      };
+    });
+}
+
 function renderWorldTab(clk) {
   const local = fmtClockHms(clk.nowSec);
+  const rows = clk.cityPicker ? [] : clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-world-tab">
     <div class="clk-hero" data-proto-id="clk-local-hero">
       <div class="prod-row" style="align-items:baseline;justify-content:center">
@@ -318,10 +343,10 @@ function renderWorldTab(clk) {
             leading: `<span class="list-row-icon">${ui.icon(ct.isDay ? "sun" : "moon", "ico-sm")}</span>`,
             trailing: `<div class="prod-row">
               <strong class="tabular" style="font-size:var(--text-lg);font-weight:var(--weight-medium)">${esc(ct.hm)} <span class="prod-meta">${ct.ampm}</span></strong>
-              ${ui.iconBtn({ icon: "more", ariaLabel: `${c.city} options`, act: "clk-city-menu", attrs: { "data-id": c.id }, id: `clk-city-menu-${c.id}` })}
+              ${ui.iconBtn({ icon: "more", ariaLabel: `${c.city} options`, act: "clk-city-menu", attrs: clockControl(c, rows[idx]), id: `clk-city-menu-${c.id}` })}
             </div>`,
           })}
-          ${clk.cityMenuId === c.id ? `<div class="prod-wrap" style="padding:0 1rem 0.625rem" data-proto-id="clk-city-actions-${esc(c.id)}">
+          ${clk.cityMenuId === c.id ? `<div class="prod-wrap" style="padding:0 1rem 0.625rem" data-proto-id="clk-city-actions-${esc(c.id)}"${P.nativeSuite ? ' role="menu" aria-label="City options" data-native-title="City options"' : ""}>
             ${idx > 0 ? ui.button({ label: "Move up", size: "sm", variant: "secondary", act: "clk-city-move", attrs: { "data-id": c.id, "data-dir": "-1" }, id: `clk-city-up-${c.id}` }) : ""}
             ${idx < clk.cities.length - 1 ? ui.button({ label: "Move down", size: "sm", variant: "secondary", act: "clk-city-move", attrs: { "data-id": c.id, "data-dir": "1" }, id: `clk-city-down-${c.id}` }) : ""}
             ${ui.button({ label: "Remove", size: "sm", variant: "destructive", act: "clk-city-rm", attrs: { "data-id": c.id }, id: `clk-city-rm-${c.id}` })}
@@ -335,6 +360,16 @@ function renderWorldTab(clk) {
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 function clockRows(clk) {
   if (!P.nativeSuite || clk.alarmEditor || clk.newTimerPage || ringingAlert(clk)) return [];
+  if (clk.tab === "World") {
+    if (clk.cityPicker) return cityResults(clk);
+    if (clk.cityMenuId) return [];
+    const pinned = clk.cities;
+    return pinned.map((item, index) => ({
+      item, index, action: "clk-city-menu", label: "City options in position " + (index + 1),
+      arrived: after => after?.title === "City options" && clk.cityMenuId === item.id && clk.cities === pinned &&
+        after.page.dataset.protoId === "clk-city-actions-" + item.id,
+    }));
+  }
   const menu = clk.alarmMenu;
   if (menu) {
     const { item, index } = menu;
@@ -369,11 +404,6 @@ function renderAlarmsTab(clk) {
   const next = clk.alarms.find((a) => a.enabled && a.status !== "Ringing");
   const rows = clockRows(clk);
   const menu = clk.alarmMenu;
-  const control = (item, row, slot) => ({
-    "data-id": item.id, "data-clock-row": row ? slot : undefined, ...ui.native(row?.label),
-    "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"',
-    "data-quint": "screenStepAllowed",
-  });
   return `<div class="prod-stack" data-proto-id="clk-alarms-tab">
     <div class="prod-row-between">
       ${next ? `<span class="prod-pill alpha" data-proto-id="clk-next-alarm-pill">${esc(fmtAlarmTime(next))} · ${esc(alarmCountdown(next, clk.nowSec))}</span>` : `<span class="prod-meta">No upcoming alarms</span>`}
@@ -407,7 +437,7 @@ function renderAlarmsTab(clk) {
           </button>
           <div class="list-row-end">
             ${ui.switchEl({ checked: a.enabled, ariaLabel: `Toggle ${a.label || fmtAlarmTime(a)}`, act: "clk-alarm-toggle", attrs: { "data-id": a.id }, id: `clk-alarm-sw-${a.id}` })}
-            ${ui.iconBtn({ icon: "more", ariaLabel: "Alarm options", act: "clk-alarm-menu", attrs: control(a, rows[index]?.options, index), id: `clk-alarm-menu-${a.id}` })}
+            ${ui.iconBtn({ icon: "more", ariaLabel: "Alarm options", act: "clk-alarm-menu", attrs: clockControl(a, rows[index]?.options), id: `clk-alarm-menu-${a.id}` })}
           </div>
         </div>
         ${a.status === "Ringing" || a.status === "Snoozed" ? `<div class="prod-row" style="padding:0 1rem 0.625rem">
@@ -415,7 +445,7 @@ function renderAlarmsTab(clk) {
           ${ui.button({ label: "Dismiss", size: "sm", variant: "destructive", act: "clk-alarm-dismiss", attrs: { "data-id": a.id }, id: `clk-al-dismiss-${a.id}` })}
         </div>` : ""}
         ${menu?.item.id === a.id ? `<div class="prod-row" style="padding:0 1rem 0.625rem" data-proto-id="clk-al-actions-${esc(a.id)}"${P.nativeSuite ? ' role="menu" aria-label="Alarm options" data-native-title="Alarm options"' : ""}>
-          ${ui.button({ label: "Edit", size: "sm", variant: "secondary", act: "clk-alarm-edit", attrs: control(a, rows[0], 0), id: `clk-al-edit-${a.id}` })}
+          ${ui.button({ label: "Edit", size: "sm", variant: "secondary", act: "clk-alarm-edit", attrs: clockControl(a, rows[0], 0), id: `clk-al-edit-${a.id}` })}
           ${ui.button({ label: "Delete", size: "sm", variant: "destructive", act: "clk-alarm-delete", attrs: { "data-id": a.id }, id: `clk-al-del-${a.id}` })}
         </div>` : ""}
       </div>`),
@@ -754,9 +784,7 @@ function renderNewTimerPage(clk) {
 function renderClockView(S) {
   const clk = S.clk;
   if (clk.newTimerPage) return renderNewTimerPage(clk);
-  const existingIds = new Set(clk.cities.map((c) => c.id));
-  const cityQ = clk.citySearch.trim().toLowerCase();
-  const cityResults = WORLD_CATALOG.filter((c) => !cityQ || c.city.toLowerCase().includes(cityQ) || c.region.toLowerCase().includes(cityQ));
+  const results = cityResults(clk);
 
   return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock"${P.nativeSuite ? ` data-native-title="${clk.tab === "World" ? "World Clock" : esc(clk.tab)}"` : ""}>
     ${ui.header({ title: "Clock", view: "Clock", id: "clk-header", actions: !P.nativeSuite && clk.tab === "Timers" ? newTimerButton() : "" })}
@@ -790,28 +818,28 @@ function renderClockView(S) {
       ${S.scenario !== "loading" && clk.tab === "Stopwatch" ? renderStopwatchTab(clk) : ""}
     </div>
 
-    ${clk.addCityOpen ? ui.sheet({
+    ${clk.cityPicker ? ui.sheet({
       id: "clk-add-city-sheet",
       title: "Add city",
       closeAct: "clk-city-sheet-close",
       closeAttrs: ui.native("Close add city"),
       scrimAct: "clk-city-sheet-close",
       body: `<div class="prod-stack"${P.nativeSuite ? ' data-native-title="Add city"' : ""} style="padding:0">
-        <input class="field" placeholder="Search cities" value="${esc(clk.citySearch)}" data-input="clk-city-search" data-proto-id="clk-city-search" aria-label="Search cities"${P.nativeSuite ? ' data-native-control="Search cities"' : ""}>
-        ${P.nativeSuite && clk.citySearch ? ui.button({ label: "Clear search", variant: "secondary", act: "clk-city-clear", attrs: ui.native("Clear search") }) : ""}
-        ${cityResults.length === 0 ? ui.emptyState({ icon: "search", title: "No matching cities", id: "clk-city-nomatch" }) : ui.listGroup({
+        <input class="field" placeholder="Search cities" value="${esc(clk.cityPicker.query)}" data-input="clk-city-search" data-proto-id="clk-city-search" aria-label="Search cities"${P.nativeSuite ? ' data-native-control="Search cities"' : ""}>
+        ${P.nativeSuite && clk.cityPicker.query ? ui.button({ label: "Clear search", variant: "secondary", act: "clk-city-clear", attrs: ui.native("Clear search") }) : ""}
+        ${results.length === 0 ? ui.emptyState({ icon: "search", title: "No matching cities", id: "clk-city-nomatch" }) : ui.listGroup({
           id: "clk-city-catalog",
-          rows: cityResults.map((c) => {
-            const added = existingIds.has(c.id);
+          rows: results.map(row => {
+            const { item: c, added, action } = row;
             const ct = fmtClockHms(clk.nowSec + c.offsetHrs * 3600);
             return ui.listRow({
               id: `clk-cat-${c.id}`,
               title: esc(c.city),
               detail: `${c.region} · ${c.abbr} · ${ct.hm} ${ct.ampm}`,
               trailing: added ? `<span class="prod-meta">Added</span>` : ui.icon("plus", "ico-sm"),
-              act: added ? undefined : "clk-city-add",
-              attrs: { "data-id": c.id },
-              disabled: added,
+              act: action,
+              attrs: clockControl(c, row),
+              disabled: !action,
             });
           }),
         })}
@@ -1485,22 +1513,26 @@ P.registerDomain("clock-reminders", {
 
   actions: {
     /* Clock navigation & tabs */
-    "clk-tab": (S, el) => { S.clk.tab = el.dataset.tab || "World"; S.clk.alarmMenu = null; S.clk.cityMenuId = null; },
+    "clk-tab": ({ clk }, el) => {
+      clk.tab = el.dataset.tab || "World";
+      clk.alarmMenu = null;
+      clk.cityMenuId = null;
+      clk.cityPicker = null;
+    },
     "clk-open-timers": (S, _el, ctx) => { S.clk.tab = "Timers"; ctx.navTo("Clock"); },
     "clk-open-alarms": (S, _el, ctx) => { S.clk.tab = "Alarms"; ctx.navTo("Clock"); },
     "clk-fix-delivery": (S, _el, ctx) => { S.clk.deliveryWarning = ""; ctx.showToast("Alarm alerts enabled"); },
 
     /* World Clock */
-    "clk-city-sheet-open": (S) => { S.clk.addCityOpen = true; S.clk.citySearch = ""; },
-    "clk-city-clear": (S) => { S.clk.citySearch = ""; },
-    "clk-city-sheet-close": (S) => { S.clk.addCityOpen = false; },
+    "clk-city-sheet-open": ({ clk }) => { clk.cityMenuId = null; clk.cityPicker = { query: "" }; },
+    "clk-city-clear": ({ clk }) => { if (clk.cityPicker) clk.cityPicker = { query: "" }; },
+    "clk-city-sheet-close": ({ clk }) => { clk.cityPicker = null; },
     "clk-city-add": (S, el, ctx) => {
-      const c = WORLD_CATALOG.find((x) => x.id === el.dataset.id);
-      if (c && !S.clk.cities.some((x) => x.id === c.id)) {
-        S.clk.cities = [...S.clk.cities, { ...c }];
-        ctx.showToast(`Added ${c.city}`);
-      }
-      S.clk.addCityOpen = false;
+      const row = cityResults(S.clk).find(r => r.item.id === el.dataset.id && r.action);
+      if (!row || S.clk.tab !== "World") return;
+      S.clk.cities = [...S.clk.cities, { ...row.item }];
+      S.clk.cityPicker = null;
+      ctx.showToast(`Added ${row.item.city}`);
     },
     "clk-city-menu": (S, el) => { S.clk.cityMenuId = S.clk.cityMenuId === el.dataset.id ? null : el.dataset.id; },
     "clk-city-move": (S, el) => {
@@ -1510,6 +1542,7 @@ P.registerDomain("clock-reminders", {
         const copy = [...S.clk.cities];
         [copy[idx], copy[next]] = [copy[next], copy[idx]];
         S.clk.cities = copy;
+        S.clk.cityMenuId = null;
       }
     },
     "clk-city-rm": (S, el, ctx) => {
@@ -1906,7 +1939,7 @@ P.registerDomain("clock-reminders", {
   },
 
   inputs: {
-    "clk-city-search": (S, el) => { S.clk.citySearch = el.value; },
+    "clk-city-search": ({ clk }, el) => { if (clk.cityPicker) clk.cityPicker = { query: el.value }; },
     "clk-alarm-ed": editAlarm((ed, el) => { ed.label = el.value; }),
     "clk-nt": (S, el) => {
       const draft = S.clk.newTimerPage;
@@ -1992,8 +2025,12 @@ P.registerDomain("clock-reminders", {
   },
 
   onNavigate: (S, nextView, opts) => {
-    if (P.nativeSuite) S.clk.alarmMenu = null;
+    if (P.nativeSuite) {
+      S.clk.alarmMenu = null;
+      S.clk.cityMenuId = null;
+    }
     if (nextView === "Clock" && opts && opts.tab) S.clk.tab = opts.tab;
+    if (S.clk.tab !== "World") S.clk.cityPicker = null;
   },
 
   onBack: (S) => {
@@ -2004,7 +2041,8 @@ P.registerDomain("clock-reminders", {
       if (S.clk.alarmMenu) { S.clk.alarmMenu = null; return true; }
       if (S.clk.alarmEditor?.picker) { delete S.clk.alarmEditor.picker; return true; }
       if (S.clk.alarmEditor) { S.clk.alarmEditor = null; return true; }
-      if (S.clk.addCityOpen) { S.clk.addCityOpen = false; return true; }
+      if (S.clk.cityPicker) { S.clk.cityPicker = null; return true; }
+      if (S.clk.cityMenuId) { S.clk.cityMenuId = null; return true; }
       if (S.clk.newTimerPage) {
         if (P.nativeSuite) S.clk.timerDraft = S.clk.newTimerPage;
         S.clk.newTimerPage = null;
