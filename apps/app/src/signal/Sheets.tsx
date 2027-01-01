@@ -51,8 +51,9 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ChangeEvent, type ReactNode, useState } from "react";
 import { signalPrimaryCanLinkCompanion } from "../../gen/app__signal.ts";
+import { bindScreenControlVisit, bindScreenFill, screenControlVisit } from "../assistant/screen-dom.ts";
 import {
   SIGNAL_MUTE_OPTIONS,
   SIGNAL_TIMER_OPTIONS,
@@ -167,9 +168,47 @@ function SignalContactRow({
   );
 }
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function useSignalDraft<Draft extends object>(initial: Draft, eligible: boolean) {
+  const [draft, setDraft] = useState(initial);
+  const update = (patch: Partial<Draft>) => setDraft((held) => ({ ...held, ...patch }));
+  const bind = (node: HTMLElement | null) => node ? bindScreenControlVisit(node, eligible ? draft : false) : undefined;
+  const field = (value: string, patch: (text: string) => Partial<Draft>) => ({
+    value,
+    "data-screen-value-withheld": "",
+    onChange: (event: ChangeEvent<HTMLInputElement>) => update(patch(event.currentTarget.value)),
+    ref: (input: HTMLInputElement | null) => {
+      if (!input || !eligible) return undefined;
+      const unbind = bindScreenControlVisit(input, draft);
+      const current = (expected: Draft, text: string) => input.isConnected && input.closest('[data-alpha-sheet][data-state="open"]') !== null
+        && screenControlVisit(input) === expected && input.value === text;
+      const unfill = bindScreenFill(input, (text) => {
+        if (!current(draft, value) || /[\r\n]/u.test(text) || (input.maxLength >= 0 && text.length > input.maxLength)) return undefined;
+        const nextVisit = { ...draft, ...patch(text) };
+        return {
+          nextVisit,
+          apply: () => {
+            input.focus({ preventScroll: true });
+            if (current(draft, value)) setDraft((held) => held === draft ? nextVisit : held);
+          },
+          confirmed: () => current(nextVisit, text),
+        };
+      });
+      return () => { unfill(); unbind(); };
+    },
+  });
+  const sheet = {
+    withAskAlpha: eligible,
+    "data-screen-withheld": eligible ? undefined : "",
+    closeButtonProps: { ref: bind },
+  };
+  return { draft, update, reset: () => setDraft(initial), field, bind, sheet };
+}
+
 /** Sheet for starting a new direct Signal conversation, picking an existing contact, opening Note to Self, or creating a group. */
 export function NewChatSheet({
   open,
+  launcherDraft,
   contacts,
   chatThumbnails = {},
   onOpenChange,
@@ -179,6 +218,7 @@ export function NewChatSheet({
   runDesk,
 }: {
   readonly open: boolean;
+  readonly launcherDraft: boolean;
   readonly contacts: readonly SignalChat[];
   readonly chatThumbnails?: Readonly<Record<string, string>>;
   readonly onOpenChange: (open: boolean) => void;
@@ -187,17 +227,16 @@ export function NewChatSheet({
   readonly onOpenNoteToSelf: () => void;
   readonly runDesk: RunDesk;
 }) {
-  const [recipient, setRecipient] = useState("");
-  const [title, setTitle] = useState("");
-  const [joinLinkOpen, setJoinLinkOpen] = useState(false);
-  const [inviteLink, setInviteLink] = useState("");
+  const { draft, update, field, bind, sheet } = useSignalDraft({
+    recipient: "", title: "", joinLinkOpen: false, inviteLink: "",
+  }, launcherDraft && open);
+  const { recipient, title, joinLinkOpen, inviteLink } = draft;
 
   const submit = () => {
     const trimmed = recipient.trim();
     if (trimmed === "") return;
     runDesk((desk) => desk.createChat(trimmed, title.trim() === "" ? undefined : title.trim()));
-    setRecipient("");
-    setTitle("");
+    update({ recipient: "", title: "" });
     onOpenChange(false);
   };
 
@@ -205,8 +244,7 @@ export function NewChatSheet({
     const trimmed = inviteLink.trim();
     if (trimmed === "") return;
     runDesk((desk) => desk.joinGroupByLink(trimmed));
-    setInviteLink("");
-    setJoinLinkOpen(false);
+    update({ inviteLink: "", joinLinkOpen: false });
     onOpenChange(false);
   };
 
@@ -220,10 +258,11 @@ export function NewChatSheet({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        {...sheet}
         title="New message"
         closeLabel="Close new message"
         actions={(
-          <Button variant="primary" disabled={recipient.trim() === ""} onClick={submit}>
+          <Button variant="primary" data-screen-withheld="" disabled={recipient.trim() === ""} onClick={submit}>
             Start chat
           </Button>
         )}
@@ -236,22 +275,21 @@ export function NewChatSheet({
               aria-label="Phone number or username"
               placeholder="+1 415 555 0199"
               className="font-mono"
-              value={recipient}
-              onChange={(event) => setRecipient(event.target.value)}
+              {...field(recipient, (recipient) => ({ recipient }))}
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="signal-new-chat-title">Name (optional)</Label>
+            <Label htmlFor="signal-new-chat-title">Contact name (optional)</Label>
             <Input
               id="signal-new-chat-title"
               aria-label="Contact name"
               placeholder="Their name"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
+              {...field(title, (title) => ({ title }))}
             />
           </div>
           <ListGroup>
             <ListRow
+              ref={bind}
               title="New group"
               leading={<Users aria-hidden />}
               trailing={<ChevronRight aria-hidden />}
@@ -261,6 +299,7 @@ export function NewChatSheet({
               }}
             />
             <ListRow
+              data-screen-withheld=""
               title="Note to Self"
               detail="Message yourself"
               leading={<Pencil aria-hidden />}
@@ -270,14 +309,15 @@ export function NewChatSheet({
               }}
             />
             <ListRow
+              data-screen-withheld=""
               title="Join group by link"
               leading={<Link2 aria-hidden />}
               trailing={<ChevronRight aria-hidden />}
-              onClick={() => setJoinLinkOpen((prev) => !prev)}
+              onClick={() => update({ joinLinkOpen: !joinLinkOpen })}
             />
           </ListGroup>
           {joinLinkOpen ? (
-            <Card className="flex flex-col gap-2.5 p-3.5">
+            <Card data-screen-withheld="" className="flex flex-col gap-2.5 p-3.5">
               <Label htmlFor="signal-join-group-link">Group invite link</Label>
               <div className="flex gap-2">
                 <Input
@@ -286,7 +326,7 @@ export function NewChatSheet({
                   placeholder="https://signal.group/..."
                   className="font-mono"
                   value={inviteLink}
-                  onChange={(event) => setInviteLink(event.target.value)}
+                  onChange={(event) => update({ inviteLink: event.target.value })}
                 />
                 <Button
                   variant="primary"
@@ -300,15 +340,14 @@ export function NewChatSheet({
             </Card>
           ) : null}
           {matchingContacts.length > 0 ? (
-            <ListGroup aria-label="Contacts">
+            <ListGroup data-screen-withheld="" aria-label="Contacts">
               {matchingContacts.map((contact) => (
                 <SignalContactRow
                   key={contact.chat}
                   contact={contact}
                   avatarSrc={chatThumbnails[contact.chat]}
                   onClick={() => {
-                    setRecipient("");
-                    setTitle("");
+                    update({ recipient: "", title: "" });
                     onOpenChange(false);
                     onSelectContact(contact);
                   }}
@@ -325,22 +364,27 @@ export function NewChatSheet({
 /** Sheet for creating a new Signal Group V2 conversation with a contact picker, custom member entry, and disappearing timer. */
 export function NewGroupSheet({
   open,
+  launcherDraft,
   contacts,
   chatThumbnails = {},
   onOpenChange,
   runDesk,
 }: {
   readonly open: boolean;
+  readonly launcherDraft: boolean;
   readonly contacts: readonly SignalChat[];
   readonly chatThumbnails?: Readonly<Record<string, string>>;
   readonly onOpenChange: (open: boolean) => void;
   readonly runDesk: RunDesk;
 }) {
-  const [title, setTitle] = useState("");
-  const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
-  const [memberInput, setMemberInput] = useState("");
-  const [timer, setTimer] = useState<SignalDisappearingTimer>(0);
-  const [adminOnly, setAdminOnly] = useState(false);
+  const { draft, update, reset, field, bind, sheet } = useSignalDraft<{
+    title: string;
+    selectedIds: readonly string[];
+    memberInput: string;
+    timer: SignalDisappearingTimer;
+    adminOnly: boolean;
+  }>({ title: "", selectedIds: [], memberInput: "", timer: 0, adminOnly: false }, launcherDraft && open);
+  const { title, selectedIds, memberInput, timer, adminOnly } = draft;
 
   const manualMembers = memberInput
     .split(/[\n,]+/u)
@@ -349,7 +393,7 @@ export function NewGroupSheet({
   const members = [...new Set([...selectedIds, ...manualMembers])];
 
   const toggleContact = (id: string) => {
-    setSelectedIds((cur) => (cur.includes(id) ? cur.filter((entry) => entry !== id) : [...cur, id]));
+    update({ selectedIds: selectedIds.includes(id) ? selectedIds.filter((entry) => entry !== id) : [...selectedIds, id] });
   };
 
   const submit = () => {
@@ -360,21 +404,18 @@ export function NewGroupSheet({
       disappearingSeconds: timer,
       adminOnly,
     }));
-    setTitle("");
-    setSelectedIds([]);
-    setMemberInput("");
-    setTimer(0);
-    setAdminOnly(false);
+    reset();
     onOpenChange(false);
   };
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        {...sheet}
         title="New group"
         closeLabel="Close new group"
         actions={(
-          <Button variant="primary" disabled={title.trim() === "" || members.length === 0} onClick={submit}>
+          <Button variant="primary" data-screen-withheld="" disabled={title.trim() === "" || members.length === 0} onClick={submit}>
             {`Create group (${members.length})`}
           </Button>
         )}
@@ -386,22 +427,20 @@ export function NewGroupSheet({
               id="signal-group-name"
               aria-label="Group name"
               placeholder="Group name"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
+              {...field(title, (title) => ({ title }))}
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="signal-group-members">Members</Label>
+            <Label htmlFor="signal-group-members">Group members</Label>
             <Input
               id="signal-group-members"
               aria-label="Group members"
               placeholder="+1 415 555 0101"
-              value={memberInput}
-              onChange={(event) => setMemberInput(event.target.value)}
+              {...field(memberInput, (memberInput) => ({ memberInput }))}
             />
           </div>
           {contacts.length > 0 ? (
-            <ListGroup aria-label="Choose group members">
+            <ListGroup data-screen-withheld="" aria-label="Choose group members">
               {contacts.map((contact) => {
                 const memberKey = contact.aci ?? contact.phone ?? contact.chat;
                 const picked = selectedIds.includes(memberKey);
@@ -426,10 +465,11 @@ export function NewGroupSheet({
             ]).map((option) => (
               <Button
                 key={option.seconds}
+                ref={bind}
                 variant={timer === option.seconds ? "primary" : "secondary"}
                 size="sm"
                 className="min-h-11"
-                onClick={() => setTimer(option.seconds)}
+                onClick={() => update({ timer: option.seconds })}
               >
                 {option.label}
               </Button>
@@ -440,9 +480,10 @@ export function NewGroupSheet({
               title="Only admins can edit group"
               trailing={(
                 <Switch
+                  ref={bind}
                   aria-label="Only admins can edit group"
                   checked={adminOnly}
-                  onCheckedChange={setAdminOnly}
+                  onCheckedChange={(adminOnly) => update({ adminOnly })}
                 />
               )}
             />
