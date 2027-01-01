@@ -471,11 +471,14 @@ function renderTimeline(cal) {
       </div>
       <div class="cal-grid-col" style="height:${totalHeight}px">
         ${hours.map((hour) => {
-          if (!P.nativeSuite || !cal.canStart || combined.some((event) => event.startMin < (hour + 1) * 60 && event.endMin > hour * 60)) {
+          if (!cal.canStart || hour >= 24 || (!P.nativeSuite && (cal.loadFailed || cal.partialPhone || cal.rereading || cal.accessDenied))
+            || combined.some((event) => event.startMin < (hour + 1) * 60 && event.endMin > hour * 60)) {
             return '<div class="cal-hour-line"></div>';
           }
-          const label = `New event at ${String(hour).padStart(2, "0")}:00`;
-          return `<button type="button" class="cal-hour-line" aria-label="${label}" data-native-control="${label}" data-act="cal-new-form" data-hour="${hour}"></button>`;
+          const label = "New event at " + (P.nativeSuite ? `${String(hour).padStart(2, "0")}:00` : fmtHour(hour));
+          return `<button type="button" class="cal-hour-line" aria-label="${label}" data-native-control="${label}" data-act="cal-new-form"
+            data-story='spec/app/calendar/editor.md, "Story: Write an event"' data-quint="newEvent"
+            data-hour="${hour}" data-day="${day}" data-proto-id="cal-hour-${hour}"></button>`;
         }).join("")}
         ${day === TODAY ? `<div class="cal-now-line" style="top:${nowTop.toFixed(1)}px" aria-label="Current time 9:48 AM"></div>` : ""}
         ${placed.map(({ ev, col, totalCols }) => {
@@ -2145,6 +2148,7 @@ P.registerDomain("calendar", {
     },
     "cal-quick": quickAction,
     "cal-new-form": (S, el) => {
+      if (el.dataset.hour !== undefined && (el.dataset.day !== S.cal.anchorDay || !el.isConnected)) return;
       const startMin = Number(el.dataset.hour ?? 11) * 60;
       startForm(S, {
         editingId: null,

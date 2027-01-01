@@ -1665,7 +1665,7 @@ it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews nati
   expect(await button("Resume event draft").count()).toBe(0);
 });
 
-// spec/app/calendar/index.md, "Story: Look at an event"
+// spec/app/calendar/index.md, "Story: Look at an event"; spec/app/calendar/editor.md, "Story: Write an event"
 it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
   const { phone, page, ask, submit } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
@@ -1677,6 +1677,14 @@ it('Retains the launcher Calendar reminder and its owner controls (spec/app/cale
   expect(await control("cal-ev-rsvp").innerText()).toContain("Invited");
   expect(await ask("What controls are visible")).not.toMatch(/Going|Maybe|Firmware Demo|Main Auditorium/);
   await phone.locator('[data-act="cal-close-detail"]').click();
+  await control("cal-hour-13").evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  const hours = await ask("What controls are visible");
+  expect(hours).toContain("New event at 1 PM");
+  expect(hours).not.toContain("New event at 2 PM");
+  await submit("Press New event at 1 PM");
+  expect(await control("cal-start-readout").innerText()).toBe("1:00 PM");
+  expect(await control("cal-end-readout").innerText()).toBe("2:00 PM");
+  await submit("Press Back to calendar");
   await control("cal-block-cal-rem-1").click();
   await control("cal-rem-done").click();
   await control("cal-rem-reopen").click();
