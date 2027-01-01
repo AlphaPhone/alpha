@@ -461,6 +461,43 @@ public final class NativeAppScreensTest {
         assertNull(parse("clock", "clock-city-options", new Control("heading", "Tokyo options")));
         assertNull(parse("clock", "clock-city-options", menu, firstCity));
         assertNull(parse("clock", "clock-city-options", button("Remove")));
+        // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+        var alarmOptions = button("Alarm options");
+        var secondOptions = button("Alarm options in row 2");
+        var secondAlarm = button("Edit alarm in row 2");
+        var singleAlarm = parse("clock", "clock-alarms", button("Edit alarm"), alarmOptions);
+        var alarms = parse("clock", "clock-alarms", secondOptions, secondAlarm, button("Edit alarm in row 3"));
+        var pressAlarm = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616").put("role", "button");
+        assertNotNull(singleAlarm.measured(AlphaNativeScreen.Operation.parse(pressAlarm.put("label", alarmOptions.label()))));
+        assertNull(alarms.measured(AlphaNativeScreen.Operation.parse(pressAlarm)));
+        var openOptions = AlphaNativeScreen.Operation.parse(pressAlarm.put("label", secondOptions.label()));
+        assertNotNull(alarms.measured(openOptions));
+        assertNull(parse("clock", "clock-alarms", alarmOptions));
+        assertNull(parse("clock", "clock-alarms", secondAlarm, alarmOptions));
+        assertNull(parse("clock", "clock-alarms", secondAlarm, field(secondOptions.label())));
+        assertNull(parse("clock", "clock-alarms", secondAlarm, button("Alarm options in row 3")));
+        assertNull(parse("clock", "clock-alarms", secondAlarm, button("Alarm options in row 2 at 09:15")));
+        var alarmMenu = parse("clock", "clock-alarm-options", button("Edit"));
+        assertEquals("Alarm options is open.", alarmMenu.summary(openMenu, "Clock"));
+        assertNull(alarmMenu.measured(openOptions));
+        var edit = AlphaNativeScreen.Operation.parse(pressAlarm.put("label", "Edit"));
+        assertNull(alarms.measured(edit));
+        assertNotNull(alarmMenu.measured(edit));
+        assertFalse(screen(alarmMenu).getJSONArray("controls").getJSONObject(0).has("consequence"));
+        for (String other : List.of("Save", "Delete", "Dismiss", "Enable alarm", "Edit alarm in row 2")) {
+            assertNull(parse("clock", "clock-alarm-options", button("Edit"), button(other)));
+        }
+        var privateEdit = action("clock", "clock-alarm-options", button("Edit"));
+        privateEdit.getExtras().putString("alarmId", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(component("clock"), List.of(privateEdit), 1));
+        var fullAlarms = new ArrayList<Control>();
+        for (int row = 1; row <= 8; row++) {
+            fullAlarms.add(button("Edit alarm in row " + row));
+            fullAlarms.add(button("Alarm options in row " + row));
+        }
+        assertNotNull(parse("clock", "clock-alarms", fullAlarms.toArray(Control[]::new)));
+        fullAlarms.add(button("New alarm"));
+        assertNull(parse("clock", "clock-alarms", fullAlarms.toArray(Control[]::new)));
         assertEquals("Photo library is open in Photos.", parse("photos", "photos-all", button("Albums")).summary(tab, "Photos"));
         assertEquals("I can’t tell which tab is selected here.",
             parse("photos", "photos-album", button("Back to albums")).summary(tab, "Photos"));

@@ -865,6 +865,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-city-options","revision":3,"controls":[]}
             """);
         var optionsMetadata = AlphaNativeScreen.metadata(options, null, null, 0L);
+        var nativeClock = new ComponentName("ai.alphacompute.native.clock", "ai.alphacompute.nativeapp.clock.ClockActivity");
+        var alarmOptions = AlphaNativeScreen.Offer.parse(nativeClock,
+            List.of(nativeAction("clock", "clock-alarm-options", "button", "Edit")), 1);
+        var alarmMetadata = AlphaNativeScreen.metadata(alarmOptions, null, null, 0L);
         var cityMetadata = AlphaNativeScreen.metadata(city, null, null, 0L);
         var metadata = AlphaNativeScreen.metadata(timers, null, null, 0L);
         assertEquals("Timers", metadata.getJSONObject("screen").getString("tab"));
@@ -898,6 +902,9 @@ public final class AlphaOverlayChatClientVoiceTest {
             new ClockRead(menu, options, optionsMetadata, true, "City options is open."),
             new ClockRead(menu, options, optionsMetadata, false, unavailable),
             new ClockRead(menu, options, notes, true, unavailable),
+            new ClockRead(menu, alarmOptions, alarmMetadata, true, "Alarm options is open."),
+            new ClockRead(menu, alarmOptions, alarmMetadata, false, unavailable),
+            new ClockRead(menu, alarmOptions, notes, true, unavailable),
             new ClockRead(menu, city, cityMetadata, true, AlphaNativeScreen.MENU_UNAVAILABLE),
             new ClockRead(panel + "?", city, cityMetadata, true, cityAnswer),
             new ClockRead(fields, city, cityMetadata, true, cityAnswer),

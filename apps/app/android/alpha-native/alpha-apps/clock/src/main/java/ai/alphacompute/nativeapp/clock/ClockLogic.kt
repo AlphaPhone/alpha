@@ -212,7 +212,7 @@ data class ClockUiState(
     val agentLive: Boolean = false,
     val isSyncing: Boolean = false,
     internal val screenRevision: Long = 0,
-    internal val cityOptionsIndex: Int? = null,
+    internal val optionsIndex: Int? = null,
     internal val selectedAlarm: RingingAlert.Occurrence? = null,
     internal val selectedTimer: RingingAlert.Occurrence? = null,
 ) {
@@ -953,20 +953,19 @@ class ClockStore(
         }
     }
 
-    private fun ClockUiState.nextScreen(cityOptionsIndex: Int? = null) =
-        copy(screenRevision = screenRevision + 1, cityOptionsIndex = cityOptionsIndex)
+    private fun ClockUiState.nextScreen(optionsIndex: Int? = null) =
+        copy(screenRevision = screenRevision + 1, optionsIndex = optionsIndex)
 
     private inline fun changeRows(change: (ClockUiState) -> ClockUiState) {
         _uiState.update { before ->
             val after = change(before)
-            val changed = when (before.selectedTab) {
+            val changed = before.selectedTab != after.selectedTab || when (before.selectedTab) {
                 ClockTab.ALARMS -> before.alarms != after.alarms
-                ClockTab.WORLD -> before.worldCities != after.worldCities ||
-                    (before.cityOptionsIndex != null && after.ringingAlert != null)
+                ClockTab.WORLD -> before.worldCities != after.worldCities
                 ClockTab.TIMER -> before.timers.map { it.stable } != after.timers.map { it.stable }
                 ClockTab.STOPWATCH -> false
             }
-            if (changed) after.nextScreen() else after
+            if (changed || (before.optionsIndex != null && after.ringingAlert != null)) after.nextScreen() else after
         }
     }
 
@@ -1138,8 +1137,26 @@ class ClockStore(
         return visit
     }
 
-    internal fun openEditAlarmDraft(alarmId: String, page: ClockScreenPage.Overview = _uiState.value.overview): Long? {
-        val alarm = page.alarms.singleOrNull { it.id == alarmId } ?: return null
+    internal fun openAlarmOptions(row: AlarmRow): Boolean {
+        val before = _uiState.value
+        if (before.screenPage() != row.page || row.index !in row.page.alarms.indices) return false
+        return _uiState.compareAndSet(before, before.nextScreen(optionsIndex = row.index))
+    }
+
+    internal fun closeAlarmOptions(menu: ClockScreenPage.AlarmOptions): Boolean {
+        changeScreen { state ->
+            if (state.alarmOptions != menu) return false
+            state
+        }
+        return true
+    }
+
+    internal fun openEditAlarmDraft(alarmId: String, page: ClockScreenPage = _uiState.value.overview): Long? {
+        val alarm = when (page) {
+            is ClockScreenPage.Overview -> page.alarms.singleOrNull { it.id == alarmId }
+            is ClockScreenPage.AlarmOptions -> page.row.alarm.takeIf { it.id == alarmId }
+            else -> null
+        } ?: return null
         val visit = nextDraftVisit++
         changeScreen { state ->
             if (state.screenPage() != page) return null
@@ -1291,7 +1308,7 @@ class ClockStore(
             snoozeMinutes = 10,
         ) ?: return null
         persistSelectedTab(ClockTab.ALARMS)
-        _uiState.update {
+        changeRows {
             it.copy(
                 selectedTab = ClockTab.ALARMS,
                 timerCreatorVisit = null,
@@ -1761,7 +1778,7 @@ class ClockStore(
     internal fun openCityOptions(row: CityRow): Boolean {
         val before = _uiState.value
         if (before.screenPage() != row.page || row.index !in row.page.cities.indices) return false
-        return _uiState.compareAndSet(before, before.nextScreen(cityOptionsIndex = row.index))
+        return _uiState.compareAndSet(before, before.nextScreen(optionsIndex = row.index))
     }
 
     internal fun closeCityOptions(menu: ClockScreenPage.CityOptions) {

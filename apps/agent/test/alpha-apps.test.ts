@@ -3381,6 +3381,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           displayed: [{ role: "button", label: "Select" }] } as const;
         expect(await ask("Which menu is open?", clockOptions)).toMatchObject({ text: "[answer] Clock options is open.", toolCalls: [] });
         expect(await ask("Press Select", clockOptions)).toMatchObject(proposal({ type: "screen_press", label: "Select" }));
+        const alarmRow = "Alarm options in row 2";
+        expect(await ask(`Press ${alarmRow}`, { view: "clock", reading: { layer: "clock-alarms", text: "Alarms" },
+          displayed: [{ role: "button", label: "Edit alarm in row 2" }, { role: "button", label: alarmRow }] }))
+          .toMatchObject(proposal({ type: "screen_press", label: alarmRow }));
+        const alarmOptions = { view: "clock", reading: { layer: "clock-alarm-options", text: "Alarm options" },
+          displayed: [{ role: "button", label: "Edit" }] } as const;
+        expect(await ask("Which menu is open?", alarmOptions)).toMatchObject({ text: "[answer] Alarm options is open.", toolCalls: [] });
+        expect(await ask("Which menu is open?", { ...alarmOptions, reading: { ...alarmOptions.reading, text: "Private alarm" } }))
+          .toMatchObject({ text: "[answer] The current view is Clock. The menu title is unavailable.", toolCalls: [] });
+        expect(await ask("Press Edit", alarmOptions)).toMatchObject(proposal({ type: "screen_press", label: "Edit" }));
+        await expectUnavailable("Press Delete", alarmOptions);
         const emptySelection = { view: "clock", reading: { layer: "clock-selection-empty", text: "Clock selection" },
           displayed: [{ role: "button", label: "Done" }] } as const;
         expect(await ask(readClock, emptySelection)).toMatchObject({

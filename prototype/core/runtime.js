@@ -809,6 +809,8 @@ function bootPrototype(config = {}) {
         (S.view === "Wallet" && front && !native)) return;
     if (drive && (!page.dataset.nativeTitle || page.closest('[data-screen-withheld-view],[data-alpha-sensitive="true"]'))) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
+    const alarmMenu = native && S.view === "Clock" && S.clk.alarmMenu;
+    if (alarmMenu && (S.scenario === "loading" || front?.dataset.protoId !== "clk-al-actions-" + alarmMenu.item.id)) return;
     const alarm = S.view === "Clock" && S.clk.alarmEditor;
     if (alarm?.id && (S.scenario === "loading" || S.clk.tab !== "Alarms" || alarm.original?.status !== "Idle" ||
         alarm.original.id !== alarm.id || !S.clk.alarms.includes(alarm.original))) return;
@@ -823,16 +825,19 @@ function bootPrototype(config = {}) {
     const viewport = phone.getBoundingClientRect();
     const fixedTitle = response?.title || page.dataset.nativeTitle || page.querySelector("[data-native-title]")?.dataset.nativeTitle;
     const photoGrid = !native && !front && S.view === "Photos" ? P.capturePhotoGrid(S, page) : undefined;
-    const rows = native && !front && S.view === "Clock" ? P.clockRows(S.clk) : [];
+    const rows = native && (!front || alarmMenu) && S.view === "Clock" ? P.clockRows(S.clk) : [];
     const list = clockList ?? restingClockList(rows);
-    const current = list && rows.length === list.rows.length && rows.every(({ item, action, endpoint }, index) => {
+    const current = list && rows.length === list.rows.length && rows.every(({ item, action, endpoint, menu }, index) => {
       const previous = list.rows[index];
-      return item === previous.item && action === previous.action && endpoint === previous.endpoint;
+      return item === previous.item && action === previous.action && endpoint === previous.endpoint && menu === previous.menu;
     });
     const limit = { Notes: 60, Photos: 16, Messages: 16, Phone: fixedTitle === "Keypad" ? 18 : 17, Contacts: 16, Maps: 16, Files: 16,
       Clock: fixedTitle === "Alarms" || fixedTitle === "Timers" ? 16 : undefined }[S.view];
     const rowLimit = { Contacts: 11, Maps: 12 }[S.view] ?? limit;
-    for (const el of candidates) {
+    const ordered = native && S.view === "Clock" && fixedTitle === "Alarms"
+      ? [...candidates].sort((a, b) => Number(a.dataset.act === "clk-alarm-menu") - Number(b.dataset.act === "clk-alarm-menu"))
+      : candidates;
+    for (const el of ordered) {
       const chooser = !native && el.matches('button[role="combobox"][data-screen-choice][data-change][aria-expanded="false"]');
       const field = chooser || el.matches("input,textarea,select");
       const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
@@ -865,12 +870,16 @@ function bootPrototype(config = {}) {
       }
       let clockRow;
       if (native && el.dataset.clockRow !== undefined) {
-        const item = el.closest(".list-row,.clk-timer-card");
+        const item = alarmMenu ? page.parentElement : el.closest(".list-row,.clk-timer-card");
         const scroller = item?.closest(".screen-scroll");
         if (!current || !scroller || list.offset !== scroller.scrollTop) continue;
         const frame = item.getBoundingClientRect();
         if (!fullyPlaced(item, viewport, frame) || frame.bottom > viewport.bottom - list.dockInset) continue;
         clockRow = rows[el.dataset.clockRow];
+        if (action === "clk-alarm-menu") {
+          if (!controls.some(c => c.clockRow === clockRow && !c.disabled)) continue;
+          clockRow = clockRow?.options;
+        }
         if (clockRow?.action !== action || clockRow.item.id !== el.dataset.id || clockRow.label !== el.dataset.nativeControl) continue;
       }
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
@@ -917,6 +926,7 @@ function bootPrototype(config = {}) {
       : fixed ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.dataset.nativeTitle || page.querySelector("h1")?.innerText || S.view;
     if (fixed && !controls.length && !fixedTitle) return;
+    if (alarmMenu && !controls.some(c => c.clockRow?.menu === alarmMenu && !c.disabled)) return;
     if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
     return { page, title, controls, native, presets, response, driveTab: driveSection || drivePage };
   }
@@ -1092,8 +1102,12 @@ function bootPrototype(config = {}) {
             ? "Pressed “" + label + "”." : "I couldn’t confirm that action.";
         }
         if (clockRow) {
-          const confirmed = clockRow.action === "clk-alarm-edit"
-            ? after?.title === "Edit alarm" && after.controls.length && S.clk.alarmEditor?.original === clockRow.item
+          const confirmed = clockRow.action === "clk-alarm-menu"
+            ? after?.title === "Alarm options" && after.controls.some(({ clockRow: row }) =>
+              row?.item === clockRow.item && row.index === clockRow.index && row.menu === S.clk.alarmMenu)
+            : clockRow.action === "clk-alarm-edit"
+            ? after?.title === "Edit alarm" && S.clk.alarmEditor?.original === clockRow.item &&
+              after.controls.some(c => c.el.dataset.act === "clk-alarm-ed-cancel" && !c.disabled)
             : after?.title === "Timers" && after.controls.some(({ clockRow: row, disabled }) =>
               !disabled && row?.item === clockRow.item && row.index === clockRow.index &&
               row.action === (clockRow.action === "clk-timer-pause" ? "clk-timer-start" : "clk-timer-pause"));

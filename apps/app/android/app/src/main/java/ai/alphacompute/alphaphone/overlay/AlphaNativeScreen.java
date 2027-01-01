@@ -151,6 +151,8 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.clock.ClockActivity");
     private static final String CLOCK_NEW_ALARM = "clock-new-alarm";
     private static final String CLOCK_EDIT_ALARM = "clock-edit-alarm";
+    private static final String CLOCK_ALARM_OPTIONS = "clock-alarm-options";
+    private static final String ALARM_OPTIONS = "Alarm options";
     private static final String CLOCK_SNOOZE = "clock-snooze";
     private static final Set<String> SNOOZE_MINUTES = Set.of("5m", "10m", "15m", "20m", "30m");
     private static final Control CLOSE_SNOOZE = new Control("button", "Close snooze duration");
@@ -582,20 +584,21 @@ final class AlphaNativeScreen {
             CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
             "calendar-reminder", Set.of(new Control("button", "Back to calendar")),
             "calendar-event-detail", withButtons(Set.of(CALENDAR_DISMISS), "Close event", "Edit event"))),
-        new App(NATIVE_CLOCK, "Clock", Map.of(
-            "clock-alarms", withButtons(CLOCK_TABS, "New alarm"),
-            "clock-timer", withButtons(CLOCK_TABS, "New timer"),
-            "clock-stopwatch", withButtons(CLOCK_TABS, "Start", "Pause", "Resume", "Lap"),
-            "clock-world", withButtons(CLOCK_TABS, "Add city"),
-            "clock-city-options", Set.of(new Control("heading", "City options")),
-            CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
-            CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
-            CLOCK_SNOOZE, Set.of(CLOSE_SNOOZE),
-            "clock-new-timer", Set.of(new Control("field", "Timer label"), new Control("button", "Back to timers"),
+        new App(NATIVE_CLOCK, "Clock", Map.ofEntries(
+            Map.entry("clock-alarms", withButtons(CLOCK_TABS, "New alarm")),
+            Map.entry(CLOCK_ALARM_OPTIONS, Set.of(new Control("button", "Edit"))),
+            Map.entry("clock-timer", withButtons(CLOCK_TABS, "New timer")),
+            Map.entry("clock-stopwatch", withButtons(CLOCK_TABS, "Start", "Pause", "Resume", "Lap")),
+            Map.entry("clock-world", withButtons(CLOCK_TABS, "Add city")),
+            Map.entry("clock-city-options", Set.of(new Control("heading", "City options"))),
+            Map.entry(CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT),
+            Map.entry(CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT),
+            Map.entry(CLOCK_SNOOZE, Set.of(CLOSE_SNOOZE)),
+            Map.entry("clock-new-timer", Set.of(new Control("field", "Timer label"), new Control("button", "Back to timers"),
                 new Control("button", "Increase Hours"), new Control("button", "Decrease Hours"),
                 new Control("button", "Increase Minutes"), new Control("button", "Decrease Minutes"),
-                new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds")),
-            "clock-add-city", Set.of(SEARCH_CITIES, CLEAR_SEARCH, new Control("button", "Close add city")))),
+                new Control("button", "Increase Seconds"), new Control("button", "Decrease Seconds"))),
+            Map.entry("clock-add-city", Set.of(SEARCH_CITIES, CLEAR_SEARCH, new Control("button", "Close add city"))))),
         new App(NATIVE_CONTACTS, "Contacts", Map.of(
             "contacts-permission", Set.of(new Control("heading", "Contacts off")),
             CONTACTS_LIST, CONTACTS_DIRECTORY,
@@ -942,7 +945,7 @@ final class AlphaNativeScreen {
             Map.entry(NATIVE_PHONE_KEYPAD, "Keypad"), Map.entry(NATIVE_PHONE_VOICEMAIL, "Voicemail"),
             Map.entry("photos-all", "Photo library"), Map.entry("photos-videos", "Videos"), Map.entry("photos-albums", "Albums"));
         private static final Set<String> MENU_LAYERS = Set.of(
-            "launcher-home-menu", "browser-menu", "clock-options", "clock-city-options",
+            "launcher-home-menu", "browser-menu", "clock-options", "clock-city-options", CLOCK_ALARM_OPTIONS,
             "files-tools", "files-preview-actions", "files-preview-options",
             "inbox-menu", "inbox-options", "inbox-message-actions",
             NATIVE_NOTES_OPTIONS, NATIVE_NOTE_OPTIONS, "notes-options", "notes-editor-actions", "notes-detail-actions",
@@ -1240,7 +1243,7 @@ final class AlphaNativeScreen {
                     }
                 }
                 boolean clockRow = clockRows != null && "button".equals(control.role()) && switch (place) {
-                    case "clock-alarms" -> clockRows.addAlarm(label);
+                    case "clock-alarms" -> clockRows.addAlarm(label) || label.startsWith(ALARM_OPTIONS);
                     case "clock-timer" -> clockRows.addTimer(label);
                     case "clock-world" -> SuiteScreenObservation.opensClockCityOptions(place, control.role(), label);
                     default -> false;
@@ -1286,6 +1289,14 @@ final class AlphaNativeScreen {
                 int limit = clockAlarmDraft(layer) ? CLOCK_ALARM_DRAFT.size() - 1
                     : "clock-timer".equals(layer) ? SuiteScreenObservation.ClockRows.TIMER_CONTROL_LIMIT : 16;
                 if (actions.size() > limit) return null;
+                if ("clock-alarms".equals(layer)) {
+                    for (var control : byControl.keySet()) {
+                        String label = control.label();
+                        if (!label.startsWith(ALARM_OPTIONS)) continue;
+                        String row = label.substring(ALARM_OPTIONS.length());
+                        if (!byControl.containsKey(new Control("button", "Edit alarm" + row))) return null;
+                    }
+                }
                 if (byControl.containsKey(new Control("button", "AM")) && byControl.containsKey(new Control("button", "PM"))) return null;
                 if (CLOCK_SNOOZE.equals(layer) && !byControl.containsKey(CLOSE_SNOOZE)) return null;
                 if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
@@ -1390,6 +1401,7 @@ final class AlphaNativeScreen {
                 case CLOCK_SNOOZE -> "Snooze duration";
                 case CLOCK_NEW_ALARM -> "New alarm";
                 case CLOCK_EDIT_ALARM -> "Edit alarm";
+                case CLOCK_ALARM_OPTIONS -> ALARM_OPTIONS;
                 case "clock-new-timer" -> "New timer";
                 case "clock-add-city" -> "Add city";
                 case "calendar-day" -> "Calendar day";

@@ -4,12 +4,14 @@ import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenDock
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.containsScreenRow
 import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.res.Configuration
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -107,7 +109,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -144,6 +148,18 @@ internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts
 
 internal class ClockControlMount(val label: String, val row: ClockRow?, val current: State<Boolean>?)
 
+private fun LayoutCoordinates.popupBounds(root: View, rowBottom: Float): Rect? {
+    val start = localToScreen(Offset.Zero)
+    val end = localToScreen(Offset(size.width.toFloat(), size.height.toFloat()))
+    if (!start.isSpecified || !end.isSpecified || !root.isShown) return null
+    val window = android.graphics.Rect()
+    root.getWindowVisibleDisplayFrame(window)
+    val origin = IntArray(2)
+    root.getLocationOnScreen(origin)
+    val viewport = Rect(window.left.toFloat(), window.top.toFloat(), window.right.toFloat(), window.bottom.toFloat())
+    return Rect(start.x, start.y, end.x, end.y).takeIf { viewport.containsScreenRow(it, origin[1] + rowBottom) }
+}
+
 internal class ClockScreenMounts(private val changed: () -> Unit) {
     private val controls = mutableMapOf<ClockControlMount, LayoutCoordinates>()
     private val fieldText = mutableMapOf<String, String>()
@@ -152,19 +168,26 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
 
     val covered: Boolean get() = covers.isNotEmpty()
 
-    fun visibleControls(page: ClockScreenPage, rowBottom: Float): Map<String, Any> = buildMap {
+    fun visibleControls(page: ClockScreenPage, rowBottom: Float, root: View): Map<String, Any> = buildMap {
+        val menu = page as? ClockScreenPage.AlarmOptions
         for ((token, placement) in controls) {
             val label = token.label
+            if (menu != null && token.row != menu.row) continue
             if (!placement.isAttached || token.current?.value == false) continue
             val bounds = placement.boundsInWindow()
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
-            if (!inWindow || bounds.bottom > rowBottom) continue
+            if (!inWindow) continue
+            val popup = menu != null && (label == menu.marker || label == EDIT_ALARM_OPTION)
+            val visible = if (popup) {
+                placement.popupBounds(root, rowBottom) ?: continue
+            } else bounds.takeIf { it.bottom <= rowBottom } ?: continue
             val row = token.row
             if (row != null) {
-                if (row.page != page) continue
-                if (row.label != label && (row !is TimerRow || row.cardKey != label)) continue
-                if (put(label, token to bounds) != null) {
+                if (menu == null && row.page != page) continue
+                if (!popup && row.label != label && (row !is TimerRow || row.cardKey != label) &&
+                    (row !is AlarmRow || row.optionsLabel != label)) continue
+                if (put(label, token to visible) != null) {
                     clear()
                     return@buildMap
                 }
@@ -337,6 +360,8 @@ internal fun ClockScreen(
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
+    onOpenAlarmOptions: (AlarmRow) -> Unit,
+    onCloseAlarmOptions: (ClockScreenPage.AlarmOptions) -> Boolean,
     onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (AlarmDeletion) -> Unit,
@@ -434,6 +459,8 @@ internal fun ClockScreen(
                 onSelectTab = onSelectTab,
                 onNewAlarm = onNewAlarm,
                 onEditAlarm = onEditAlarm,
+                onOpenAlarmOptions = onOpenAlarmOptions,
+                onCloseAlarmOptions = onCloseAlarmOptions,
                 onToggleAlarm = onToggleAlarm,
                 onAcknowledgeMissed = onAcknowledgeMissed,
                 onDeleteAlarm = onDeleteAlarm,
@@ -554,6 +581,8 @@ private fun ClockMainShell(
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
+    onOpenAlarmOptions: (AlarmRow) -> Unit,
+    onCloseAlarmOptions: (ClockScreenPage.AlarmOptions) -> Boolean,
     onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (AlarmDeletion) -> Unit,
@@ -653,6 +682,8 @@ private fun ClockMainShell(
                     onOpenAccount = onOpenAccount,
                     palette = palette,
                     onEditAlarm = onEditAlarm,
+                    onOpenAlarmOptions = onOpenAlarmOptions,
+                    onCloseAlarmOptions = onCloseAlarmOptions,
                     onToggleAlarm = onToggleAlarm,
                     onAcknowledgeMissed = onAcknowledgeMissed,
                     onDeleteAlarm = onDeleteAlarm,
@@ -1088,6 +1119,8 @@ private fun AlarmsTabContent(
     onOpenAccount: (() -> Unit)?,
     palette: ClockPalette,
     onEditAlarm: (String) -> Unit,
+    onOpenAlarmOptions: (AlarmRow) -> Unit,
+    onCloseAlarmOptions: (ClockScreenPage.AlarmOptions) -> Boolean,
     onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (AlarmDeletion) -> Unit,
@@ -1187,9 +1220,12 @@ private fun AlarmsTabContent(
             itemsIndexed(page.alarms, key = { _, alarm -> alarm.id }) { index, alarm ->
                 val row = AlarmRow(page, index)
                 AlarmCard(
-                    alarm = alarm,
+                    row = row,
+                    menu = uiState.alarmOptions?.takeIf { it.row == row },
                     palette = palette,
-                    modifier = Modifier.clockControl(row.label, row, drawing = row) { list.showsItem(alarm.id, index + 1) },
+                    current = { list.showsItem(alarm.id, index + 1) },
+                    onOpen = onOpenAlarmOptions,
+                    onClose = onCloseAlarmOptions,
                     onClick = { onEditAlarm(alarm.id) },
                     onToggle = { onToggleAlarm(alarm) },
                     onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
@@ -1203,14 +1239,18 @@ private fun AlarmsTabContent(
 
 @Composable
 private fun AlarmCard(
-    alarm: AlarmRecord,
+    row: AlarmRow,
+    menu: ClockScreenPage.AlarmOptions?,
     palette: ClockPalette,
-    modifier: Modifier,
+    current: () -> Boolean,
+    onOpen: (AlarmRow) -> Unit,
+    onClose: (ClockScreenPage.AlarmOptions) -> Boolean,
     onClick: () -> Unit,
     onToggle: () -> Unit,
     onAcknowledgeMissed: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val alarm = row.alarm
     val (timeDigits, timePeriod) = AlarmScheduleCalculator.formatAlarmTimeParts(alarm.hour, alarm.minute)
     val repeatText = if (alarm.daysMask == 0) {
         if (alarm.label.isBlank()) "Once" else ""
@@ -1223,13 +1263,10 @@ private fun AlarmCard(
     val detailLine = listOf(if (alarm.missed) "Missed alarm" else "", alarm.label.trim(), repeatText, customSound)
         .filter { it.isNotEmpty() }
         .joinToString(" \u00B7 ")
-    var menuExpanded by remember(alarm) { mutableStateOf(false) }
-    ClockMenuCover(menuExpanded)
-
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.clockControl(row.label, row, drawing = row, current = current).fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -1282,30 +1319,36 @@ private fun AlarmCard(
             )
 
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { onOpen(row) },
+                    modifier = Modifier.clockControl(row.optionsLabel, row, drawing = row, current = current),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = "Alarm options",
+                        contentDescription = row.optionsLabel,
                         tint = palette.mutedForeground,
                         modifier = Modifier.size(20.dp),
                     )
                 }
+                if (menu == null) return@Box
+                DisposableEffect(menu) {
+                    onDispose { onClose(menu) }
+                }
                 DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
+                    expanded = true,
+                    onDismissRequest = { onClose(menu) },
+                    modifier = Modifier.clockControl(menu.marker, row, drawing = menu),
                     containerColor = palette.popover,
                 ) {
                     if (alarm.missed) {
                         DropdownMenuItem(
                             text = { Text("Dismiss missed alarm", color = palette.foreground) },
-                            onClick = {
-                                menuExpanded = false
-                                onAcknowledgeMissed()
-                            },
+                            onClick = { if (onClose(menu)) onAcknowledgeMissed() },
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("Edit", color = palette.foreground) },
+                        modifier = Modifier.clockControl(EDIT_ALARM_OPTION, row, drawing = menu),
+                        text = { Text(EDIT_ALARM_OPTION, color = palette.foreground) },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Outlined.Edit,
@@ -1314,10 +1357,7 @@ private fun AlarmCard(
                                 modifier = Modifier.size(18.dp),
                             )
                         },
-                        onClick = {
-                            menuExpanded = false
-                            onClick()
-                        },
+                        onClick = onClick,
                     )
                     DropdownMenuItem(
                         text = { Text("Delete", color = palette.destructive) },
@@ -1329,10 +1369,7 @@ private fun AlarmCard(
                                 modifier = Modifier.size(18.dp),
                             )
                         },
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        },
+                        onClick = { if (onClose(menu)) onDelete() },
                     )
                 }
             }
