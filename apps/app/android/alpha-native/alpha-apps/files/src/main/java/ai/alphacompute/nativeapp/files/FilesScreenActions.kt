@@ -239,6 +239,10 @@ internal fun FilesStore.filesScreenSurface(
         return if (loaded != true) loaded else true.takeIf { drawn?.let { handlers.readPreviewSource(it, path) } == entry }
     }
     fun previewRow(label: String, entry: FileEntry) = button(label) {
+        if (uiState.value !== state) return@button false
+        fun previewDrawn(rendered: FilesScreenFrame) =
+            rendered.state.controlGroup === FilesControlGroup.MAIN && rendered.state.entries === state.entries &&
+                FILES_CLOSE_PREVIEW_LABEL in rendered.visible
         if (entry.kind == FileKind.TEXT) {
             val content = handlers.readListedText(frame, entry) ?: return@button false
             if (content.truncated || uiState.value !== state) return@button false
@@ -246,7 +250,7 @@ internal fun FilesStore.filesScreenSurface(
             var result: Boolean? = null
             try {
                 result = verifiedPreviewChange(entry, { setPreviewState(card) }) {
-                    it.state.previewState === card && it.state.entries === state.entries && FILES_CLOSE_PREVIEW_LABEL in it.visible
+                    it.state.previewState === card && previewDrawn(it)
                 }
                 return@button result
             } finally {
@@ -255,7 +259,7 @@ internal fun FilesStore.filesScreenSurface(
         }
         verifiedPreviewChange(entry, { handlers.openPreview(entry) }) { rendered ->
             val page = rendered.state.previewState
-            FILES_CLOSE_PREVIEW_LABEL in rendered.visible &&
+            previewDrawn(rendered) &&
                 when (page) {
                     is QuickPreviewState.Pdf -> entry.kind == FileKind.PDF && page.pageIndex == 0 && page.pageCount > 0
                     is QuickPreviewState.Image -> entry.kind == FileKind.IMAGE && page.width > 0 && page.height > 0
@@ -385,6 +389,9 @@ internal fun FilesStore.filesScreenSurface(
                 changeSelectedItem(::closeInfo) {
                     it.state.controlGroup === FilesControlGroup.SELECTION && FILES_CANCEL_SELECTION_LABEL in it.visible
                 }
+            }
+            if (FilesOrganizer.supportsBuiltInPreview(selected) && FilesRow.forEntry(selected) != null) {
+                previewRow(FILES_PREVIEW_LABEL, selected)
             }
             ownerOptions(selected)
             "files-info"

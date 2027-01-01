@@ -2084,13 +2084,14 @@ private fun NoteEditorScreen(
 
                         Box(
                             modifier = Modifier
+                                .onGloballyPositioned { onControlPlaced(NotesScreenControl.DONE, it) }
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable(onClick = onBack)
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "Done",
+                                text = NotesScreenControl.DONE.label,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.foreground,

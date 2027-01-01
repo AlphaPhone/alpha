@@ -192,7 +192,10 @@ public final class NativeAppScreensTest {
             assertFalse(control.has("value"));
             if ("Rename".equals(control.getString("label"))) assertEquals("destructive", control.getString("consequence"));
         }
-        for (String action : List.of("Share", "Delete", "Rename", "Open folder in position 1", "Select report.pdf")) {
+        var preview = screen(parse("files", "files-info", button("Close"), button("Preview"), button("Rename")));
+        assertFalse(preview.getJSONArray("controls").getJSONObject(1).has("consequence"));
+        assertNull(parse("files", "files-info", field("Preview")));
+        for (String action : List.of("Share", "Delete", "Rename", "Preview", "Open folder in position 1", "Select report.pdf")) {
             assertNull(parse("files", "files-selection", cancel, button(action)));
         }
     }
@@ -645,6 +648,16 @@ public final class NativeAppScreensTest {
     }
 
     @Test public void ownerCanReviewDiscardAndMailboxChangesButSearchDoesNotNeedReview() throws Exception {
+        var exits = screen(parse("notes", "notes-editor", button("Back"), button("Done"))).getJSONArray("controls");
+        for (int index = 0; index < exits.length(); index++) {
+            var exit = exits.getJSONObject(index);
+            assertEquals("destructive", exit.getString("consequence"));
+            assertTrue(checkReview("notes-editor", button(exit.getString("label"))).contains("blank note"));
+        }
+        assertFalse(screen(parse("notes", "notes-selection", button("Done"))).getJSONArray("controls").getJSONObject(0).has("consequence"));
+        var reminder = screen(parse("calendar", "calendar-reminder", button("Back to calendar"), button("Dismiss")));
+        assertFalse(reminder.getJSONArray("controls").getJSONObject(1).has("consequence"));
+        assertNull(parse("calendar", "calendar-reminder", button("Back to calendar"), button("Snooze reminder 10 minutes")));
         for (String layer : List.of("clock-new-alarm", "clock-edit-alarm", "calendar-new-event", "calendar-edit-event",
             "contacts-new", "contacts-edit")) checkReview(layer, button("Cancel"));
         for (String layer : List.of("reminders-editor", "reminders-edit-editor", "reminders-list")) checkReview(layer, button("Back"));
