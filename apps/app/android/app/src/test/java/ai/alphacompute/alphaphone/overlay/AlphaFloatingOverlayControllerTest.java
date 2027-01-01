@@ -2906,7 +2906,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals("orchard.invalid", android.lastValue);
             assertEquals(List.of("Done.", "Done."), replies);
             var typed = AlphaNativeScreen.BrowserCommand.parse(
-                AlphaNativeScreen.BrowserCommand.localRequest("Could you please type orchid.invalid into the Address field"));
+                AlphaNativeScreen.BrowserCommand.localRequest("Could you please type orchid.invalid into the Address field?"));
             assertNotNull(typed);
             task.visit.browserControl(typed, () -> true, replies::add);
             android.reads.get(previousReads + 3).reply().accept(List.of(field));

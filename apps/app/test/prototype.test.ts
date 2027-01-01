@@ -580,6 +580,8 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   await submit("Could you please type tea  with roses into the Search Google or type a URL field");
   expect(await search.inputValue()).toBe("tea  with roses");
+  await submit("Please enter tea  with roses. in the Search Google or type a URL field?");
+  expect(await search.inputValue()).toBe("tea  with roses.");
   expect(await offer()).not.toContain("roses");
   await submit("Press Clear search");
   expect(await search.inputValue()).toBe("");

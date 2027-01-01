@@ -456,11 +456,13 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.namedPhoneUse("Fill my Search Google or type a URL field with tea")));
         for (String request : List.of("Can you fill this Address with tea  with roses.",
             "Could you please fill the Address field with tea  with roses.",
+            "Would you type tea  with roses. into my Address field?",
             "Would you type tea  with roses. into my Address field", "Please enter tea  with roses. in Address")) {
             assertNull(AlphaOverlayChatClient.namedPhoneUse(request));
             assertEquals(address, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
         }
-        for (String request : List.of("Enter Exact  words in Find in page", "Could you please type Exact  words into the Find in page field")) {
+        for (String request : List.of("Enter Exact  words in Find in page", "Could you please type Exact  words into the Find in page field",
+            "Enter Exact  words in Find in page field.")) {
             assertEquals(fill, AlphaNativeScreen.BrowserCommand.parse(AlphaNativeScreen.BrowserCommand.localRequest(request)));
         }
         assertEquals(search, AlphaNativeScreen.BrowserCommand.parse(
@@ -470,6 +472,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNotNull(bounded);
         assertEquals(longest, bounded.value());
         for (String request : List.of("Type " + longest + "x into Address", "Type private into Address and press Go",
+            "Type private into Address field? and press Go", "Type private into Address field? in Find in page field.",
+            "Type private into Address?",
             "Type private into Address in Find in page", "Enter words in London into Address", "Type private into Address field field",
             "Type private  into Address", "Type  private into Address", "Enter private into the\tAddress",
             "Type \u00a0private into Address", "Enter private\u2028words in Find in page",

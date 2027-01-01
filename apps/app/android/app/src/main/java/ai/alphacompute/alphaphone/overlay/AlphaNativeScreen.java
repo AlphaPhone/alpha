@@ -427,7 +427,7 @@ final class AlphaNativeScreen {
         private static final Pattern DESTINATION = Pattern.compile("(?i) in(?:to)? ((?:" + String.join("|", FIELD_PREFIXES)
             + ")(?:" + String.join("|", BROWSER.layers().values().stream().flatMap(Set::stream)
                 .filter(control -> "field".equals(control.role())).map(control -> Pattern.quote(control.label())).toList())
-            + ")(?:" + String.join("|", FIELD_SUFFIXES) + "))(?!\\p{L})");
+            + "))(?!\\p{L})(?: field[.!?]*)?");
         private static final Pattern UNSAFE_LITERAL = Pattern.compile(
             "(?i)^\\p{Z}|\\p{Z}$|[\\p{Cc}\\p{Zl}\\p{Zp}\"“”]| in(?:to)? "
                 + "|\\b(?:then|instead|unless|without|and (?:press|tap|click|fill|open|type|enter|search|submit|send))\\b");
