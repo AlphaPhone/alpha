@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -355,6 +356,10 @@ final class AlphaNativeScreen {
     sealed interface AssistantCommand {
         Set<String> layers();
         Control control();
+
+        default boolean readsControls() {
+            return this == AssistantNavigation.READ;
+        }
 
         default boolean appOnly() {
             return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
@@ -2271,7 +2276,8 @@ final class AlphaNativeScreen {
         });
     }
 
-    void localAssistantControl(AssistantCommand command, ScreenRead read, BooleanSupplier live, Consumer<String> reply) {
+    void localAssistantControl(AssistantCommand command, ScreenRead read, BooleanSupplier live, BiConsumer<String, BooleanSupplier> answer) {
+        Consumer<String> reply = text -> answer.accept(text, null);
         Target target = foreground;
         if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant() || readBusy()) {
             reply.accept(ASSISTANT_UNSEEN);
@@ -2284,8 +2290,11 @@ final class AlphaNativeScreen {
                 reply.accept(ASSISTANT_UNSEEN);
                 return;
             }
-            if (command == AssistantNavigation.READ) {
-                reply.accept(offer.localAssistantSummary(read));
+            if (command.readsControls()) {
+                long generation = foregroundGeneration;
+                long expires = SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS;
+                answer.accept(offer.localAssistantSummary(read), () -> generation == foregroundGeneration
+                    && SystemClock.elapsedRealtime() < expires && live.getAsBoolean() && current(target));
                 return;
             }
             OfferedAction action = command.layers().contains(offer.layer()) ? offer.actions().get(command.control()) : null;

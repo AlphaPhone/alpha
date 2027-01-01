@@ -748,6 +748,7 @@ public final class AlphaFloatingOverlayController implements
     private FrameLayout sheetHeaderMarkBadge;
     private TextView sheetPrivacyBadge;
     private LinearLayout attachMediaSheet;
+    private List<LinearLayout> ownerAttachmentTiles = List.of();
     private LinearLayout attachScreenshotTile;
     private Button screenContextButton;
     private Button screenshotChoice;
@@ -5103,6 +5104,7 @@ public final class AlphaFloatingOverlayController implements
         sheetHeaderMarkBadge = null;
         sheetPrivacyBadge = null;
         attachMediaSheet = null;
+        ownerAttachmentTiles = List.of();
         attachScreenshotTile = null;
         screenContextButton = null;
         screenshotChoice = null;
@@ -6669,14 +6671,16 @@ public final class AlphaFloatingOverlayController implements
         tilesRow.setOrientation(LinearLayout.HORIZONTAL);
         tilesRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        tilesRow.addView(createAttachTile(ctx, "Photo library", "Photos", R.drawable.ic_alpha_lucide_image,
-            () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_PHOTOS)));
-        tilesRow.addView(createAttachTile(ctx, "Take photo", "Camera", R.drawable.ic_alpha_lucide_camera,
-            () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_CAMERA)));
-        tilesRow.addView(createAttachTile(ctx, "Files", "Files", R.drawable.ic_alpha_lucide_file_text,
-            () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_FILES)));
         attachScreenshotTile = createAttachTile(ctx, "Capture screenshot", "Screen", R.drawable.ic_alpha_lucide_scan);
-        tilesRow.addView(attachScreenshotTile);
+        ownerAttachmentTiles = List.of(
+            createAttachTile(ctx, "Photo library", "Photos", R.drawable.ic_alpha_lucide_image,
+                () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_PHOTOS)),
+            createAttachTile(ctx, "Take photo", "Camera", R.drawable.ic_alpha_lucide_camera,
+                () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_CAMERA)),
+            createAttachTile(ctx, "Files", "Files", R.drawable.ic_alpha_lucide_file_text,
+                () -> launchMediaPicker(AlphaOverlayMediaPickerActivity.MODE_FILES)),
+            attachScreenshotTile);
+        ownerAttachmentTiles.forEach(tilesRow::addView);
         updateAttachScreenshotTileState();
         attachSearchTile = createAttachTile(ctx, "Search chat", "Search", R.drawable.ic_alpha_lucide_search,
             this::openSheetSearchBar);
@@ -9664,9 +9668,12 @@ public final class AlphaFloatingOverlayController implements
         } else {
             ChatOrigin origin = chatOrigin();
             BooleanSupplier consent = currentAssistConsent(assist);
+            boolean spokenRead = speakReply && command.readsControls();
             assist.localAssistantControl(command, screenRead,
-                () -> currentComposer(visit) && consent.getAsBoolean() && origin.equals(chatOrigin()),
-                text -> showLocalAssistantReply(screenRead.reply(text), speakReply));
+                () -> currentComposer(visit, spokenRead) && consent.getAsBoolean() && origin.equals(chatOrigin())
+                    && (!spokenRead || assist.localAssistant() && !controlActive && !protectedForeground
+                        && pendingScreenReview == null && !sheetDismissing),
+                (text, current) -> showLocalAssistantReply(screenRead.reply(text), speakReply, current));
         }
         return true;
     }
@@ -9755,7 +9762,11 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private static boolean mountedSheetControl(ComposerVisit visit, View control) {
-        return shownOnSheet(control) && control.isEnabled() && control.getWindowToken() == visit.field().getWindowToken();
+        return visibleSheetControl(visit, control) && control.isEnabled();
+    }
+
+    private static boolean visibleSheetControl(ComposerVisit visit, View control) {
+        return shownOnSheet(control) && control.getWindowToken() == visit.field().getWindowToken();
     }
 
     private void pressVoiceDictation(String command) {
@@ -9775,6 +9786,18 @@ public final class AlphaFloatingOverlayController implements
         return new View[] { sheetExpandButton, hideSheetControl, sheetHistoryButton,
             historyNewChat, historyClose, attachSearchTile, sheetSearchInput, sheetSearchPrevButton,
             sheetSearchNextButton, sheetSearchCloseButton, attachButton, inputField, sendButton };
+    }
+
+    private void describeOwnerAttachments(ComposerVisit visit, StringJoiner controls) {
+        if (!visibleSheetControl(visit, attachMediaSheet)) return;
+        for (var tile : ownerAttachmentTiles) {
+            if (tile.getChildAt(1) instanceof TextView caption && visibleSheetControl(visit, caption)) {
+                controls.add(caption.getText() + (tile.isEnabled() ? "" : " (disabled)"));
+            }
+        }
+        for (var choice : new Button[] { screenshotChoice, screenContextButton }) {
+            if (visibleSheetControl(visit, choice) && choice.getParent() == attachMediaSheet) controls.add(choice.getText());
+        }
     }
 
     private boolean matchesSheetCaption(ComposerVisit visit, View control, String name) {
@@ -9828,6 +9851,7 @@ public final class AlphaFloatingOverlayController implements
             for (View control : sheetControls()) {
                 if (mountedSheetControl(visit, control)) controls.add(control.getContentDescription());
             }
+            describeOwnerAttachments(visit, controls);
             if (sheetHistoryList != null) {
                 for (int index = 0; index < sheetHistoryList.getChildCount(); index++) {
                     HistoryRow row = visibleHistoryRow(visit, index);
