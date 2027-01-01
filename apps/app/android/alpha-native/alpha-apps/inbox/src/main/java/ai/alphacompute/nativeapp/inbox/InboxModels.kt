@@ -182,6 +182,7 @@ data class InboxUiState(
     val composeSender: GoogleMailAccount? = null,
     val unconfirmedSend: String? = null,
     val discarding: Boolean = false,
+    internal val loadedListRead: Long? = null,
 ) {
     fun canLoadMessageImages(message: MailFullMessage): Boolean =
         message.bodyHtml != null && !isLoadingThread && (loadRemoteImages || message.summary.id in shownImageMessageIds)

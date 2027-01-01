@@ -8,10 +8,12 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.MailRevocation
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 
 internal const val UNCONFIRMED_SEND_NOTICE = "Gmail couldn’t confirm this send. Check Sent before sending again."
 internal const val SAVED_DRAFT_NOTICE = "Send the original draft in Gmail. Changes here are not saved to Gmail."
@@ -276,6 +278,7 @@ class InboxStore(
                 shownImageMessageIds = emptySet(),
                 isLoadingThread = false,
                 messages = cached,
+                loadedListRead = null,
                 nextPageToken = null,
             )
         }
@@ -293,6 +296,7 @@ class InboxStore(
         val account = state.activeAccount ?: return false
         val pageToken = if (loadMore) state.nextPageToken else null
         if (loadMore && pageToken.isNullOrBlank()) return false
+        val liveList = !loadMore || state.loadedListRead == listRead
 
         _uiState.update { it.copy(isLoadingList = true) }
         val request = ++listRead
@@ -323,6 +327,7 @@ class InboxStore(
                     it.copy(
                         connectionStatus = InboxConnectionStatus.CONNECTED,
                         messages = combined,
+                        loadedListRead = request.takeIf { liveList },
                         nextPageToken = res.value.nextPageToken,
                         isLoadingList = false,
                         lastSyncedAtMs = nowProvider(),
@@ -384,11 +389,11 @@ class InboxStore(
         if (listed is CloudCallResult.AccessDenied) revokeAccess()
         val accounts = (listed as? CloudCallResult.Ok)?.value?.filter { it.canRead } ?: return null
         val target = accounts.singleOrNull { it.connectionId == notice.accountId } ?: return null
-        val read = cloudClient.readThreadOrMessage(target.connectionId, notice.messageId, notice.threadId)
+        val read = cloudClient.readThreadOrMessage(target.connectionId, notice.messageId, notice.threadId, ::stillCurrent)
         if (!stillCurrent()) return null
         if (read is CloudCallResult.AccessDenied) revokeAccess()
         val message = (read as? CloudCallResult.Ok)?.value?.singleOrNull { it.summary.id == notice.messageId } ?: return null
-        if (!notice.matches(message.summary)) return null
+        if (message.previewOnly || !notice.matches(message.summary)) return null
         accessRead++
         cache.saveAccounts(accounts)
         if (before.activeAccount != target) switchMailbox(accounts, target, InboxConnectionStatus.CONNECTED)
@@ -409,7 +414,39 @@ class InboxStore(
         return message.summary
     }
 
-    suspend fun openMessage(messageId: String): Boolean {
+    private val MailSummary.isEmail: Boolean
+        get() = id.isNotBlank() && threadId.isNotBlank() && draftId == null && "DRAFT" !in labels
+
+    // spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"
+    internal fun reviewableRow(state: InboxUiState, position: Int): MailSummary? {
+        if (state !== _uiState.value || state.loadedListRead != listRead || !cloudClient.isConnected ||
+            state.connectionStatus != InboxConnectionStatus.CONNECTED || state.activeAccount == null ||
+            state.folder == MailFolder.DRAFTS || state.showsSearch && state.searchQuery.isBlank() ||
+            state.isLoadingList || state.isLoadingThread || state.isOperating || state.isSending || state.menuOpen ||
+            state.composeDraft != null || state.hasPrivatePrompt || state.selectedMessageId != null
+        ) return null
+        val row = state.visibleMessages.getOrNull(position - 1) ?: return null
+        return row.takeIf { row.isEmail && state.messages.singleOrNull { it.id == row.id } === row }
+    }
+
+    internal suspend fun openReviewedRow(state: InboxUiState, position: Int, current: () -> Boolean): Boolean? {
+        val action = currentCoroutineContext()
+        if (!action.isActive || !current()) return false
+        val row = reviewableRow(state, position) ?: return false
+        val access = accessRead
+        val opened = openMessage(row.id) {
+            val live = _uiState.value
+            action.isActive && current() && access == accessRead && live.activeAccount == state.activeAccount &&
+                state.loadedListRead == listRead && live.folder == state.folder && live.showsSearch == state.showsSearch &&
+                live.loadRemoteImages == state.loadRemoteImages && live.composeDraft == null && !live.hasPrivatePrompt &&
+                !live.menuOpen && live.connectionStatus == InboxConnectionStatus.CONNECTED && cloudClient.isConnected
+        }
+        return opened.takeIf { it }
+    }
+
+    suspend fun openMessage(messageId: String): Boolean = openMessage(messageId, null)
+
+    private suspend fun openMessage(messageId: String, review: (() -> Boolean)?): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false
         val summary = state.messages.firstOrNull { it.id == messageId } ?: return false
@@ -445,12 +482,34 @@ class InboxStore(
         }
 
         val request = ++threadRead
-        val res = cloudClient.readThreadOrMessage(account.connectionId, summary.id, summary.threadId)
-        val live = _uiState.value
-        if (request != threadRead || live.activeAccountId != account.connectionId || live.selectedMessageId != messageId) return false
+        fun sameReader(): Boolean {
+            val live = _uiState.value
+            return request == threadRead && live.activeAccount == account && live.selectedMessageId == messageId
+        }
+        val res = try {
+            cloudClient.readThreadOrMessage(account.connectionId, summary.id, summary.threadId) {
+                sameReader() && (review == null || review())
+            }
+        } catch (ce: CancellationException) {
+            if (review != null && request == threadRead) closeMessage()
+            throw ce
+        }
+        if (!sameReader()) return false
+        if (review != null && !review() && res !is CloudCallResult.AccessDenied) {
+            closeMessage()
+            return false
+        }
         when (res) {
             is CloudCallResult.Ok -> {
+                val opened = res.value.singleOrNull { it.summary.id == messageId }
+                if (review != null && (opened == null || opened.previewOnly || !opened.summary.isEmail ||
+                        opened.summary.threadId != summary.threadId || opened.summary.historyId != summary.historyId)
+                ) {
+                    closeMessage()
+                    return false
+                }
                 res.value.forEach { full ->
+                    if (full.previewOnly) return@forEach
                     cache.saveMessageBody(
                         accountId = account.connectionId,
                         messageId = full.summary.id,
@@ -464,13 +523,12 @@ class InboxStore(
                         isLoadingThread = false,
                     )
                 }
-                val openedMessage = res.value.singleOrNull { it.summary.id == messageId }?.summary
-                if (summary.isUnread && account.canModify && openedMessage?.isUnread == true && message(messageId) == summary) {
-                    markReadState(messageId, unread = false, silent = true)
+                fun mayMark() = message(messageId) == summary && (review == null || request == threadRead && review())
+                if (summary.isUnread && account.canModify && opened?.previewOnly == false && opened.summary.isUnread && mayMark()) {
+                    relabel(summary, LabelChange.READ, silent = true, current = ::mayMark)
                 }
-                val after = _uiState.value
-                return request == threadRead && after.activeAccountId == account.connectionId &&
-                    after.selectedMessageId == messageId && after.threadMessages.any { it.summary.id == messageId }
+                val body = _uiState.value.threadMessages.singleOrNull { it.summary.id == messageId }
+                return sameReader() && body?.previewOnly == false && (review == null || review())
             }
             is CloudCallResult.AccessDenied -> return revokeAccess()
             is CloudCallResult.Offline -> {
@@ -574,8 +632,9 @@ class InboxStore(
         if (!review.matches(uiState.value)) return false
         val visit = mailbox
         val read = threadRead
-        val result = cloudClient.readThreadOrMessage(review.accountId, review.messageId, review.threadId)
-        if (mailbox != visit || threadRead != read || !review.matches(uiState.value)) return false
+        fun stillCurrent() = mailbox == visit && threadRead == read && review.matches(uiState.value)
+        val result = cloudClient.readThreadOrMessage(review.accountId, review.messageId, review.threadId, ::stillCurrent)
+        if (!stillCurrent()) return false
         if (result is CloudCallResult.AccessDenied) return revokeAccess()
         return result is CloudCallResult.Ok && review.matches(result.value)
     }
@@ -739,7 +798,10 @@ class InboxStore(
         val origin = _uiState.value
         fun stillCurrent() = mailbox == visit && active() && _uiState.value === origin
         val res = try {
-            when (val current = cloudClient.readThreadOrMessage(account.connectionId, pending.message.id, pending.message.threadId)) {
+            val current = cloudClient.readThreadOrMessage(
+                account.connectionId, pending.message.id, pending.message.threadId, ::stillCurrent,
+            )
+            when (current) {
                 is CloudCallResult.Ok -> {
                     if (!stillCurrent()) {
                         if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }

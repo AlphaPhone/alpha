@@ -226,6 +226,7 @@ object InboxJsonCodec {
     fun parseSearchPage(json: String?): MailSearchPage? {
         val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
         val messages = obj.arr("messages").mapNotNull { parseCard(it as? MailJson.Obj) }
+        if (messages.distinctBy { it.id }.size != messages.size) return null
         return MailSearchPage(
             messages = messages,
             nextPageToken = obj.str("nextPageToken")?.takeIf { it.isNotBlank() },
@@ -265,6 +266,7 @@ object InboxJsonCodec {
     fun parseDraftsPage(json: String?): MailSearchPage? {
         val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
         val drafts = obj.arr("drafts").mapNotNull { parseDraftCard(it as? MailJson.Obj) }
+        if (drafts.distinctBy { it.id }.size != drafts.size) return null
         return MailSearchPage(
             messages = drafts,
             nextPageToken = obj.str("nextPageToken")?.takeIf { it.isNotBlank() },
@@ -502,16 +504,19 @@ object InboxJsonCodec {
         if (obj == null) return null
         val card = parseCard(obj.obj("message") ?: obj) ?: return null
         val attachments = obj.arr("attachments").mapNotNull { parseAttachment(it as? MailJson.Obj) }
-        val rawBody = obj.str("bodyText") ?: obj.str("body") ?: ""
+        val rawBody = obj.str("bodyText") ?: obj.str("body")
         val rawHtml = obj.str("bodyHtml")?.takeIf { it.isNotBlank() }
             ?: obj.str("htmlBody")?.takeIf { it.isNotBlank() }
+        val text = MailTextUtils.formatReadableBody(rawBody.orEmpty(), rawHtml)
         return MailFullMessage(
             summary = card.copy(
                 hasAttachments = card.hasAttachments || attachments.isNotEmpty(),
             ),
-            bodyText = MailTextUtils.formatReadableBody(rawBody, rawHtml),
+            bodyText = text,
             bodyHtml = rawHtml,
             attachments = attachments,
+            previewOnly = rawBody == null && text.isBlank() && attachments.isEmpty() &&
+                MailRemoteImageParser.extractRemoteImages(rawHtml).isEmpty(),
         )
     }
 

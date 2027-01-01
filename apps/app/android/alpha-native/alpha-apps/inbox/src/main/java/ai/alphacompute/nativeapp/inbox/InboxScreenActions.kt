@@ -2,8 +2,10 @@ package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -24,11 +26,15 @@ internal class InboxVisit {
     var active = true
 }
 
+internal class MountedInboxRow(val position: Int, val message: MailSummary)
+
 class InboxScreenFrame internal constructor(
     internal val state: InboxUiState,
     internal val visible: Set<String>,
     internal val search: DrawnSearchPill<InboxUiState>? = null,
     internal val visit: InboxVisit = InboxVisit(),
+    internal val rows: List<MountedInboxRow> = emptyList(),
+    internal val body: MailFullMessage? = null,
 )
 
 internal val InboxUiState.unreadAction get() = if (unreadOnly) "Show all mail" else "Unread only"
@@ -38,6 +44,7 @@ internal fun InboxStore.inboxScreenSurface(
     frame: InboxScreenFrame,
     scope: CoroutineScope,
     refreshPhotos: () -> Unit = {},
+    currentVisit: () -> Boolean = { frame.visit.active },
     confirm: suspend (InboxUiState, (InboxScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
@@ -215,6 +222,23 @@ internal fun InboxStore.inboxScreenSurface(
                     button(folder.label) {
                         load(folder, folder == MailFolder.INBOX && state.unreadOnly) { selectFolder(folder) }
                     }
+                }
+                for (row in frame.rows) {
+                    if (controls.size >= SCREEN_CONTROL_LIMIT) break
+                    val position = row.position
+                    if (position !in screenRowPositions || reviewableRow(state, position) != row.message) continue
+                    controls.add(ScreenControl.ReviewedRow("Open email in position $position") {
+                        val result = openReviewedRow(state, position, currentVisit)
+                        if (result != true) return@ReviewedRow result
+                        val reader = uiState.value
+                        val message = reader.threadMessages.singleOrNull { it.summary.id == row.message.id }
+                            ?: return@ReviewedRow null
+                        if (message.previewOnly || reader.selectedMessageId != row.message.id ||
+                            reader.activeAccount != state.activeAccount || reader.folder != state.folder ||
+                            reader.composeDraft != null || reader.isLoadingThread || !currentVisit()
+                        ) return@ReviewedRow null
+                        confirm(reader) { currentVisit() && it.body === message && "Back" in it.visible }
+                    })
                 }
             }
             if (state.showsSearch) "inbox-search" else "inbox-list"
