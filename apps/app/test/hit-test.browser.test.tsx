@@ -11155,6 +11155,7 @@ describe("Browser hit-test", () => {
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "launcher-calendar-refresh", outcome: "applied" }));
     await expect.element(readError).not.toBeInTheDocument();
     expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private Calendar Event|private-launcher-calendar-fixture|Private lunch/u);
+    await page.viewport(390, 600);
     const hour = "New event at 2 PM";
     const timeline = page.getByRole("region", { name: "Calendar timeline", exact: true });
     const freeHour = timeline.getByRole("button", { name: hour, exact: true });
@@ -11165,9 +11166,11 @@ describe("Browser hit-test", () => {
     const wednesday = currentHour();
     const port = timeline.element();
     port.scrollTop += freeHour.element().getBoundingClientRect().top - port.getBoundingClientRect().top + 10;
+    expect(freeHour.element().getBoundingClientRect().top).toBeLessThan(port.getBoundingClientRect().top);
     expect(screenRunNow(slot, false, wednesday)).toBe("ControlNotRun");
     freeHour.element().scrollIntoView({ block: "center", behavior: "instant" });
     expect(screenRunNow(slot, false, wednesday)).toBe("ControlRunsNow");
+    await page.viewport(390, 844);
     await openAfterAskSheet(alpha, page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "T 26", exact: true }));
     const event = timeline.getByRole("button", { name: /Private Calendar Event/ });
     await expect.element(event).toBeVisible();
