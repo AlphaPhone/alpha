@@ -1471,27 +1471,30 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const marked = request === undefined && currentComposer.away === "Asked" ? draftSlot(board, currentComposer.binding) : undefined
     const store = try KeyValueStore.KeyValueStore
     const mark = { revision: currentComposer.draft.base, length: board.outgoing.length }
+    let redacted = false
     const sent = effect (direct: boolean) => {
       const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
-      if (asksDirect && !direct && requestedFiles !== undefined && !sameFiles(requestedFiles, try review.filesContext())) return "SourceUnavailable" as const
+      if (asksDirect && requestedFiles !== undefined && !sameFiles(requestedFiles, try review.filesContext())) return "SourceUnavailable" as const
       const outgoing = turnScreen.atSend === undefined ? screen : try turnScreen.atSend
       const sharesScreen = outgoing?.observation?.sensitive === false
       const sameSource = !sharesScreen || turnScreen.current === undefined || (try turnScreen.current)
       const active = try conversation.get()
+      const confirmed = active.observing || (needsStructured && optionalFieldsOk && active.support.status === "Failed")
       if (!sameSource || board.draftSeat !== seat || !Conversation.canFinish(active, ticket) || active.turn.stopping
         || active.context.revision !== context.revision || (try history.get()).chosen !== chats.chosen
-        || (sharesScreen && (active.context.sensitive || !active.observing))
+        || (sharesScreen && (active.context.sensitive || !confirmed || active.support.ticket !== current.support.ticket))
         || (attachedPage !== undefined && (outgoing?.browserPage === undefined || board.snapshot().page !== attachedPage))
       ) return "SourceUnavailable" as const
+      redacted = turnScreen.atSend !== undefined && outgoing?.observation?.sensitive === true
       const metadata = {
         ...outgoing,
         ...(choice !== undefined && told ? { askBeforeActing: true } : {}),
-        ...(effectiveTold ? delivery(views.clientId, shownViews, direct ? "direct-files-v1" : undefined) : {}),
-        ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
+        ...(effectiveTold && !redacted ? delivery(views.clientId, shownViews, direct ? "direct-files-v1" : undefined) : {}),
+        ...(!redacted && pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
         ...(quoted === undefined ? {} : { replyToMessageId: quoted.id }),
       }
       const stopWaiting = marked === undefined ? undefined : (try Turns).beforePost(text, (id) => Effect.runPromise(keepSendKey(store, marked, { ...mark, id })))
-      const posting = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(headers === undefined ? {} : { headers }) }))
+      const posting = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(redacted || headers === undefined ? {} : { headers }) }))
       const withMaps = currentSurface().mode !== "overlay" && context.showing.tag === "App" && context.showing.view === "Maps" && !context.sensitive
       const bringing = contained(conversation.send({ type: "bring", ticket, view: "Maps" }), "keeping the turn over the Maps it brings forward")
       const result = (withMaps ? relayingMaps(known.record.id, (try Turns).ask, bringing, posting) : posting) catch () => undefined
@@ -1511,13 +1514,13 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
     if (targetsFiber !== undefined) try addFinalizer(() => Fiber.interrupt(targetsFiber))
     const first = try sent(asksDirect)
-    const resend = first !== "SourceUnavailable" && asksDirect && resendWithoutMode(first, asksDirect)
+    const resend = first !== "SourceUnavailable" && asksDirect && !redacted && resendWithoutMode(first, asksDirect)
     const result = resend ? try sent(false) : first
     if (result === "SourceUnavailable") {
       board.drop(pageTicket, mine)
       return try endRefused(queue, ticket, true, Conversation.canRefuse(try conversation.get(), ticket))
     }
-    const directFiles = asksDirect && !resend
+    const directFiles = asksDirect && !resend && !redacted
     const untold = result?.kind === "Replied" ? try untoldReplied(known.record.id, result.reply, !(try Turns).streamed(result.clientMessageId)) : []
     if (!(try seatStillRunning(board, seat))) { Queue.offerUnsafe(queue, { type: "lose", ticket }); Queue.endUnsafe(queue); return }
     const event = ended(ticket, wasHeard(), result)
@@ -1546,8 +1549,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       try settleReplied({
         newNote: plainWords !== undefined && !context.sensitive && openFile === undefined
           && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),
-        ticket, told: choice === undefined && (told || lateSupport), context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit, asked,
-        directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn,
+        ticket, told: !redacted && choice === undefined && (told || lateSupport), context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine,
+        visit: redacted ? undefined : visit, asked, directFiles, requestedFiles, outsideOrigin, enrolled: redacted ? undefined : enrolled,
+        messageTarget, voicemail, sms, inboxDraft, transcript, result, untold, pendingBeforeTurn: redacted ? emptyPendingReviews : pendingBeforeTurn,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
       board.messageNumber(result.reply.userMessageId)

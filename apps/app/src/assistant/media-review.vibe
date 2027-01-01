@@ -345,7 +345,7 @@ function sameTrail(expected: readonly View[], current: readonly View[]): boolean
 }
 
 export function sameFiles(before: FilesReadContext, after: FilesReadContext | undefined): boolean {
-  if (after === undefined || before.listing !== after.listing || before.search !== after.search) return false
+  if (after === undefined || before.listing !== after.listing || before.search !== after.search || before.searching !== after.searching) return false
   const { where } = before
   const now = after.where
   return where.inCategory === now.inCategory && where.category === now.category && where.trail.length === now.trail.length

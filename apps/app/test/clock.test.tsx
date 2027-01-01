@@ -1674,10 +1674,12 @@ describe("Clock journeys", () => {
     const visit = () => screenVisit(screenShown("clock", 1, false, true, false), "Press Increase minutes");
     const actions = ["Increase minutes", "Back to timers", "Start"].map((label) => ({ type: "screen_press", label } as const));
     const setMinutes = { type: "screen_fill", label: "Minutes", value: "9" } as const;
+    const setLabel = { type: "screen_fill", label: "Timer label", value: "Tea" } as const;
     const before = visit();
     expect(screenRunNow(setMinutes, false, before)).toBe("ControlRunsNow");
     await press("Increase minutes");
     expect(screenRunNow(setMinutes, false, before)).toBe("ControlNotRun");
+    expect(screenRunNow(setLabel, false, before)).toBe("ControlRunsNow");
     await press("Decrease minutes");
     expect(minutesInput()).toBe("5");
     const restored = visit();
@@ -1695,6 +1697,14 @@ describe("Clock journeys", () => {
     await press("Decrease hours");
     expect(hoursInput()).toBe("0");
     expect(button("Decrease hours")?.disabled).toBe(true);
+    const sameRequest = screenVisit(screenShown("clock", 1, false, true, false), "Set Minutes to 9 and Timer label to Tea");
+    expect(screenRunNow(setMinutes, false, sameRequest)).toBe("ControlRunsNow");
+    await fill("Minutes", "9");
+    expect(minutesInput()).toBe("9");
+    expect(screenRunNow(setMinutes, false, sameRequest)).toBe("ControlNotRun");
+    expect(screenRunNow(setLabel, false, sameRequest)).toBe("ControlRunsNow");
+    await fill("Timer label", "Tea");
+    expect(screenRunNow(setLabel, false, sameRequest)).toBe("ControlNotRun");
   });
 
   it('Offers unified top-right actions per tab and multi-select bulk delete via Clock options (spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {

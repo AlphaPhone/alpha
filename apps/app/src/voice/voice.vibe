@@ -1422,11 +1422,10 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     const now = try conversation.get()
     return now.observing && !now.context.sensitive && (try currentRequest)
   }
-  const atSource = effect {
-    return (try stillTalking) && conversation !== undefined && (try conversation.get()).context.revision === screen?.context.revision
-      && (try shell.get()).trail.at(-1) === sourceView
+  const atSource = effect { return (try stillTalking) && conversation !== undefined && (try conversation.get()).context.revision === screen?.context.revision }
+  const screenCurrent = effect {
+    return (observation?.current === undefined || (try observation.current)) && (try shell.get()).trail.at(-1) === sourceView
   }
-  const screenCurrent = observation?.current ?? succeed(true)
   const readyToSend = review !== undefined && (files !== undefined || origin !== undefined)
   const direct = enrolled !== undefined && readyToSend && (try atSource) ? enrolled : undefined
   const refused: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
@@ -1453,8 +1452,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     const headers = review === undefined ? undefined
       : directTurn !== undefined ? try review.turnHeaders(directTurn, files !== undefined)
       : enrolled !== undefined && (try atSource) ? try review.turnHeaders(enrolled, false) : undefined
-    if (direct !== undefined && directTurn === undefined && files !== undefined && review !== undefined
-      && !sameFiles(files, try review.filesContext())) return "Retired" as const
+    if (files !== undefined && review !== undefined && !sameFiles(files, try review.filesContext())) return "Retired" as const
     const shown = admittedScreen && views !== undefined ? delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1") : undefined
     const outgoing = observation?.atSend === undefined ? observation?.metadata : try observation.atSend
     if (outgoing?.observation?.sensitive === false && !(try screenCurrent)) return "Retired" as const

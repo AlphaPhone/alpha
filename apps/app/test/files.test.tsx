@@ -956,13 +956,14 @@ describe("Files on a phone", () => {
     world.ask.metadata = [];
     try {
       await sendChat("What is selected here?");
-      await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
+      await drawn(() => vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1)));
       await openMenu("Files options");
       await vi.waitFor(() => expect(menuItem("Browse storage")).toBeDefined());
     } finally {
       refusal.resolve();
+      delete world.ask.beforeModeRefusal;
     }
-    await until(alpha, chat, Conversation, (s) => s.turn.send.outcome === "Refused");
+    await drawn(() => vi.waitFor(() => expect(chat.runSync(Conversation.use((m) => m.get())).turn.send.outcome).toBe("Refused")));
     expect(world.ask.metadata).toHaveLength(1);
     expect(world.ask.said).toEqual(sent);
   });
