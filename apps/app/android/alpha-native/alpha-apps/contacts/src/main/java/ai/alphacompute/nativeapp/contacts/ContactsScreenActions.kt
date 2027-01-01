@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
@@ -213,8 +214,9 @@ internal fun ContactsStore.contactsScreenSurface(
             })
         }
         val rows = frame.targets.filterIsInstance<ContactsPlacement.Row>()
-            .filter { it.position in screenRowPositions }.sortedBy { it.position }.take(11)
+            .filter { it.position in screenRowPositions }.sortedBy { it.position }
         for (row in rows) {
+            if (size >= SCREEN_CONTROL_LIMIT) break
             add(ScreenControl.Button("Open contact in position ${row.position}") {
                 if (!openContact(row.contactId)) return@Button false
                 confirmChange { it.state.selectedContact?.id == row.contactId && ContactsPlacement.Button.BACK in it.targets }

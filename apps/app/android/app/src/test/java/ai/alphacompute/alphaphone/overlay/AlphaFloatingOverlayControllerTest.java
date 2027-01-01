@@ -2959,11 +2959,26 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotNull(pick);
         assertTrue(pick.availableOn(tabs.layer()));
         assertFalse(pick.availableOn(page.layer()));
+        var lateTabs = new ArrayList<DirectAction>();
+        for (int index = 9; index <= 15; index++) {
+            lateTabs.add(nativeAction("browser", "browser-tabs", "button", "Open tab in position " + index));
+        }
+        lateTabs.add(nativeAction("browser", "browser-tabs", "button", "Back to page"));
+        lateTabs.add(nativeAction("browser", "browser-tabs", "button", "New tab"));
+        var scrolled = AlphaNativeScreen.Offer.parse(browser, lateTabs, 3);
+        assertNotNull(scrolled);
+        var ninth = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Tap the open tab in position 9 button"));
+        assertNotNull(ninth);
+        assertEquals("Press Open tab in position 9", ninth.summary());
+        assertTrue(ninth.availableOn(scrolled.layer()));
+        assertFalse(ninth.availableOn(page.layer()));
+        lateTabs.add(nativeAction("browser", "browser-tabs", "button", "Open tab in position 16"));
+        assertNull(AlphaNativeScreen.Offer.parse(browser, lateTabs, 4));
         tab.getExtras().putString("url", "https://example.test/private");
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(tab), 3));
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(nativeAction("browser", "browser-page", "button", "Open tab in position 1")), 3));
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(nativeAction("browser", "browser-tabs", "field", "Open tab in position 1")), 3));
-        for (String label : List.of("Open tab in position 0", "Open tab in position 9", "Open tab in position 02",
+        for (String label : List.of("Open tab in position 0", "Open tab in position 1000000000", "Open tab in position 02",
             "Open tab in position 2 Page", "Open tab by title", "Close tab")) {
             assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press " + label)));
             assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(nativeAction("browser", "browser-tabs", "button", label)), 3));

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.files
 
+import ai.alphacompute.nativeapp.common.screen.SCREEN_CONTROL_LIMIT
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
@@ -42,7 +43,6 @@ internal const val FILES_LIST_LABEL = "List view"
 internal const val FILES_FOLDER_NAME_LABEL = "Folder name"
 internal const val FILES_NAME_LABEL = "Name"
 internal const val FILES_CANCEL_LABEL = "Cancel"
-private const val FILES_CONTROL_LIMIT = 16
 
 internal fun breadcrumbLabel(index: Int): String =
     if (index == 0) FILES_INTERNAL_LABEL else "Open breadcrumb in position ${index + 1}"
@@ -338,7 +338,7 @@ internal fun FilesStore.filesScreenSurface(
             val marked = requireNotNull(state.selection)
             if (state.currentDirectoryPath != state.rootPath) {
                 for ((label, entry) in frame.visibleRows()) {
-                    if (controls.size >= FILES_CONTROL_LIMIT) break
+                    if (controls.size >= SCREEN_CONTROL_LIMIT) break
                     selectionChange(label, { toggleSelection(entry) }) {
                         if (entry in marked) marked - entry else marked + entry
                     }
@@ -554,7 +554,7 @@ internal fun FilesStore.filesScreenSurface(
                 if (state.section == FilesSection.BROWSE) {
                     val trail = state.breadcrumbs
                     for (index in 0 until trail.lastIndex) {
-                        if (controls.size >= FILES_CONTROL_LIMIT) break
+                        if (controls.size >= SCREEN_CONTROL_LIMIT) break
                         val ancestor = trail[index]
                         if (ancestor.label == "." || ancestor.label == "..") break
                         change(breadcrumbLabel(index), { handlers.openDirectory(ancestor.path) }) {
@@ -563,7 +563,7 @@ internal fun FilesStore.filesScreenSurface(
                         }
                     }
                     for ((label, entry) in frame.visibleRows()) {
-                        if (controls.size >= FILES_CONTROL_LIMIT) break
+                        if (controls.size >= SCREEN_CONTROL_LIMIT) break
                         val path = entry.path ?: continue
                         if (FilesOrganizer.parentPath(state.rootPath, path) != state.currentDirectoryPath ||
                             FilesOrganizer.normalizePath(path) != path || path.substringAfterLast('/') in setOf(".", "..")

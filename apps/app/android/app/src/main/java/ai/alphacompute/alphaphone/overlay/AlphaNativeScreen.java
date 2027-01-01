@@ -109,6 +109,8 @@ final class AlphaNativeScreen {
     private static final String NATIVE_PHONE_RECENTS = "phone-recents";
     private static final String NATIVE_PHONE_CONTACTS = "phone-contacts";
     private static final String ROW_ORDINAL = "[1-9][0-9]{0,8}";
+    private static final String BROWSER_TAB_PREFIX = "Open tab in position ";
+    private static final Pattern BROWSER_TAB_POSITION = Pattern.compile(BROWSER_TAB_PREFIX + "(" + ROW_ORDINAL + ")", Pattern.CASE_INSENSITIVE);
     private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position (" + ROW_ORDINAL + ")");
     private static final Pattern NATIVE_CONTACT_POSITION = Pattern.compile("Open (?:favorite )?contact in position " + ROW_ORDINAL);
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
@@ -314,6 +316,7 @@ final class AlphaNativeScreen {
             if (layers.containsKey(layer)) {
                 switch (layer) {
                     case "photos-all", "photos-videos", "photos-albums", "photos-album",
+                        CONTACTS_LIST, CONTACTS_FAVORITES, "files-library", "files-filter", "files-selection",
                         "calendar-day", "calendar-agenda", "calendar-search", WORKFLOWS_LIST,
                         NATIVE_PHONE_CONTACTS, NATIVE_PHONE_RECENTS, NATIVE_MESSAGES_LIST,
                         "maps-main", MAPS_PANE, MAPS_SAVED -> { return AlphaIpcContract.MAX_SCREEN_CONTROLS; }
@@ -438,7 +441,7 @@ final class AlphaNativeScreen {
             new Control("button", "Cancel editing")),
         "browser-menu", Set.of(new Control("button", "Close menu"), new Control("button", "Library"),
             new Control("button", "New tab"), new Control("button", "Find in page")),
-        "browser-tabs", browserTabs(),
+        "browser-tabs", withButtons(Set.of(), "Back to page", "New tab"),
         "browser-bookmarks", BROWSER_LIBRARY,
         "browser-history", BROWSER_LIBRARY,
         "browser-library", withButtons(BROWSER_LIBRARY, "Retry"),
@@ -498,7 +501,7 @@ final class AlphaNativeScreen {
         }
 
         boolean availableOn(String layer) {
-            return BROWSER.layers().getOrDefault(layer, Set.of()).contains(control);
+            return BROWSER.layers().getOrDefault(layer, Set.of()).contains(control) || targetsNativeRow(BROWSER, layer, control);
         }
 
         static BrowserCommand parse(AlphaOverlayChatClient.NamedPhoneUse named) {
@@ -536,7 +539,7 @@ final class AlphaNativeScreen {
                     if (fill == "field".equals(control.role()) && control.label().equalsIgnoreCase(label)) return control;
                 }
             }
-            return null;
+            return fill ? null : browserTab(label);
         }
 
         String summary() {
@@ -763,12 +766,9 @@ final class AlphaNativeScreen {
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
 
-    private static Set<Control> browserTabs() {
-        var tabs = new HashSet<Control>();
-        for (int position = 1; position <= 8; position++) {
-            tabs.add(new Control("button", "Open tab in position " + position));
-        }
-        return withButtons(tabs, "Back to page", "New tab");
+    private static Control browserTab(String label) {
+        var match = BROWSER_TAB_POSITION.matcher(label);
+        return match.matches() ? new Control("button", BROWSER_TAB_PREFIX + match.group(1)) : null;
     }
 
     private static Set<Control> calendarMonth() {
@@ -843,6 +843,9 @@ final class AlphaNativeScreen {
 
     private static boolean targetsNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (BROWSER_ACTIVITY.equals(app.activity())) {
+            return "browser-tabs".equals(layer) && control.equals(browserTab(control.label()));
+        }
         if (NATIVE_FILES.equals(app.activity())) {
             return "files-selection".equals(layer) && FILES_SELECTION_POSITION.matcher(control.label()).matches();
         }
@@ -1106,6 +1109,7 @@ final class AlphaNativeScreen {
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
             Set<Integer> rowPositions = new HashSet<>();
+            int browserTargets = 0;
             String workflowType = null;
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
@@ -1257,6 +1261,7 @@ final class AlphaNativeScreen {
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = calendarDate || recent != null || opensNativeContactPosition(app, place, control)
                     || targetsNativeRow(app, place, control);
+                if (position && BROWSER_ACTIVITY.equals(activity) && ++browserTargets >= AlphaIpcContract.MAX_RETAINED_BROWSER_PAGES) return null;
                 if (NATIVE_FILES.equals(activity) && ("files-library".equals(place) || "files-filter".equals(place))
                     && "button".equals(control.role())) {
                     var entry = FILES_ENTRY_POSITION.matcher(label);

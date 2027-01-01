@@ -1690,8 +1690,9 @@ class BrowserLogicTest {
         assertNull(offer())
     }
 
+    // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"
     @Test
-    fun tabCardsKeepOriginalPositionsWithinTheSignedControlsEvenWithLaterTabs() {
+    fun tabCardsKeepOriginalPositionsWithinTheSignedControlsEvenWithLaterTabs() = runTest {
         val store = createStore()
         repeat(6) { requireNotNull(store.openNewTab()) }
         val retained = mutableMapOf<String, RetainedPage>()
@@ -1708,17 +1709,40 @@ class BrowserLogicTest {
         val current = addPage(10)
         val visible = mutableSetOf(eighth, ninth)
         val frames = BrowserScreenFrames({ visible }, { retained[it.id] }).apply { foregroundChanged(true) }
+        val assistant = Any()
+        val actions = ScreenActions<Any, BrowserScreenFrame> { store.browserScreenSurface(it, frames) }
+        fun offer() = actions.offer(assistant, frames.capture(store.uiState.value))
+        fun labels() = requireNotNull(offer()).targets.map { it.label }.toSet()
+        fun ninthTarget() = requireNotNull(offer()).targets.single { it.label == "Open tab in position 9" }.id
+        suspend fun press(id: String) = actions.perform(assistant, frames.capture(store.uiState.value), id, ScreenInput.Press)
         store.setActiveSheet(BrowserSheet.TABS)
-        fun labels(): Set<String> {
-            val frame = requireNotNull(frames.capture(store.uiState.value))
-            return requireNotNull(store.browserScreenSurface(frame, frames)).controls.map { it.label }.toSet()
-        }
-        assertEquals(setOf("New tab", "Back to page", "Open tab in position 8"), labels())
+        val switcher = setOf("New tab", "Back to page")
+        assertEquals(switcher + setOf("Open tab in position 8", "Open tab in position 9"), labels())
         visible.remove(eighth)
-        assertEquals(setOf("New tab", "Back to page"), labels())
+        assertEquals(switcher + "Open tab in position 9", labels())
+        val stale = ninthTarget()
+        val page = requireNotNull(retained.remove(ninth))
+        assertEquals(false, press(stale))
+        assertEquals(switcher, labels())
         assertEquals(current, store.uiState.value.activeTabId)
+        retained[ninth] = page
+        val selected = async(start = CoroutineStart.UNDISPATCHED) { press(ninthTarget()) }
+        frames.capture(store.uiState.value)
+        assertFalse(selected.isCompleted)
+        frames.pageDrawn(store.uiState.value, page.view)
+        assertEquals(true, selected.await())
+        assertEquals(ninth, store.uiState.value.activeTabId)
+        visible.addAll(listOf(eighth, current))
+        for (position in 11..16) visible.add(addPage(position))
+        store.setActiveSheet(BrowserSheet.TABS)
+        assertEquals(switcher + (8..14).map { "Open tab in position $it" }, labels())
+        visible.remove(eighth)
+        assertEquals(switcher + (9..15).map { "Open tab in position $it" }, labels())
+        requireNotNull(store.openNewTab(isPrivate = true))
         store.selectTab(ninth)
         assertEquals(ninth, store.uiState.value.activeTabId)
+        store.setActiveSheet(BrowserSheet.TABS)
+        assertNull(offer())
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

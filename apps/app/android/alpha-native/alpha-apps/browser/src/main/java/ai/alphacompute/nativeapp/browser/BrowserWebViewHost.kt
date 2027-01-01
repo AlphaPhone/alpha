@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.alphaphone.browser.SiteSearch
+import ai.alphacompute.ipc.AlphaIpcContract.MAX_RETAINED_BROWSER_PAGES
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.eliza.plugins.browsersurface.BrowserBlobCapture
 import ai.eliza.plugins.browsersurface.BrowserEffectWatch
@@ -440,7 +441,7 @@ class BrowserWebViewPool(
             }
         }
         val existing = entries.remove(tab.id)
-        if (existing == null && tab.isLoading) trimBackgroundPages(tab.id, LIVE_PAGES - 1)
+        if (existing == null && tab.isLoading) trimBackgroundPages(tab.id, MAX_RETAINED_BROWSER_PAGES - 1)
         val managed = existing ?: tab.createNativePage(onNavigationError) { createManagedWebView(tab) } ?: run {
             container.removeAllViews()
             return
@@ -1482,7 +1483,6 @@ class BrowserWebViewPool(
     }
 
     companion object {
-        private const val LIVE_PAGES = 8
         private const val LOAD_TIMEOUT_MS = 30_000L
         private const val MAX_SPA_SEARCH_RETRIES = 3
         private const val SPA_SEARCH_RETRY_MS = 500L

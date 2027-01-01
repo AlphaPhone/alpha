@@ -879,6 +879,7 @@ public final class NativeAppScreensTest {
         actions.add(action("maps", "maps-results", button("Open result in position 17")));
         assertNull(AlphaNativeScreen.Offer.parse(component("maps"), actions, 1));
         for (String layer : List.of("photos-all", "photos-videos", "photos-album", "photos-albums",
+            "contacts-list", "contacts-favorites", "files-library", "files-filter", "files-selection",
             "calendar-day", "calendar-agenda", "calendar-search", "workflows-list", "clock-add-city",
             "phone-contacts", "phone-recents", "messages-list", "maps-main", "maps-saved", "maps-search")) {
             String view = layer.substring(0, layer.indexOf('-'));
@@ -888,6 +889,9 @@ public final class NativeAppScreensTest {
                 case "clock-add-city" -> "Add city in result";
                 case "phone-recents" -> "Expand recent call";
                 case "phone-contacts" -> "Open favorite contact";
+                case "contacts-list", "contacts-favorites" -> "Open contact";
+                case "files-library", "files-filter" -> "Open folder";
+                case "files-selection" -> "Toggle item";
                 case "messages-list" -> "Open conversation";
                 case "photos-albums" -> "Open album";
                 case "maps-main", "maps-search", "maps-saved" -> "Open saved place";
@@ -896,6 +900,8 @@ public final class NativeAppScreensTest {
             var visible = new ArrayList<Control>();
             if (view.equals("maps")) visible.add(layer.equals("maps-saved") ? button("Close saved places") : field("Search"));
             if (view.equals("clock")) visible.add(field("Search cities"));
+            if (layer.equals("files-selection")) visible.add(button("Cancel selection"));
+            if (view.equals("contacts")) visible.add(field("Search contacts"));
             int last = switch (view) {
                 case "maps" -> 200;
                 case "clock" -> 999;
