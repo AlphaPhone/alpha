@@ -219,6 +219,24 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   );
 });
 
+function bindNewMessageOpen(runtime: MessagesProps["runtime"], listVisit: string): RefCallback<HTMLButtonElement> {
+  return (button) => {
+    if (!button) return;
+    return suiteScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-messages]");
+      const before = currentMessages(runtime);
+      if (!root || messagesListVisit(before) !== listVisit) return undefined;
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        return !button.isConnected && anchor.closest("[data-alpha-messages]") === root
+          && after.front && after.pane === "New" && after.newDraft.visit === before.newDraft.visit + 1
+          && anchor.getAttribute("data-alpha-messages-draft-visit") === String(after.newDraft.visit)
+          && anchor.querySelector(toField) !== null;
+      };
+    }, listVisit, "local-draft");
+  };
+}
+
 function Threads({ runtime, messages: { state, can, send }, onBack, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
   const launcher = useCanvas(runtime, launcherOf).state;
   const standalone = use(StandaloneView) === "Messages";
@@ -311,21 +329,6 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const thinOlder = standalone && ordinaryThreads(state) && can(olderThreads) && threads.length > 0 && handoff === undefined && draftOpening === undefined;
   const thinFilters = layer !== undefined && settledThreads(state) && handoff === undefined && draftOpening === undefined
     && query === heldQuery && can(state.chip === "AllThreads" ? unread : all);
-  const bindNew: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || !thinNew) return;
-    return suiteScreenDestination(button, () => {
-      const root = button.closest("[data-alpha-messages]");
-      const before = currentMessages(runtime);
-      if (!root || messagesListVisit(before) !== listVisit) return undefined;
-      return (anchor) => {
-        const after = currentMessages(runtime);
-        return !button.isConnected && anchor.closest("[data-alpha-messages]") === root
-          && after.front && after.pane === "New" && after.newDraft.visit === before.newDraft.visit + 1
-          && anchor.getAttribute("data-alpha-messages-draft-visit") === String(after.newDraft.visit)
-          && anchor.querySelector(toField) !== null;
-      };
-    }, listVisit, "local-draft");
-  };
   const bindOlder: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinOlder) return;
     return suiteScreenDestination(button, () => {
@@ -445,7 +448,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
           {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-suite-control={messagesSearchLayer} onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
           {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new
-            ref={thinNew ? bindNew : undefined} data-alpha-suite-control={thinNew ? messagesDraftLayer : undefined}
+            ref={thinNew ? bindNewMessageOpen(runtime, listVisit) : undefined} data-alpha-suite-control={thinNew ? messagesDraftLayer : undefined}
             disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
         </AppHeader>
       )}
