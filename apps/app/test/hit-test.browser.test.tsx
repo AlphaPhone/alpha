@@ -4054,43 +4054,66 @@ describe("Browser hit-test", () => {
     expect(suiteBridge()?.perform(beforeReview)).toBe("refused");
     expect(suiteOffer()).toBeUndefined();
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
-    const retainedMessage = revisedMessage.element();
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     const openTextFile = page.getByRole("button", { name: /^Open Private reviewed Inbox attachment\.txt/u });
-    await openTextFile.click();
-    await review.getByRole("button", { name: "Open", exact: true }).click();
     const preview = page.getByRole("dialog", { name: privateFile, exact: true });
-    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
     const closeFile = preview.getByRole("button", { name: "Close", exact: true });
-    await expect.element(closeFile).toBeEnabled();
-    const attachmentOffer = suiteOffer();
-    expect(attachmentOffer).toMatchObject({ layer: "inbox-attachment", controls: [
-      { role: "button", label: "Close", id: expect.any(String) as unknown },
-    ] });
-    const attachmentScreen = seeScreen(document);
-    expect([attachmentScreen?.layer, attachmentScreen?.controls.map(({ control }) => control.label)]).toEqual(["Attachment", ["Close"]]);
-    expect([JSON.stringify(attachmentOffer), attachmentScreen?.text].join(" ")).not.toMatch(/Private reviewed Inbox|Fixture private content|SHA-256|Save as|Save/u);
-    const olderAttachment = attachmentOffer?.controls[0]?.id ?? "";
+    const openPreview = async (retiredClose?: string) => {
+      await openTextFile.click();
+      await expect.element(review).toBeVisible();
+      if (retiredClose) expect(suiteBridge()?.perform(retiredClose)).toBe("refused");
+      expect(suiteOffer()).toBeUndefined();
+      await review.getByRole("button", { name: "Open", exact: true }).click();
+      await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
+      await expect.element(closeFile).toBeEnabled();
+      if (retiredClose) expect(suiteBridge()?.perform(retiredClose)).toBe("refused");
+      const attachmentOffer = suiteOffer();
+      expect(attachmentOffer).toMatchObject({ layer: "inbox-attachment", controls: [
+        { role: "button", label: "Close", id: expect.any(String) as unknown },
+      ] });
+      const attachmentScreen = seeScreen(document);
+      expect([attachmentScreen?.layer, attachmentScreen?.controls.map(({ control }) => control.label)]).toEqual(["Attachment", ["Close"]]);
+      expect([JSON.stringify(attachmentOffer), attachmentScreen?.text].join(" ")).not.toMatch(/Revised|Private reviewed Inbox|Fixture private content|SHA-256|Save as|Save/u);
+      return attachmentOffer?.controls[0]?.id ?? "";
+    };
+    const closePreview = async (retiredClose: string) => {
+      const reader = revisedMessage.element();
+      await openPreview(retiredClose);
+      const before = [[...world.inbox.bodyReads], [...world.inbox.attachmentReads], world.inbox.savedAttachments.size, [...world.inbox.changes]];
+      const closed = await actThin("Close");
+      await expect.element(preview).not.toBeInTheDocument();
+      await expect.element(openTextFile).toBeEnabled();
+      expect(revisedMessage.element()).toBe(reader);
+      expect([world.inbox.bodyReads, world.inbox.attachmentReads, world.inbox.savedAttachments.size, world.inbox.changes]).toEqual(before);
+      return closed;
+    };
+    const retainedMessage = revisedMessage.element();
+    const olderAttachment = await openPreview();
     await closeFile.click();
     await expect.element(preview).not.toBeInTheDocument();
     await expect.element(openTextFile).toBeEnabled();
-    await openTextFile.click();
-    await expect.element(review).toBeVisible();
-    expect(suiteBridge()?.perform(olderAttachment)).toBe("refused");
-    expect(suiteOffer()).toBeUndefined();
-    await review.getByRole("button", { name: "Open", exact: true }).click();
-    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
-    expect(suiteBridge()?.perform(olderAttachment)).toBe("refused");
-    const beforeAttachmentClose = [[...world.inbox.bodyReads], [...world.inbox.attachmentReads], world.inbox.savedAttachments.size, [...world.inbox.changes]];
-    await actThin("Close");
-    await expect.element(preview).not.toBeInTheDocument();
-    await expect.element(openTextFile).toBeEnabled();
+    const closedAttachment = await closePreview(olderAttachment);
     expect(revisedMessage.element()).toBe(retainedMessage);
-    expect([world.inbox.bodyReads, world.inbox.attachmentReads, world.inbox.savedAttachments.size, world.inbox.changes]).toEqual(beforeAttachmentClose);
     expect(world.inbox.attachmentReads).toEqual(["g1/2", "g1/2"]);
     expect(world.inbox.savedAttachments.size).toBe(0);
     await actThin("Back to the list");
     await expect.element(revised).toHaveFocus();
     expect(list.element()).toBe(retained);
+    await actThin("Search email");
+    await search.fill("Revised");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(standup).not.toBeInTheDocument();
+    await expect.element(revised).toBeEnabled();
+    expect(list.element().firstElementChild?.contains(revised.element())).toBe(true);
+    await actThin("Open email in position 1", undefined, true);
+    await expect.element(openTextFile).toBeEnabled();
+    await closePreview(closedAttachment);
+    await actThin("Back to the list");
+    await expect.element(search).toHaveValue("Revised");
+    await expect.element(revised).toBeEnabled();
+    expect(suiteOffer()?.layer).toBe("inbox-search");
+    await actThin("Back to inbox");
+    await expect.element(standup).toBeEnabled();
     world.inbox.offline = true;
     await page.getByRole("button", { name: "Mail options", exact: true }).click();
     await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();
@@ -4121,7 +4144,7 @@ describe("Browser hit-test", () => {
     await actThin("Back to the list");
     await expect.element(revised).toBeVisible();
     expect(suiteOffer()).toEqual(messageList);
-    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], ["g1/2", "g1/2"]]);
+    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], ["g1/2", "g1/2", "g1/2"]]);
   }, 30_000);
 
   const openSuiteFiles = async () => {
@@ -5562,20 +5585,30 @@ describe("Browser hit-test", () => {
     const quickToday = page.getByRole("button", { name: "Today", exact: true });
     const quickTomorrow = page.getByRole("button", { name: "Tomorrow", exact: true });
     await expect.element(quick).toBeEnabled();
+    const opening = (position: number) => suiteOffer()?.controls.find(({ label }) => label === `Open reminder in position ${position}`);
+    const expectRowsWithheld = () => {
+      const offer = suiteOffer();
+      expect(offer?.controls.some(({ label }) => label.startsWith("Open reminder in position "))).toBe(false);
+      const screen = seeScreen(document);
+      const description = JSON.stringify([offer, screen?.text, screen?.controls.map(({ control }) => control)]);
+      for (const value of [privateList, alphabetical.title, alphabetical.notes, scheduled.title, "Private quick add draft"]) {
+        expect(description).not.toContain(value);
+      }
+    };
+    await expect.poll(() => opening(2)?.id).toBeDefined();
+    const beforeQuick = opening(2)?.id ?? "";
+    expect(beforeQuick).not.toBe("");
     await quick.fill("Private quick add draft");
     await expect.element(quick).toHaveValue("Private quick add draft");
+    expect(suiteBridge()?.perform(beforeQuick)).toBe("refused");
+    expectRowsWithheld();
     await quickToday.click();
     await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
     await expect.element(quickTomorrow).toHaveAttribute("aria-pressed", "false");
-    const openDuringQuickDraft = () => {
-      const id = suiteOffer()?.controls.find(({ label }) => label === "Open reminder in position 2")?.id ?? "";
-      expect(id).not.toBe("");
-      expect(suiteBridge()?.perform(id)).toBe("refused");
-    };
-    openDuringQuickDraft();
+    expectRowsWithheld();
     await expect.element(quick).toHaveValue("Private quick add draft");
     await quick.fill("");
-    openDuringQuickDraft();
+    expectRowsWithheld();
     await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
     await quick.fill("Private quick add draft");
     const quickOffer = suiteOffer();
@@ -5605,7 +5638,6 @@ describe("Browser hit-test", () => {
     expect(suiteBridge()?.perform(closedDraft, "Closed quick draft")).toBe("refused");
     await expect.element(quick).toHaveValue("");
 
-    const opening = (position: number) => suiteOffer()?.controls.find(({ label }) => label === `Open reminder in position ${position}`);
     const second = page.getByText(alphabetical.title, { exact: true });
     await expect.element(second).toBeVisible();
     await expect.poll(() => opening(1)?.id).toBeDefined();

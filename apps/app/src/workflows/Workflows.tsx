@@ -252,7 +252,7 @@ function SignedOutAddOptions({ addRef, hasClock, bindClockOpen, showClock, onPho
       <ListRow className={addRow} title="Alarm" aria-label="Clock alarms" leading={<ClockIcon />} trailing={<ChevronRight aria-hidden className="size-4" />}
         disabled={!hasClock} aria-haspopup="dialog" onClick={showClock} ref={bindClockOpen} data-alpha-suite-control={bindClockOpen ? workflowsClockLayer : undefined} />
       <details className="group rounded-lg">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center text-sm text-muted-foreground">
+        <summary data-alpha-suite-control="" className="flex min-h-11 cursor-pointer list-none items-center text-sm text-muted-foreground">
           <span className="group-open:hidden">More options</span>
           <span className="hidden group-open:inline">Fewer options</span>
         </summary>
