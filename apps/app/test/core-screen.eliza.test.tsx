@@ -66,6 +66,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let activeDraft: (typeof draftThrough)[number] | undefined;
   let draft: string;
   let prompts = false;
+  let unreadOnly = false;
   const clockTabs = {
     tab: "Timers", actionable: [1],
     controls: [{ role: "tab", label: "Timers", value: "selected" }, { role: "tab", label: "Alarms" }],
@@ -129,6 +130,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
             { role: "option", label: "High priority", value: "selected" },
             { role: "option", label: "All priorities", value: "Kept on this phone" },
           ],
+        } : view === "messages" && !activeDraft ? {
+          view, layer: "messages-search", text: "Search conversations", revision: actions.length + 1, lease,
+          actionable: [0, unreadOnly ? 1 : 2],
+          controls: [
+            { role: "field", label: "Search conversations", value: "Private query" },
+            { role: "toggle", label: "All", value: unreadOnly ? "off" : "on" },
+            { role: "toggle", label: "Unread", value: unreadOnly ? "on" : "off" },
+          ],
         } : view === "clock" && !activeDraft ? {
           view, layer: "clock-timers", revision: actions.length + 1, lease, ...clockScreen,
         } : activeDraft ? {
@@ -153,6 +162,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
+        else if (view === "messages" && asked.role === "button" && asked.label === "Unread") unreadOnly = true;
         else if (asked.role === "field" && asked.label === activeDraft?.label && asked.value !== undefined) draft = asked.value;
         else if (notesPanel === "editor" && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "List view";
@@ -263,12 +273,15 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(filters?.asked).toContain("workflows-filters");
     expect(filters?.asked).not.toContain("chatHeight");
     expect(filters?.asked).toMatch(/"value"\s*:\s*"selected"/u);
-    const beforeSelected = exchanges.filter(({ path }) => path.endsWith("/messages/stream")).length;
-    lease = crypto.randomUUID();
-    sendEvent?.("turn", { id: "already-selected", text: "Press All types", conversation });
-    await onScreen(() => expect(replies.find(({ id }) => id === "already-selected"))
-      .toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." }));
-    expect(exchanges.filter(({ path }) => path.endsWith("/messages/stream"))).toHaveLength(beforeSelected);
+    const expectLocalRefusal = async (id: string, text: string) => {
+      const before = exchanges.filter(({ path }) => path.endsWith("/messages/stream")).length;
+      lease = crypto.randomUUID();
+      sendEvent?.("turn", { id, text, conversation });
+      await onScreen(() => expect(replies.find((reply) => reply.id === id))
+        .toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." }));
+      expect(exchanges.filter(({ path }) => path.endsWith("/messages/stream"))).toHaveLength(before);
+    };
+    await expectLocalRefusal("already-selected", "Press All types");
     expect(actions).toHaveLength(3);
     await prompt("observed", "Select All types", { type: "screen_press", label: "All types" });
     const observedReply = () => replies.find(({ id, kind }) => id === "observed" && kind !== "preview");
@@ -311,10 +324,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     ] } } });
     expect(clock).not.toContain(lease);
     const streams = exchanges.filter(({ path }) => path.endsWith("/messages/stream")).length;
-    lease = crypto.randomUUID();
-    sendEvent?.("turn", { id: "already-active", text: "Press Timers", conversation });
-    await onScreen(() => expect(replies.find(({ id }) => id === "already-active"))
-      .toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." }));
+    await expectLocalRefusal("already-active", "Press Timers");
     for (const invalid of [
       { ...clockTabs, tab: "Kept on this phone" },
       { ...clockTabs, actionable: [0, 1] },
@@ -392,6 +402,20 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
     notesPanel = "list";
+    // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+    view = "messages";
+    await prompt("filter", "Press Unread", { type: "screen_press", label: "Unread" });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "filter" && kind === "finished")?.text).toBe("Done."), 60_000);
+    expect(unreadOnly).toBe(true);
+    const filtered = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Press Unread"))?.asked;
+    expect(filtered).not.toContain("Private query");
+    const filterRequest: unknown = JSON.parse(filtered ?? "{}");
+    expect(filterRequest).toMatchObject({ metadata: { screen: { layer: "messages-search", controls: [
+      { role: "field", label: "Search conversations" },
+      { role: "toggle", label: "All", value: "on" },
+      { role: "toggle", label: "Unread", value: "off" },
+    ] } } });
+    await expectLocalRefusal("repeat-filter", "Press Unread");
     for (const target of draftThrough) {
       activeDraft = target;
       const { view: app, label, layer, noun } = target;

@@ -5989,6 +5989,7 @@ describe("Browser hit-test", () => {
     expect(messages.telephony.sent).toEqual([]);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Pages suite Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
     const messages = { ...scene(), phone: true, image: true };
     messages.telephony.threadPageLimit = 1;
@@ -6005,7 +6006,7 @@ describe("Browser hit-test", () => {
       const olderId = () => suiteOffer()?.controls.find(({ label }) => label === "Older conversations")?.id ?? "";
       const labels = () => suiteOffer()?.controls.map(({ label }) => label);
       await expect.element(older).toBeVisible();
-      await expect.poll(labels).toEqual(["Search messages", "New message", "Older conversations"]);
+      await expect.poll(labels).toEqual(["Search messages", "New message", "All", "Unread", "Older conversations"]);
       const stale = olderId();
       expect(stale).not.toBe("");
       await page.getByRole("button", { name: "Search messages", exact: true }).click();
@@ -6039,18 +6040,30 @@ describe("Browser hit-test", () => {
       expect(rows()).toHaveLength(3);
       expect(rows().slice(0, prefix.length)).toEqual(prefix);
       await expect.element(older).not.toBeInTheDocument();
-      expect(labels()).toEqual(["Search messages", "New message"]);
+      expect(labels()).toEqual(["Search messages", "New message", "All", "Unread"]);
       for (const privateWord of ["Maya", "Private older reply", "Another older reply", "+14155550123"]) {
         expect(JSON.stringify(suiteOffer())).not.toContain(privateWord);
       }
+      const filters = () => suiteOffer()?.controls.filter(({ role }) => role === "toggle");
+      expect(filters()).toEqual([{ role: "toggle", label: "All" }, { role: "toggle", label: "Unread", id: expect.any(String) as unknown }]);
+      const unread = await actThin("Unread");
+      expect(rows()).toHaveLength(1);
+      expect(suiteBridge()?.perform(unread)).toBe("refused");
+      expect(filters()).toEqual([{ role: "toggle", label: "All", id: expect.any(String) as unknown }, { role: "toggle", label: "Unread" }]);
+      expect(olderId()).toBe("");
+      await actThin("All");
+      await expect.element(older).toBeVisible();
+      expect(olderId()).not.toBe("");
       expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([before, []]);
     } finally {
       await close();
     }
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Retries suite Messages reads (spec/app/messages/index.md, "Story: See my conversations")', async () => {
     const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: messages.now, body: "Meet me at five", read: true });
     const unavailable = () => Promise.reject(new Error("Synthetic conversation read unavailable"));
     messages.telephony.beforeThreadPage = unavailable;
     const unchangedMessages = JSON.stringify(messages.telephony.texts);
@@ -6058,14 +6071,14 @@ describe("Browser hit-test", () => {
       world: messages, surface: { mode: "app", view: "Messages" },
     });
     try {
-      const retry = page.getByRole("button", { name: "Retry", exact: true });
-      const retryId = () => suiteOffer()?.controls.find(({ label }) => label === "Retry")?.id ?? "";
+      const actionId = (name: "Retry" | "All" | "Unread") => suiteOffer()?.controls.find(({ label }) => label === name)?.id ?? "";
       const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+      const ben = page.getByRole("button", { name: "Ben Ortiz", exact: true });
       const failure = page.getByText("Couldn’t load conversations", { exact: true });
-      const readAgain = async () => {
-        await expect.element(retry).toBeEnabled();
-        await expect.poll(retryId).not.toBe("");
-        const handle = retryId();
+      const readFrom = async (name: Parameters<typeof actionId>[0]) => {
+        await expect.element(page.getByRole("button", { name, exact: true })).toBeEnabled();
+        await expect.poll(() => actionId(name)).not.toBe("");
+        const handle = actionId(name);
         const reading = Promise.withResolvers<void>();
         const finish = Promise.withResolvers<void>();
         messages.telephony.beforeThreadPage = () => { reading.resolve(); return finish.promise; };
@@ -6082,15 +6095,28 @@ describe("Browser hit-test", () => {
         await expect.element(failure).not.toBeInTheDocument();
       };
       await expect.element(failure).toBeVisible();
-      await readAgain();
+      expect(suiteOffer()?.controls.filter(({ role }) => role === "toggle")).toEqual([]);
+      await readFrom("Retry");
       await expect.element(maya).toBeVisible();
+      await expect.element(ben).toBeVisible();
+      messages.telephony.beforeThreadPage = unavailable;
+      const failedFilter = actionId("Unread");
+      expect(suiteBridge()?.perform(failedFilter)).toBe("pending");
+      await expect.element(failure).toBeVisible();
+      await expect.poll(() => suiteBridge()?.status(failedFilter), { timeout: 6_000 }).toBe("uncertain");
+      expect(suiteOffer()?.controls.filter(({ role }) => role === "toggle")).toEqual([]);
+      await readFrom("Retry");
+      await expect.element(maya).toBeVisible();
+      await expect.element(ben).not.toBeInTheDocument();
+      await actThin("All");
+      await expect.element(ben).toBeVisible();
       await actThin("Search messages");
       const query = page.getByRole("searchbox", { name: "Search conversations", exact: true });
       messages.telephony.beforeThreadPage = unavailable;
       await query.fill("prior private query");
       await later(alpha, typingPause);
       await expect.element(failure).toBeVisible();
-      const stale = retryId();
+      const stale = actionId("Retry");
       expect(stale).not.toBe("");
       await query.fill("five");
       await later(alpha, typingPause);
@@ -6100,10 +6126,28 @@ describe("Browser hit-test", () => {
       const search = suiteOffer();
       expect(search?.layer).toBe("messages-search");
       expect(JSON.stringify(search)).not.toMatch(/five|Maya|prior private query/u);
-      await readAgain();
+      await readFrom("Retry");
       expect(query.element()).toBe(field);
       await expect.element(query).toHaveValue("five");
       await expect.element(maya).toBeVisible();
+      await expect.element(ben).toBeVisible();
+      const oldFilter = actionId("Unread");
+      expect(oldFilter).not.toBe("");
+      await query.fill("another private query");
+      await later(alpha, typingPause);
+      await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+      await query.fill("five");
+      await later(alpha, typingPause);
+      await expect.element(ben).toBeVisible();
+      expect(suiteBridge()?.perform(oldFilter)).toBe("refused");
+      await readFrom("Unread");
+      await expect.element(maya).toBeVisible();
+      await expect.element(ben).not.toBeInTheDocument();
+      expect(JSON.stringify(suiteBridge()?.read())).not.toMatch(/five|Maya|Ben|415555|another private query/u);
+      await readFrom("All");
+      await expect.element(ben).toBeVisible();
+      expect(query.element()).toBe(field);
+      await expect.element(query).toHaveValue("five");
       expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([unchangedMessages, []]);
     } finally {
       delete messages.telephony.beforeThreadPage;
@@ -6396,6 +6440,10 @@ describe("Browser hit-test", () => {
     await later(alpha, typingPause);
     await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
     expect(JSON.stringify(suiteOffer())).not.toContain("unmatched private query");
+    await actThin("Unread");
+    await expect.element(query).toHaveValue("unmatched private query");
+    await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+    await actThin("All");
     const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
     await expect.element(clearSearch).toBeVisible();
     const clearId = () => suiteOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";

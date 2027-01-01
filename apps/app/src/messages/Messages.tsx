@@ -134,10 +134,14 @@ const conversationIsReady = (page: MessagesState, thread: number, ticket: number
     && page.page.status === "Loaded" && !page.people && !page.confirming && !removing(page) && page.returning === 0;
 
 const toField = "input[aria-label='To'][data-alpha-suite-control]";
-const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
+type ThreadsLayer = typeof messagesListLayer | typeof messagesSearchLayer;
+const readableThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !smsNeeded(state);
+const threadsLayer = (state: MessagesState, standalone: boolean): ThreadsLayer | undefined => standalone && readableThreads(state)
+  ? state.searching ? messagesSearchLayer : messagesListLayer : undefined;
+const settledThreads = (state: MessagesState) => readableThreads(state) && state.list.status === "Loaded";
+const readyThreads = (state: MessagesState) => settledThreads(state) && !state.searching;
 const ordinaryThreads = (state: MessagesState) => readyThreads(state) && state.chip === "AllThreads" && !state.sought;
-const readySearch = (state: MessagesState) => state.front && state.pane === "Threads" && state.searching && !smsNeeded(state) && state.list.status === "Loaded";
-const retryableThreads = (state: MessagesState) => threadsFailed(state) && (state.searching || (state.chip === "AllThreads" && !state.sought));
+const readySearch = (state: MessagesState) => settledThreads(state) && state.searching;
 const messagesListVisit = (state: MessagesState) => readyThreads(state) || (
   state.front && state.pane === "Threads" && !state.searching && smsNeeded(state) && state.list.status === "Failed")
   ? `${state.newDraft.visit}:${state.list.ticket}:${state.sms.grant}:${state.sms.asked}`
@@ -197,13 +201,13 @@ export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: 
   if (messages.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Messages</Alert>;
   const { state } = messages;
   if (!state) return null;
-  const listAnchor = standalone && ordinaryThreads(state) ? messagesListVisit(state) : undefined;
-  const layerAtRoot = listAnchor !== undefined || (standalone && retryableThreads(state));
-  const threadLayer = state.searching ? messagesSearchLayer : messagesListLayer;
+  const layer = threadsLayer(state, standalone);
+  const listAnchor = layer === messagesListLayer ? messagesListVisit(state) : undefined;
   return (
     <section ref={setView} data-alpha-messages data-sheet={dock.open ? "open" : "closed"} aria-label="Messages"
-      data-alpha-suite-layer={layerAtRoot ? threadLayer : undefined}
-      data-alpha-suite-ready={listAnchor === undefined ? undefined : loadedThreads} data-alpha-messages-list-visit={listAnchor}
+      data-alpha-suite-layer={layer}
+      data-alpha-suite-ready={listAnchor !== undefined ? loadedThreads : standalone && readySearch(state) && !state.sought ? clearedSearch : undefined}
+      data-alpha-messages-list-visit={listAnchor}
       onPointerDownCapture={touch} onKeyDownCapture={touch} onFocusCapture={touch}
       onClickCapture={touch} onInputCapture={touch} onWheelCapture={touch}
       className="group/messages relative flex h-full min-h-0 flex-col overflow-hidden data-[sheet=closed]:pt-2">
@@ -260,7 +264,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
     return trackSearch(clearAfterPending(wait, token, false));
   };
-  const [query, typeQuery, clearQuery] = useTyped(state?.sought ? sought : "", search);
+  const heldQuery = state?.sought ? sought : "";
+  const [query, typeQuery, clearQuery] = useTyped(heldQuery, search);
   const dropSearch = () => {
     const token = bumpSearchGen();
     const wait = pendingSearchRef.current;
@@ -299,10 +304,12 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const handoffOpening = handoff?.phase === "Opening";
   const handoffFailed = handoff?.phase === "OpenFailed";
   const listVisit = standalone ? messagesListVisit(state) : undefined;
-  const listAtRoot = standalone && ordinaryThreads(state);
-  const failedAtRoot = standalone && retryableThreads(state);
+  const layer = threadsLayer(state, standalone);
+  const failedAtRoot = layer !== undefined && threadsFailed(state);
   const thinNew = listVisit !== undefined && handoff === undefined && draftOpening !== "Opening";
-  const thinOlder = listAtRoot && can(olderThreads) && threads.length > 0 && handoff === undefined && draftOpening === undefined;
+  const thinOlder = standalone && ordinaryThreads(state) && can(olderThreads) && threads.length > 0 && handoff === undefined && draftOpening === undefined;
+  const thinFilters = layer !== undefined && settledThreads(state) && handoff === undefined && draftOpening === undefined
+    && query === heldQuery && can(state.chip === "AllThreads" ? unread : all);
   const bindNew: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinNew) return;
     return suiteScreenDestination(button, () => {
@@ -360,36 +367,39 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       return (anchor) => {
         const after = currentMessages(runtime);
         const shown = readInbox();
-        return anchor === header && header.contains(input) && root.contains(viewport) && input.value === ""
+        return anchor === root && root.contains(header) && header.contains(input) && root.contains(viewport) && input.value === ""
           && readySearch(after) && !after.sought && after.chip === before.chip && after.sms.grant === before.sms.grant
           && after.list.ticket === before.list.ticket + 1 && searchGenRef.current === searchGeneration + 1 && shown.sought === ""
           && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
       };
     }, searchRevision);
   };
-  const bindRetry: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || !failedAtRoot) return;
+  // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+  const bindRead = (chip?: MessagesState["chip"]): RefCallback<HTMLButtonElement> => (button) => {
+    if (!button) return;
     return suiteScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const header = root?.querySelector("[data-alpha-messages-search-header],[data-alpha-messages-header]");
       const input = header?.querySelector<HTMLInputElement>("input[type=search]") ?? null;
-      const viewport = button.closest("[data-alpha-messages-threads]");
+      const viewport = root?.querySelector("[data-alpha-messages-threads]");
       const before = currentMessages(runtime);
       const readInbox = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
-      const soughtText = readInbox().sought;
-      if (!root || !header || !viewport || !retryableThreads(before) || before.searching !== searching || before.list.ticket !== state.list.ticket
-        || searchGenRef.current !== searchGeneration || (searching && input?.value !== soughtText)) return undefined;
+      if (!root || !header || !viewport || before.searching !== searching || before.sought !== state.sought || before.list.ticket !== state.list.ticket
+        || before.chip !== state.chip || before.sms.grant !== state.sms.grant || before.newDraft.visit !== state.newDraft.visit
+        || (chip === undefined ? !threadsFailed(before) : !settledThreads(before) || button.getAttribute("aria-pressed") !== "false")
+        || searchGenRef.current !== searchGeneration || readInbox().sought !== sought || (searching && input?.value !== heldQuery)) return undefined;
       return (anchor) => {
         const after = currentMessages(runtime);
         const shown = readInbox();
-        return (anchor === root || anchor === header) && root.contains(header) && root.contains(viewport)
-          && (input === null || (header.contains(input) && input.value === soughtText)) && shown.sought === soughtText
-          && (searching ? readySearch(after) : ordinaryThreads(after)) && after.sought === before.sought && after.chip === before.chip
+        return anchor === root && root.contains(header) && root.contains(viewport)
+          && (input === null || (header.contains(input) && input.value === heldQuery)) && shown.sought === sought
+          && settledThreads(after) && after.searching === searching && after.sought === before.sought && after.chip === (chip ?? before.chip)
+          && after.newDraft.visit === before.newDraft.visit && (chip === undefined || (root.contains(button) && button.getAttribute("aria-pressed") === "true"))
           && after.list.ticket === before.list.ticket + 1 && after.sms.grant === before.sms.grant && searchGenRef.current === searchGeneration
           && viewport.getAttribute("data-alpha-messages-list-read") === String(after.list.ticket)
           && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
       };
-    }, searchRevision, "read");
+    }, `${searchRevision}:${state.chip}:${state.sms.grant}:${state.newDraft.visit}`, "read");
   };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
@@ -405,8 +415,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
     <>
       {searching ? (
         <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header
-          data-alpha-suite-layer={thinSearch && !failedAtRoot ? messagesSearchLayer : undefined}
-          data-alpha-suite-ready={standalone && readySearch(state) && !state.sought && query === "" ? clearedSearch : undefined}>
+          data-alpha-suite-layer={thinSearch && !standalone ? messagesSearchLayer : undefined}>
           {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-suite-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
             <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-suite-control="" placeholder="Search conversations"
@@ -420,8 +429,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
         </header>
       ) : (
         <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header=""
-          data-alpha-suite-layer={!listAtRoot && !failedAtRoot && (thinSearch || thinNew) ? messagesListLayer : undefined}
-          data-alpha-messages-list-visit={listAtRoot ? undefined : listVisit}
+          data-alpha-suite-layer={layer === undefined && (thinSearch || thinNew) ? messagesListLayer : undefined}
+          data-alpha-messages-list-visit={layer === undefined ? listVisit : undefined}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
           {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-suite-control={messagesSearchLayer} onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
           {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new
@@ -437,6 +446,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       {!smsNeeded(state) && (
         <>
           <ThreadsFilterBar chip={state.chip} showQuery={!searching && state.sought} query={query}
+            filters={thinFilters ? { layer, bind: bindRead } : undefined}
             onAll={() => { if (can(all)) void send(all); }}
             onUnread={(next) => { const target = next ? unread : all; if (can(target)) void send(target); }}
             onClearSearch={() => void search("")} />
@@ -444,7 +454,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
             className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
             {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
             {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can(retryThreads) && <Button size="sm" variant="outline"
-              ref={failedAtRoot ? bindRetry : undefined} data-alpha-suite-control={failedAtRoot ? searching ? messagesSearchLayer : messagesListLayer : undefined}
+              ref={failedAtRoot ? bindRead() : undefined} data-alpha-suite-control={failedAtRoot ? layer : undefined}
               onClick={() => void send(retryThreads)}>Retry</Button>}>Couldn’t load conversations</Banner>}
             <ThreadsEmpty state={state} showAll={can(all) ? () => void send(all) : undefined} />
             {state.threads > 0 && (
@@ -487,13 +497,17 @@ function ThreadsAskForm({ query, onType, onAsk, talk }: { query: string; onType:
 }
 
 /** Persistent All / Unread filter chips above the conversation list, plus any active bar search chip. */
-function ThreadsFilterBar({ chip, showQuery, query, onAll, onUnread, onClearSearch }: {
+function ThreadsFilterBar({ chip, showQuery, query, filters, onAll, onUnread, onClearSearch }: {
   chip: MessagesState["chip"]; showQuery: boolean; query: string; onAll: () => void; onUnread: (next: boolean) => void; onClearSearch: () => void;
+  filters: { layer: ThreadsLayer; bind: (choice: MessagesState["chip"]) => RefCallback<HTMLButtonElement> } | undefined;
 }) {
+  const control = (choice: MessagesState["chip"]) => filters && (chip === choice
+    ? { "data-alpha-suite-control": "", "data-screen-observe-only": "" }
+    : { "data-alpha-suite-control": filters.layer, ref: filters.bind(choice) });
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2 empty:hidden" role="group" aria-label="Filter conversations">
-      <Chip pressed={chip === "AllThreads"} data-consequence="none" onPressedChange={onAll}>All</Chip>
-      <Chip pressed={chip === "UnreadThreads"} data-consequence="none" onPressedChange={onUnread}>Unread</Chip>
+      <Chip {...control("AllThreads")} pressed={chip === "AllThreads"} data-consequence="none" onPressedChange={onAll}>All</Chip>
+      <Chip {...control("UnreadThreads")} pressed={chip === "UnreadThreads"} data-consequence="none" onPressedChange={onUnread}>Unread</Chip>
       {showQuery && <Chip data-screen-label="Current search" onClear={onClearSearch} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
     </div>
   );
@@ -1060,7 +1074,8 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
         data-alpha-draft-revision={thinReply ? `${state.slot.draft.base}:${state.slot.draft.edits}` : undefined} ref={bindReply}
         onChange={(event) => type(event.target.value)} />
       {offered && <Button size="icon" className="disabled:opacity-100" aria-label={sendLabel} data-alpha-bar-send data-screen-withheld={checking ? undefined : ""} disabled={!sendable} onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-      {editable && !phone.live && voice.state?.dictate && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
+      {editable && !phone.live && voice.state?.dictate && <Button variant="ghost" size="icon" data-screen-withheld={standalone ? "" : undefined}
+        aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
     </div>
   );
   return (

@@ -394,6 +394,41 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(list);
         assertEquals("Messages", list.publicTitle());
         assertEquals(List.of("Search messages", "New message", "Older conversations"), list.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+        String all = "{\"role\":\"toggle\",\"label\":\"All\"}";
+        String unread = "{\"role\":\"toggle\",\"label\":\"Unread\"}";
+        String pickAll = "{\"role\":\"toggle\",\"label\":\"All\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"}";
+        String pickUnread = "{\"role\":\"toggle\",\"label\":\"Unread\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"}";
+        String paired = offered.replace("]}", "," + all + "," + pickUnread + "]}");
+        var filtered = SuiteScreenObservation.offer(messages, paired);
+        assertNotNull(filtered);
+        assertEquals(List.of(
+            new SuiteScreenObservation.Control(null, "toggle", "All", null, false, "on"),
+            new SuiteScreenObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c4", "toggle", "Unread", null, false, "off")
+        ), filtered.controls().subList(3, 5));
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, paired));
+        var notes = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), SuiteScreenObservation.APP_ACTION);
+        String filters = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-list","revision":8,"controls":[%s,%s]}
+            """.formatted(all, pickUnread);
+        assertNull(SuiteScreenObservation.offer(notes, filters.replace("\"messages\"", "\"notes\"")));
+        for (String layer : List.of("messages-new", "messages-conversation", "messages-attachments", "messages-unknown")) {
+            assertNull(SuiteScreenObservation.offer(messages, filters.replace("messages-list", layer)));
+        }
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("," + pickUnread, "")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("," + all, "")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Unread", "All")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Unread", "Private conversation")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("toggle", "button")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace(pickUnread, unread)));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace(all, pickAll)));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("63c4", "63c1")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"All\"", "\"All\",\"value\":\"on\"")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"Unread\"", "\"Unread\",\"value\":\"private query\"")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"All\"", "\"All\",\"disabled\":true")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"All\"", "\"All\",\"consequence\":\"outward\"")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Older conversations", "Retry")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace(all, pickAll).replace(pickUnread, unread)));
         assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("messages-list", "messages-search").replace("New message", "Back to messages")));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("Older conversations", "Private conversation")));
@@ -418,6 +453,18 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(search);
         assertEquals("Search conversations", search.publicTitle());
         assertEquals(List.of("Back to messages", "Search conversations", "Clear search"), search.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        String paired = offered.replace("]}", """
+            ,{"role":"toggle","label":"All","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"},
+             {"role":"toggle","label":"Unread"}]}
+            """);
+        var filtered = SuiteScreenObservation.offer(messages, paired);
+        assertNotNull(filtered);
+        assertEquals(List.of(
+            new SuiteScreenObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c4", "toggle", "All", null, false, "off"),
+            new SuiteScreenObservation.Control(null, "toggle", "Unread", null, false, "on")
+        ), filtered.controls().subList(3, 5));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Clear search", "Retry")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"Search conversations\"", "\"Search conversations\",\"value\":\"private query\"")));
         assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("messages-search", "messages-list")));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("\"label\":\"Search conversations\"", "\"label\":\"Search conversations\",\"value\":\"private query\"")));
