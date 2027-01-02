@@ -461,8 +461,8 @@ function makeInitialMapsState() {
     places: MAPS_PLACES.map((p) => ({ ...p })),
     selectedPlaceId: null,
     droppedPin: null, // { id: "pin-1", name, lat, lng, x, y, saved: false }
-    renaming: false,
-    renameDraft: "",
+    renameDraft: null,
+    pinNotice: null,
     originText: "My location",
     originEditing: false,
     originError: "",
@@ -899,7 +899,7 @@ function renderBrowser(S, ctx) {
       <div class="mw-browser-top">
         <div class="mw-browser-bar">
           ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Cancel address editing", act: "br-close-address", attrs: control(layer === "Edit address" && "Cancel editing"), id: "br-addr-cancel" })}
-          <input type="text" class="field" style="min-height:2.75rem" value="${esc(B.addressDraft)}" placeholder="Search or enter address" data-input="br-address-input" data-enter="br-address-submit" data-proto-id="browser-address-input" aria-label="Address bar"${field(layer === "Edit address", "Address")} />
+          <input type="text" class="field" style="min-height:2.75rem" value="${esc(B.addressDraft)}" placeholder="${P.nativeSuite ? "Address" : "Search or enter address"}" data-input="br-address-input" data-enter="br-address-submit" data-proto-id="browser-address-input" aria-label="${P.nativeSuite ? "Address" : "Address bar"}"${field(layer === "Edit address", "Address")} />
           ${B.addressDraft ? ui.iconBtn({ icon: "x", ariaLabel: "Clear address", act: "br-clear-address", attrs: control(layer === "Edit address" && "Clear address"), id: "br-addr-clear" }) : ""}
           ${ui.button({ label: "Go", variant: "primary", size: "sm", act: "br-address-submit", id: "br-addr-go" })}
         </div>
@@ -1191,6 +1191,8 @@ function getActivePlace(M) {
   return M.places.find((p) => p.id === M.selectedPlaceId) || null;
 }
 
+P.validPlaceName = value => value.length <= 300 && value.trim().length > 0 && !/[\p{Cc}\u2028\u2029]/u.test(value);
+
 function mapsPlaceNumber(phone) {
   if (typeof phone !== "string" || phone.length > 96 || /\p{Cc}/u.test(phone)) return null;
   const value = phone.trim();
@@ -1353,7 +1355,7 @@ const savedPicks = new WeakMap();
 const savedLabel = position => `Open saved place in position ${position}`;
 
 function nativeMapReady(M) {
-  return P.nativeSuite && !M.disclosureShown && !M.creditsOpen && !M.renaming &&
+  return P.nativeSuite && !M.disclosureShown && !M.creditsOpen &&
     !M.searching && !M.planning && M.status === "ok";
 }
 
@@ -1361,7 +1363,7 @@ function mountedSavedPlace(S, el) {
   const M = S.maps;
   const list = SAVED_LISTS[M.mode];
   const position = Number(el.dataset.savedPosition);
-  if (!list || S.view !== "Maps" || !nativeMapReady(M) || !el.isConnected || el.disabled ||
+  if (!list || S.view !== "Maps" || !nativeMapReady(M) || M.renameDraft || !el.isConnected || el.disabled ||
       !Number.isInteger(position) || position < 1 || position > MAX_SAVED || el.dataset.nativeControl !== savedLabel(position) ||
       (M.mode === "Search" && (M.searchQuery.trim() || M.searchFailed))) return;
   const entry = M.places.filter(place => place.saved)[position - 1];
@@ -1404,8 +1406,9 @@ function renderMaps(S, ctx) {
   const hasSheet = M.mode === "Search" || M.mode === "Place" || M.mode === "Directions" || M.mode === "Saved";
   const darkMap = darkMapActive(S);
   const available = nativeMapReady(M) && (M.mode !== "Place" || activePlace);
-  const searchPane = available && M.mode === "Search" && !M.searchQuery.trim() && !M.searchFailed;
-  const [title, close] = searchPane ? ["Search Maps"] : (available && MAP_SHEETS[M.mode]) || [];
+  const surface = available && !M.renameDraft;
+  const searchPane = surface && M.mode === "Search" && !M.searchQuery.trim() && !M.searchFailed;
+  const [title, close] = searchPane ? ["Search Maps"] : (surface && MAP_SHEETS[M.mode]) || [];
   const openSearch = title === "Maps" && !M.searchQuery;
   const resizeSearch = searchPane && { Peek: "Show half the search", Half: "Raise the search", Full: "Lower the search" }[M.sheetHeight];
   const savedAttrs = (place, index) => ({
@@ -1414,6 +1417,8 @@ function renderMaps(S, ctx) {
     "data-saved-position": title && index < MAX_SAVED && index + 1,
     ...ui.native(title && index < MAX_SAVED && savedLabel(index + 1)),
   });
+  const canRename = activePlace && (activePlace.saved || (activePlace === M.droppedPin && savedPlaces.length < MAX_SAVED));
+  let renameDialog = "";
 
   // Top floating area varies by mode
   let topHtml = "";
@@ -1615,22 +1620,35 @@ function renderMaps(S, ctx) {
       }) : ui.emptyState({ icon: "bookmark", title: "No saved places yet" });
     } else if (M.mode === "Place" && activePlace) {
       const subtitle = activePlace.saved ? "Saved" : (activePlace.category || "Selected location");
+      let inlineEditor = "";
+      if (M.renameDraft?.place === activePlace) {
+        const native = available && canRename;
+        const field = `<input type="text" class="field" value="${esc(M.renameDraft.value)}" placeholder="Place name" data-input="maps-rename-input" data-enter="maps-rename-save" data-proto-id="maps-rename-input" aria-label="Place name"${native ? ' maxlength="300" data-native-title="Rename place" data-native-control="Place name" data-native-review="true"' : ""}>`;
+        const actions = [
+          ui.button({ label: "Cancel", variant: "secondary", size: "sm", act: "maps-toggle-rename", attrs: ui.native(native && "Cancel", true), id: "maps-rename-cancel" }),
+          ui.button({ label: "Done", variant: "primary", size: "sm", act: "maps-rename-save", id: "maps-rename-done", disabled: P.nativeSuite && !P.validPlaceName(M.renameDraft.value) }),
+        ].join("");
+        if (P.nativeSuite) renameDialog = ui.dialog({ id: "maps-rename-form", title: "Rename place", body: field, actions, scrimAct: "maps-toggle-rename" });
+        else inlineEditor = `<div class="card-quiet" style="display:flex;flex-direction:column;gap:0.5rem" data-proto-id="maps-rename-form">
+          ${field}<div class="mw-inline-row" style="justify-content:flex-end">${actions}</div>
+        </div>`;
+      }
       sheetContent = `
         <div class="mw-inline-row" style="justify-content:space-between;align-items:flex-start" data-proto-id="maps-place-header">
           <div style="flex:1;min-width:0" data-screen-withheld>
             <h2 style="margin:0;font-family:var(--font-display);font-weight:var(--weight-light);font-size:var(--text-2xl)">${esc(activePlace.name || "Dropped pin")}</h2>
             <div style="font-size:var(--text-sm);color:var(--muted-foreground);margin-top:0.125rem">${esc(subtitle)}${activePlace.hours ? ` · ${esc(activePlace.hours)}` : ""}</div>
           </div>
-          ${ui.iconBtn({ icon: "pencil", ariaLabel: "Rename place", act: "maps-toggle-rename", id: "maps-place-rename-btn" })}
+          ${!P.nativeSuite || canRename ? ui.iconBtn({ icon: "pencil", ariaLabel: P.nativeSuite ? "Rename" : "Rename place",
+            act: "maps-toggle-rename", attrs: ui.native(title && "Rename"), id: "maps-place-rename-btn" }) : ""}
         </div>
 
-        ${M.renaming ? `<div class="card-quiet" style="display:flex;flex-direction:column;gap:0.5rem" data-proto-id="maps-rename-form">
-          <input type="text" class="field" value="${esc(M.renameDraft)}" placeholder="Place name" data-input="maps-rename-input" data-enter="maps-rename-save" data-proto-id="maps-rename-input" aria-label="Place name" />
-          <div class="mw-inline-row" style="justify-content:flex-end">
-            ${ui.button({ label: "Cancel", variant: "secondary", size: "sm", act: "maps-toggle-rename", id: "maps-rename-cancel" })}
-            ${ui.button({ label: "Done", variant: "primary", size: "sm", act: "maps-rename-save", id: "maps-rename-done" })}
-          </div>
-        </div>` : ""}
+        ${inlineEditor}
+        ${M.pinNotice === activePlace && activePlace === M.droppedPin ? ui.banner({
+          id: "maps-pin-notice",
+          text: "Name updated. Tap Save to keep this place.",
+          action: ui.button({ label: "Dismiss", variant: "secondary", size: "sm", act: "maps-dismiss-pin", attrs: ui.native(title && "Dismiss"), id: "maps-pin-dismiss" }),
+        }) : ""}
 
         ${activePlace.outsideCoverage ? ui.alert({
           variant: "warn",
@@ -1751,7 +1769,7 @@ function renderMaps(S, ctx) {
   const floatCls = M.mode === "Navigating" ? "above-nav" : (hasSheet && M.sheetHeight === "Peek" ? "above-peek" : "");
 
   // Dialogs: Location Disclosure & Map Credits
-  let dialogsHtml = "";
+  let dialogsHtml = renameDialog;
   if (M.disclosureShown) {
     dialogsHtml += ui.dialog({
       id: "maps-location-disclosure",
@@ -1874,6 +1892,10 @@ P.registerDomain("browser-maps", {
 
   onNavigate: (S, nextView, opts) => {
     if (nextView !== "Browser") S.browser.login = undefined;
+    if (nextView !== "Maps" || opts?.query) {
+      S.maps.pinNotice = null;
+      S.maps.renameDraft = null;
+    }
     if (nextView === "Browser" && opts && opts.url) {
       const tab = activeTabOf(S.browser);
       resetBrowserEditor(S.browser);
@@ -1912,10 +1934,10 @@ P.registerDomain("browser-maps", {
       const M = S.maps;
       if (M.disclosureShown) { M.disclosureShown = false; return true; }
       if (M.creditsOpen) { M.creditsOpen = false; return true; }
-      if (M.renaming) { M.renaming = false; return true; }
+      if (M.renameDraft) { M.renameDraft = null; return true; }
       if (M.mode === "Navigating") { M.mode = "Directions"; M.navStatus = "active"; return true; }
       if (M.mode === "Directions") { M.mode = "Place"; M.sheetHeight = "Half"; return true; }
-      if (M.mode === "Place") { M.mode = "Browse"; M.selectedPlaceId = null; return true; }
+      if (M.mode === "Place") { M.mode = "Browse"; M.selectedPlaceId = null; M.pinNotice = null; return true; }
       if (M.mode === "Search" || M.mode === "Saved") { M.mode = "Browse"; return true; }
     }
     return false;
@@ -1942,6 +1964,7 @@ P.registerDomain("browser-maps", {
       S.browser.copilot.search = el.value;
     },
     "maps-search-input": (S, el) => {
+      S.maps.pinNotice = null;
       if (!P.nativeSuite) S.maps.mode = "Search";
       else if (S.maps.mode === "Search" && S.maps.searchQuery !== el.value) S.maps.mode = "Browse";
       S.maps.searchQuery = el.value;
@@ -1949,7 +1972,8 @@ P.registerDomain("browser-maps", {
       S.maps.searchFailed = false;
     },
     "maps-rename-input": (S, el) => {
-      S.maps.renameDraft = el.value;
+      const draft = S.maps.renameDraft;
+      if (draft) S.maps.renameDraft = { ...draft, value: el.value };
     },
     "maps-origin-input": (S, el) => {
       S.maps.originText = el.value;
@@ -2340,10 +2364,13 @@ P.registerDomain("browser-maps", {
       S.maps.destPlaceId = id;
       S.maps.mode = "Place";
       S.maps.sheetHeight = "Half";
-      S.maps.renaming = false;
+      S.maps.renameDraft = null;
+      S.maps.pinNotice = null;
     },
     "maps-drop-pin": (S, _el, ctx) => {
       if (S.maps.mode === "Navigating") return;
+      S.maps.pinNotice = null;
+      S.maps.renameDraft = null;
       S.maps.droppedPin = {
         id: "pin-1",
         name: "Dropped pin",
@@ -2363,10 +2390,12 @@ P.registerDomain("browser-maps", {
       S.maps.selectedPlaceId = "pin-1";
       S.maps.destPlaceId = "pin-1";
       S.maps.mode = "Place";
-      S.maps.sheetHeight = "Peek";
+      S.maps.sheetHeight = P.nativeSuite ? "Half" : "Peek";
       ctx.showToast("Dropped pin");
     },
     "maps-drop-coord": (S) => {
+      S.maps.pinNotice = null;
+      S.maps.renameDraft = null;
       S.maps.droppedPin = {
         id: "pin-1",
         name: "Dropped pin",
@@ -2388,18 +2417,20 @@ P.registerDomain("browser-maps", {
       S.maps.sheetHeight = "Half";
     },
     "maps-toggle-rename": (S) => {
-      const p = getActivePlace(S.maps);
-      S.maps.renaming = !S.maps.renaming;
-      S.maps.renameDraft = p ? p.name : "";
+      const place = getActivePlace(S.maps);
+      S.maps.renameDraft = !S.maps.renameDraft && place ? { place, value: place.name, visit: uid("rename") } : null;
     },
     "maps-rename-save": (S, _el, ctx) => {
       const p = getActivePlace(S.maps);
-      const next = S.maps.renameDraft.trim();
-      if (p && next) {
-        p.name = next;
-        S.maps.renaming = false;
-        ctx.showToast(p.saved ? "Renamed" : "Name updated");
-      }
+      const draft = S.maps.renameDraft;
+      if (!p || draft?.place !== p || !draft.value.trim() || (P.nativeSuite && !P.validPlaceName(draft.value))) return;
+      p.name = draft.value.trim();
+      S.maps.renameDraft = null;
+      if (P.nativeSuite && p === S.maps.droppedPin) S.maps.pinNotice = p;
+      else ctx.showToast(p.saved ? "Renamed" : "Name updated");
+    },
+    "maps-dismiss-pin": (S) => {
+      S.maps.pinNotice = null;
     },
     "maps-toggle-save": (S, _el, ctx) => {
       const p = getActivePlace(S.maps);
@@ -2409,6 +2440,7 @@ P.registerDomain("browser-maps", {
         S.maps.places.unshift(savedCopy);
         S.maps.selectedPlaceId = savedCopy.id;
         S.maps.droppedPin = null;
+        S.maps.pinNotice = null;
         ctx.showToast("Saved");
         return;
       }
@@ -2439,6 +2471,7 @@ P.registerDomain("browser-maps", {
     },
     "maps-copy-phone": (_S, _el, ctx) => { ctx.showToast("Number copied"); },
     "maps-open-directions": (S) => {
+      S.maps.pinNotice = null;
       S.maps.mode = "Directions";
       S.maps.sheetHeight = "Half";
       S.maps.routeIndex = 0;
@@ -2493,7 +2526,7 @@ P.registerDomain("browser-maps", {
         S.maps.mode = P.nativeSuite && !getActivePlace(S.maps) ? "Browse" : "Place";
         S.maps.sheetHeight = "Half";
       }
-      else if (S.maps.mode === "Place") { S.maps.mode = "Browse"; S.maps.selectedPlaceId = null; }
+      else if (S.maps.mode === "Place") { S.maps.mode = "Browse"; S.maps.selectedPlaceId = null; S.maps.pinNotice = null; }
       else if (S.maps.mode === "Search" || S.maps.mode === "Saved") { S.maps.mode = "Browse"; }
     },
     "maps-cycle-sheet": (S) => {

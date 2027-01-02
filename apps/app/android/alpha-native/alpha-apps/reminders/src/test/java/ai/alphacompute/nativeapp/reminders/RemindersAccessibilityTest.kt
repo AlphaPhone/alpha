@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.reminders
 
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -38,6 +39,7 @@ class RemindersAccessibilityTest {
     private val actions = mutableListOf<String>()
     private val updates = mutableListOf<ReminderEditorDraft>()
     private val listUpdates = mutableListOf<ReminderListDraft>()
+    private val listControls = ScreenPlacements(0L) {}
     private val today = "2026-12-13"
 
     // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state"
@@ -98,6 +100,7 @@ class RemindersAccessibilityTest {
                         listUpdates.add(change(draft))
                     },
                     onCloseListEditor = {}, onSaveList = {}, onListRendered = { _, window -> listWindow = window },
+                    listControls = listControls,
                     onDeleteList = { _, _ -> }, onClearCompleted = {}, onClearNotice = {},
                     reportControl = { _, _, _ -> }, reportRow = { _, _, _ -> },
                     onNoticePlaced = {}, onEditorViewportPlaced = {}, onCoverChanged = { _, _ -> },
@@ -181,6 +184,11 @@ class RemindersAccessibilityTest {
         screen(RemindersUiState(listDraft = draft), largeRtl = true) { nodes ->
             nodes.single { it.label() == "Cancel" }.assertTextFits()
             nodes.single { it.label() == "Create list" }.assertTextFits()
+            val visible = listControls.visible(draft.visit)
+            assertTrue("Cancel" in visible)
+            assertTrue("Quick" in visible)
+            assertFalse("Create list" in visible)
+            assertTrue(listControls.visible(draft.visit + 1).isEmpty())
         }
     }
 
@@ -193,6 +201,7 @@ class RemindersAccessibilityTest {
             fun name(node: SemanticsNode) = node.config[SemanticsProperties.ContentDescription].single()
             val selected = choices.filter { it.config[SemanticsProperties.Selected] }
             assertEquals(listOf("Green", "Star"), selected.map(::name).sorted())
+            assertTrue(listControls.visible(draft.visit).containsAll(listOf("Green", "Blue", "Home")))
             choices.single { name(it) == "Blue" }.press()
             choices.single { name(it) == "Home" }.press()
             assertEquals(listOf(draft.copy(color = "blue"), draft.copy(icon = "home")), listUpdates)

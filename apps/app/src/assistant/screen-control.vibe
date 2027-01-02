@@ -711,6 +711,8 @@ const publicNativeChoices: readonly {
   { view: "workflows", layer: "workflows-editor", role: "option",
     labels: new Set(["Daily", "Weekdays", "Weekends", "Mondays", "One-time"]) },
   { view: "reminders", layer: "reminders-filters", role: "option" },
+  { view: "reminders", layer: "reminders-new-list", role: "option",
+    labels: new Set(["Accent", "Blue", "Green", "Amber", "Rose", "Violet", "List", "Home", "Work", "Shopping", "Personal", "Star", "Bookmark", "Quick"]) },
   { view: "reminders", layer: "reminders-list", role: "toggle", labels: new Set(["Today", "Tomorrow"]) },
   { view: "reminders", layer: "reminders-sort-filter", role: "option" },
   { view: "wallet", layer: walletSectionsLayer, role: "tab" },

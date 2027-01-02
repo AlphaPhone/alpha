@@ -190,6 +190,7 @@ function makeInitialFilesState() {
     sortBy: "ByName", // "ByName" | "ByDate" | "BySize"
     sortDesc: false,
     toolsOpen: false,
+    documentPicker: false,
     filterOpen: false,
     filterDraft: { text: "", kind: "" },
     activeFilter: { text: "", kind: "" },
@@ -1134,6 +1135,9 @@ P.confirmFilesHandoff = (label, page) => {
   switch (label) {
     case "Scan document":
       return !dialog && visible(files.querySelector('[data-proto-id="files-scanner-screen"] [data-act="sc-capture"]'));
+    case "Open a file":
+      return dialog?.dataset.protoId === "files-open-document" && files.contains(dialog) &&
+        visible(dialog.querySelector('[data-act="fl-dismiss-document"]'));
     case "New folder":
       return dialog?.dataset.protoId === "files-newfolder-dialog" && files.contains(dialog) &&
         visible(dialog.querySelector('[data-input="fl-nf-input"]'));
@@ -1147,7 +1151,7 @@ P.confirmFilesHandoff = (label, page) => {
 
 function nativeFilesAvailable(F) {
   return P.nativeSuite && F.permission === "granted" && F.storageState === "ready" && !F.scanner &&
-    !F.trashSelecting && !F.trashItemCardId && !F.destPicker && !F.conflictDialog;
+    !F.trashSelecting && !F.trashItemCardId && !F.destPicker && !F.documentPicker && !F.conflictDialog;
 }
 
 function nativeFilesReady(F) {
@@ -1734,7 +1738,8 @@ function renderFiles(S, ctx) {
     subOverlay += `<div class="mw-popover-backdrop" data-act="fl-toggle-tools" data-proto-id="fl-tools-backdrop">
       <div class="mw-menu-panel" role="menu" aria-label="Files tools" data-stop="1" data-proto-id="fl-tools-menu"${tools ? ' data-native-title="Files tools"' : ""}>
         <button type="button" class="mw-menu-item" data-act="sc-open" data-proto-id="fl-tool-scan"${tools && isHome ? ` data-native-control="Scan document" data-native-review="true" data-native-visit="${F.toolsVisit}"` : ""}>${icon("scan", "ico-sm")} Scan document</button>
-        <button type="button" class="mw-menu-item" data-act="fl-open-remember" data-proto-id="fl-tool-remember">${icon("fileText", "ico-sm")} Open and remember a file</button>
+        ${tools && isHome ? `<button type="button" class="mw-menu-item" data-act="fl-open-document" data-proto-id="fl-tool-open" data-native-control="Open a file" data-native-review="true" data-native-visit="${F.toolsVisit}" data-story='${rowStory}' data-quint="screenStepAllowed">${icon("fileText", "ico-sm")} Open a file</button>`
+          : !P.nativeSuite ? `<button type="button" class="mw-menu-item" data-act="fl-open-remember" data-proto-id="fl-tool-remember">${icon("fileText", "ico-sm")} Open and remember a file</button>` : ""}
         ${loc.kind === "Folder" || (tools && loc.kind === "Home") ? `<button type="button" class="mw-menu-item" data-act="fl-new-folder-open" data-proto-id="fl-tool-new-folder"${tools ? ` data-native-control="New folder" data-native-review="true" data-native-visit="${F.toolsVisit}"` : ""}>${icon("folderPlus", "ico-sm")} New folder</button>` : ""}
         ${isBrowse ? `<button type="button" class="mw-menu-item" data-act="fl-toggle-view-mode" data-proto-id="fl-tool-viewmode"${tools ? ` data-native-control="${F.viewMode === "grid" ? "List view" : "Grid view"}"` : ""}>${icon(F.viewMode === "grid" ? "list" : "grid", "ico-sm")} ${F.viewMode === "grid" ? "List view" : "Grid view"}</button>
           <button type="button" class="mw-menu-item" data-act="fl-start-select" data-proto-id="fl-tool-select">${icon("clipboardCheck", "ico-sm")} Select</button>
@@ -1746,6 +1751,22 @@ function renderFiles(S, ctx) {
           ${(tools ? sortDefs.filter(([by, desc]) => desc === (by === F.sortBy && !F.sortDesc)) : sortDefs).map(([by, desc, lbl], si) => `<button type="button" class="mw-menu-item${F.sortBy === by && F.sortDesc === desc ? " active" : ""}" data-act="fl-set-sort" data-by="${by}" data-desc="${desc ? "1" : "0"}" data-proto-id="fl-sort-${si}"${tools ? ` data-native-control="${by.slice(2)}"` : ""}>${F.sortBy === by && F.sortDesc === desc ? icon("check", "ico-xs") : `<span style="width:0.875rem"></span>`} ${lbl}</button>`).join("")}` : ""}
       </div>
     </div>`;
+  }
+
+  if (F.documentPicker) {
+    const documents = F.items.filter(item => ["PDF", "text"].includes(localFileKind(item)));
+    subOverlay += ui.dialog({
+      id: "files-open-document",
+      title: "Open a file",
+      scrimAct: "fl-dismiss-document",
+      body: documents.length ? ui.listGroup({
+        id: "fl-local-documents",
+        rows: documents.map(item => ui.listRow({
+          title: esc(item.name), act: "fl-open-preview", attrs: { "data-id": item.id }, id: "fl-pick-" + item.id,
+        })),
+      }) : ui.emptyState({ icon: "fileText", title: "No documents available" }),
+      actions: ui.button({ label: "Cancel", act: "fl-dismiss-document", id: "fl-dismiss-document", variant: "secondary" }),
+    });
   }
 
   if (F.detailsId) {
@@ -2043,6 +2064,7 @@ P.registerDomain("camera-photos-files", {
         return true;
       }
       if (P.nativeSuite && F.detailsId) { F.detailsId = null; return true; }
+      if (F.documentPicker) { F.documentPicker = false; return true; }
       if (F.renameDialog) { F.renameDialog = null; return true; }
       if (F.preview) {
         if (F.preview.menuOpen) { F.preview.menuOpen = false; return true; }
@@ -2571,6 +2593,14 @@ P.registerDomain("camera-photos-files", {
       S.files.toolsOpen = false;
     },
     "fl-refresh": (S, _el, ctx) => { S.files.toolsOpen = false; ctx.showToast("Refreshed"); },
+    "fl-open-document": (S, el) => {
+      const F = S.files;
+      if (!nativeFilesReady(F) || F.location.kind !== "Home" || !F.toolsOpen || F.detailsId || F.selecting || F.preview ||
+          (F.filterOpen && F.filterDraft.text.trim()) || el.dataset.nativeVisit !== String(F.toolsVisit)) return;
+      F.toolsOpen = false;
+      F.documentPicker = true;
+    },
+    "fl-dismiss-document": (S) => { S.files.documentPicker = false; },
     "fl-open-remember": (S, _el, ctx) => {
       S.files.toolsOpen = false;
       const newId = uid("f-rem");
@@ -2791,6 +2821,7 @@ P.registerDomain("camera-photos-files", {
     "fl-open-preview": (S, el) => {
       const it = S.files.items.find((x) => x.id === el.dataset.id);
       if (!it) return;
+      S.files.documentPicker = false;
       S.files.preview = { id: it.id, editingTitle: false, titleDraft: it.name, menuOpen: false, pdfPage: 0, mediaPlaying: false, mediaPos: 0 };
       if (P.nativeSuite) Object.assign(S.files.preview, { visit: ++mediaVisit, entry: it, entries: S.files.items, folder: S.files.location });
     },

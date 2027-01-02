@@ -887,6 +887,9 @@ after the same field draws the exact text. Cancel discards the draft
 and returns to the same card. A different card, owner edit or closed
 dialog invalidates the request. The offer shares no name, coordinates
 or search text. The owner alone applies the name or saves the place.
+In native Maps, **Dismiss** clears the visible status notice without
+changing the selected place. It cannot cancel a location read or route
+preview, or clear a notice that replaced the one the owner saw.
 The packaged apps use the suite's exact application and view identity
 for these offers. The app marks the scope and the controls it can offer
 in that scope. An explicit screen question can name a panel's fixed
@@ -1061,6 +1064,10 @@ In native Files the **Rename** dialog offers only **Name** and **Cancel**,
 both after review. It must come from the same listing or its drawn local
 PDF or image. A different file, page or listing ends the offer. No name
 or path accompanies the controls. Only the owner confirms the rename.
+In native Files tools, **Open a file** asks for review before opening
+the document picker. The owner alone chooses a file and grants access.
+Files can retain read access to the chosen document. A successful launch
+says only that the picker opened.
 In native Files the **Search files**
 button opens a field of the same name. **Filter files** in Files tools
 reaches that field too. Only the open field accepts a fill. **Clear
@@ -1108,7 +1115,9 @@ asking the agent to press **New reminder**.
 In Sort and filter, Ask Alpha can tell which sort and priority are
 selected in the current menu. Both the launcher and the native app
 keep those choices in the description. A question about the selection
-leaves the menu and reminders unchanged.
+leaves the menu and reminders unchanged. In the native menu, the arrow
+on the visible selected sort offers **Sort ascending** or **Sort descending**.
+A press reverses that sort and keeps the current filter.
 In the native quick reminder card, the visible **Today** and **Tomorrow**
 switches report which override is on. After review a press switches the
 override or clears it. The title stays private and only the owner can add
@@ -1123,8 +1132,11 @@ offer the first 32 positions and Back. A selection succeeds only when
 the same draft returns to the form with that list selected.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
-In the native app only the new list's name is editable by Ask Alpha.
-Closing that editor needs review. The owner saves the list or edits an existing one.
+In the native app, the new list's name stays private. Ask Alpha can
+describe the selected color and icon and press a different visible choice
+in either group. The change must appear in the same unsaved draft.
+Cancel and Close list editor both require review. The owner saves the
+list or edits an existing one.
 Contacts can name the parts of an open new-contact draft without sharing
 their values, and saving is consequential. Calendar and Maps can offer
 their open search fields without attaching the search query to the turn.

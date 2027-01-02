@@ -1176,7 +1176,8 @@ class RemindersLogicTest {
         val scheduler = RecordingAlarmScheduler()
         val persistence = InMemoryRemindersPersistence()
         var now = fixedNowMs
-        val store = newStore(persistence, scheduler = scheduler, nowProvider = { now })
+        var activeOwner = true
+        val store = newStore(persistence, scheduler = scheduler, nowProvider = { now }, current = { activeOwner })
         val assistant = Any()
         val frames = RemindersScreenFrames()
         val overview = setOf(
@@ -1239,6 +1240,39 @@ class RemindersLogicTest {
         store.updateListDraft(unsaved.visit) { it.copy(color = "green") }
         rendered = requireNotNull(frames.capture(store.uiState.value, newList, store.editorToday()))
         assertEquals(false, actions.perform(assistant, rendered, staleClose.id, ScreenInput.Press))
+        suspend fun customizeList() {
+            val options = setOf("Green", "Violet", "List", "Shopping", "Personal", "Quick")
+            visibleAfter = newList + options
+            rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+            val targets = offer().targets
+            assertEquals(setOf("Green", "List"), targets.filter { it.role == "selected" }.map { it.label }.toSet())
+            for (target in targets.filter { it.role == "selected" }) {
+                assertEquals(false, actions.perform(assistant, rendered, target.id, ScreenInput.Press))
+            }
+            val clipped = targets.single { it.label == "Violet" }
+            visibleAfter = setOf("Personal", "Quick", "Cancel")
+            rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+            assertEquals(false, actions.perform(assistant, rendered, clipped.id, ScreenInput.Press))
+            assertEquals(visibleAfter, offer().targets.map { it.label }.toSet())
+            val staleIcon = offer().targets.single { it.label == "Quick" }
+            assertEquals(true, press("Personal"))
+            assertEquals(unsaved.copy(color = "green", icon = "heart"), rendered.state.listDraft)
+            assertEquals(false, actions.perform(assistant, rendered, staleIcon.id, ScreenInput.Press))
+            val previousOwner = offer().targets.single { it.label == "Quick" }
+            activeOwner = false
+            assertEquals(false, actions.perform(assistant, rendered, previousOwner.id, ScreenInput.Press))
+            activeOwner = true
+            visibleAfter = newList + options
+            rendered = requireNotNull(frames.capture(store.uiState.value, visibleAfter, store.editorToday()))
+            assertEquals(true, press("Violet"))
+            assertEquals(unsaved.copy(color = "violet", icon = "heart"), rendered.state.listDraft)
+            assertEquals(setOf("Violet", "Personal"), offer().targets.filter { it.role == "selected" }.map { it.label }.toSet())
+            visibleAfter = newList
+            assertNull(press("Quick"))
+            assertEquals(unsaved.copy(color = "violet", icon = "bolt"), rendered.state.listDraft)
+            assertEquals(listContext, RemindersContextBuilder.fromState(rendered.state))
+        }
+        customizeList()
         val staleName = offer().targets.single { it.label == REMINDERS_LIST_NAME_LABEL }
         visibleAfter = overview
         assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
@@ -1249,6 +1283,10 @@ class RemindersLogicTest {
         assertEquals("", store.uiState.value.listDraft?.name)
         visibleAfter = overview
         assertEquals(true, press(REMINDERS_CLOSE_LIST_LABEL))
+        visibleAfter = newList + "Cancel"
+        assertEquals(true, press(REMINDERS_NEW_LIST_LABEL))
+        visibleAfter = overview
+        assertEquals(true, press("Cancel"))
         assertEquals(originalLists, store.uiState.value.lists)
         visibleAfter = visibleAfter + REMINDERS_CLEAR_SEARCH_LABEL
         assertNull(fill(REMINDERS_SEARCH_LABEL, "unmounted"))
@@ -1292,6 +1330,27 @@ class RemindersLogicTest {
         visibleAfter = listControls
         assertEquals(true, press("Hide completed"))
         assertEquals(originalList, store.uiState.value)
+        suspend fun reverseSortDirection() {
+            val directions = menu + setOf("Sort ascending", "Sort descending")
+            visibleAfter = directions
+            assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+            val descending = offer().targets.single { it.label == "Sort descending" }
+            assertFalse(offer().targets.any { it.label == "Sort ascending" })
+            rendered = requireNotNull(frames.capture(store.uiState.value, directions - "Due date", store.editorToday()))
+            assertEquals(false, actions.perform(assistant, rendered, descending.id, ScreenInput.Press))
+            assertFalse(offer().targets.any { it.label.startsWith("Sort ") })
+            rendered = requireNotNull(frames.capture(store.uiState.value, directions, store.editorToday()))
+            visibleAfter = listControls
+            assertEquals(true, press("Sort descending"))
+            assertEquals(originalList.copy(sortAscending = false), store.uiState.value)
+            visibleAfter = directions
+            assertEquals(true, press(REMINDERS_FILTERS_LABEL))
+            assertFalse(offer().targets.any { it.label == "Sort descending" })
+            visibleAfter = listControls
+            assertEquals(true, press("Sort ascending"))
+            assertEquals(originalList, store.uiState.value)
+        }
+        reverseSortDirection()
         visibleAfter = menu
         assertEquals(true, press(REMINDERS_FILTERS_LABEL))
         assertFalse(offer().targets.any { it.label == "Show completed" })

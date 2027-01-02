@@ -464,6 +464,57 @@ it('Opens a reminder by its current position in the overview, search and All wit
   expect(await ask("What controls are visible")).not.toMatch(/Private errand|hardware BOM|Open reminder in position/);
 });
 
+it('Changes a private native list draft and reverses the sort without changing the filter (spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { ask, phone, page, submit } = await preview("index");
+  await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const name = phone.getByRole("textbox", { name: "List name" });
+  await button("New list").evaluate(el => el.scrollIntoView({ block: "center" }));
+  await submit("Press New list");
+  expect(await ask("What controls are visible")).toMatch(/Blue \(selected\).*List \(selected\)/);
+  expect(await ask("Press Blue")).toContain("couldn’t find");
+  await submit("Fill List name with Private weekend");
+  await button("Approve").click();
+  expect(await name.inputValue()).toBe("Private weekend");
+  for (const choice of ["Amber", "Star"]) {
+    await button(choice).scrollIntoViewIfNeeded();
+    await submit("Press " + choice);
+  }
+  await button("List").evaluate(el => el.scrollIntoView({ block: "center" }));
+  const choices = await ask("What buttons are available?");
+  expect(choices).toMatch(/Blue.*List/);
+  expect(choices).not.toMatch(/Amber|Star|Create list|List name/);
+  const selected = await ask("What controls are visible");
+  expect(selected).toMatch(/Amber \(selected\).*Star \(selected\)/);
+  expect(selected).not.toContain("Private weekend");
+  await button("Cancel").scrollIntoViewIfNeeded();
+  expect(await ask("Press Create list")).toContain("couldn’t find");
+  await submit("Press Cancel");
+  for (const color of ["Green", "Amber"]) await button(color).dispatchEvent("click");
+  await button("Approve").click();
+  expect(await name.inputValue()).toBe("Private weekend");
+  await submit("Press Cancel");
+  await button("Approve").click();
+  expect(await name.count()).toBe(0);
+  await phone.locator('[data-proto-id="rem-list-work"]').click();
+  await submit("Press Sort and filter");
+  await submit("Press Medium priority");
+  await submit("Press Sort and filter");
+  await submit("Press Show completed");
+  const results = phone.locator('[data-act="rem-open-editor"]');
+  const original = await results.allInnerTexts();
+  expect(original).toHaveLength(2);
+  await submit("Press Sort and filter");
+  await submit("Press Sort descending");
+  expect(await results.allInnerTexts()).toEqual(original.toReversed());
+  await submit("Press Sort and filter");
+  const menu = await ask("What controls are visible");
+  expect(menu).toMatch(/Due date \(selected\).*Sort ascending.*Medium priority \(selected\).*Hide completed/);
+  await submit("Press Sort ascending");
+  expect(await results.allInnerTexts()).toEqual(original);
+});
+
 it('Reviews an ordinal on the native List page and changes the unsaved reminder without reporting list names (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { ask, phone, page, submit } = await preview("index");
   await selectNativeBuild(page);
@@ -1152,6 +1203,16 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
   const storage = phone.locator('[data-proto-id="fl-storage-internal"]');
   const options = phone.getByRole("button", { name: "Files options" });
   const browse = phone.getByRole("button", { name: "Browse storage" });
+  const picker = phone.getByRole("dialog", { name: "Open a file", exact: true });
+  await submit("Press Files tools");
+  await submit("Press Open a file");
+  expect(await picker.count()).toBe(0);
+  await phone.getByRole("button", { name: "Approve" }).click();
+  await picker.waitFor();
+  expect(await ask("What controls are visible")).toContain("can’t use this screen");
+  expect(await ask("Press release-checklist.txt")).toContain("can’t use this screen");
+  await picker.getByRole("button", { name: "Cancel" }).click();
+  expect(await phone.getByRole("dialog").count()).toBe(0);
   const inspect = async (kind: "PDF" | "image", name: string) => {
     const open = `Open ${kind} in position 2`;
     const listing = await ask("What controls are visible");
@@ -1282,6 +1343,36 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   expect(await phone.getByText("Recently deleted", { exact: true }).count()).toBe(0);
   await phone.getByRole("button", { name: "Clear search" }).click();
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
+});
+
+it('Fills a native pin name after review and dismisses only its notice (spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { ask, phone, page, submit } = await preview("index");
+  await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Maps");
+  await phone.locator('[data-proto-id="maps-svg-canvas"]').click({ position: { x: 100, y: 240 } });
+  await submit("Press Rename");
+  const name = phone.getByRole("textbox", { name: "Place name" });
+  const approve = phone.getByRole("button", { name: "Approve" });
+  expect((await ask("What controls are visible")).trim()).toMatch(/^Rename place\s+Place name \(field\), Cancel$/);
+  expect(await ask("Fill Place name with " + "x".repeat(301))).toContain("doesn’t fit");
+  await submit("Fill Place name with Meeting point");
+  await approve.click();
+  expect(await name.inputValue()).toBe("Meeting point");
+  expect(await ask("Press Done")).toContain("couldn’t find");
+  await submit("Press Cancel");
+  await approve.click();
+  await submit("Press Rename");
+  expect(await name.inputValue()).toBe("Dropped pin");
+  await submit("Fill Place name with Meeting point");
+  await approve.click();
+  await phone.getByRole("button", { name: "Done", exact: true }).click();
+  const card = phone.getByRole("heading", { name: "Meeting point" });
+  await card.waitFor();
+  expect(await ask("What controls are visible")).not.toMatch(/Meeting point|37\.7682|Save/);
+  await submit("Press Dismiss");
+  expect(await phone.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
+  expect(await card.isVisible()).toBe(true);
+  expect(await ask("Press Dismiss")).toContain("couldn’t find");
 });
 
 it('Maps Gas searches for a gas station (spec/app/maps/index.md, "Story: Search for a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {

@@ -1424,6 +1424,18 @@ test('live journeys distinguish missing Files access and focused or unlabelled M
       + '<node class="android.widget.TextView" bounds="[110,767][482,799]" text="Reminders" clickable="false"/>'
       + '<node class="android.widget.TextView" bounds="[482,772][493,795]" text="0" clickable="false"/></node>',
     undefined, { window: { top: 1050, bottom: 1140, left: 0, right: 540 }, density: 1.375 });
+  const listChoice = (label: string, chosen: boolean, clickable = !chosen) => liveNode("",
+    `content-desc="${label}" clickable="${clickable}" enabled="true" checkable="true" checked="${chosen}"`, "RadioButton");
+  const appearance = (green: boolean, work: boolean, canChooseGreen = true) => liveUi("ai.alphacompute.native.reminders",
+    liveNode("New list") + liveNode("Close list editor") + liveNode("List name") + liveField("List name")
+      + listChoice("Blue", !green) + listChoice("Green", green, !green && canChooseGreen)
+      + listChoice("List", !work) + listChoice("Work", work));
+  const justOpened = liveStep("reminders-appearance", 0);
+  expect(justOpened.after(appearance(false, false))).toBe(true);
+  expect(justOpened.after(appearance(false, false, false))).toBe(false);
+  expect(liveStep("reminders-appearance", 2).after(appearance(true, false))).toBe(true);
+  expect(liveStep("reminders-appearance").after(appearance(true, false))).toBe(false);
+  expect(liveStep("reminders-appearance").after(appearance(true, true))).toBe(true);
   const beforePress = liveStep("reminders-list", 0);
   expect(beforePress.after(resting(false, true))).toBe(true);
   expect(beforePress.after(resting(true, true))).toBe(false);

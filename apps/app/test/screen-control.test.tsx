@@ -1162,6 +1162,8 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       ["contacts", "contacts-list", "All"],
       ["contacts", "contacts-favorites", "Favorites"],
       ["notes", "notes-editor", "Default tint"],
+      ["reminders", "reminders-new-list", "Green"],
+      ["reminders", "reminders-new-list", "Shopping"],
     ] as const) {
       const selected = { role: "option" as const, label, value: "selected" };
       const offer = { view, layer, lease, revision: 3, actionable: [], controls: [selected] };

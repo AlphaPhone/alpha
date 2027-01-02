@@ -1010,6 +1010,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node[source] === label);
     const target = matches[0];
     if (matches.length !== 1 || !target || !target.attrs.includes('enabled="true"')) return undefined;
+    if (target.attrs.includes('class="android.widget.RadioButton"') && target.attrs.includes('checkable="true"')
+      && target.attrs.includes('checked="true"') && target.attrs.includes('clickable="false"')) return true;
     const control = target.attrs.includes('clickable="true"') ? target.attrs : target.parent;
     if (!control?.includes(`package="${pkg}"`) || !control.includes('enabled="true"')
       || !control.includes('clickable="true"') || !control.includes('checkable="true"')) return undefined;
@@ -1636,8 +1638,14 @@ function chooseQuickDay(label: "Today" | "Tomorrow", selected: boolean) {
   return reviewedReminderPress(label, "This toggles “" + label + "” for the quick reminder. It won’t save or schedule it.",
     quickDay(selected ? label : undefined), (selected ? "Press " : "Tap ") + label);
 }
-const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due date") && has("All priorities")
+const reminderFilters = (showing: boolean, direction?: "Ascending" | "Descending"): Matches => ({ has }) =>
+  has("Due date") && has("All priorities") && (direction === undefined || has(direction))
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
+
+const blankList = (color: "Blue" | "Green", icon: "List" | "Work"): Matches => ({ has, selected, field }) =>
+  has("New list") && has("Close list editor") && has("List name") && field?.description === "List name" && field.text === ""
+  && selected("Blue") === (color === "Blue") && selected("Green") === (color === "Green")
+  && selected("List") === (icon === "List") && selected("Work") === (icon === "Work");
 
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
   expectedFields: number | Matches, label: string, value: string): LiveJourney {
@@ -2417,6 +2425,35 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-reminders-appearance", app: "Reminders", initial: restingReminders,
+    criterion: "Ask Alpha changes the color and icon of one blank list draft without saving it",
+    steps: [
+      { prompt: "Press New list", reply: /^Done\.$/u, after: blankList("Blue", "List") },
+      { prompt: "What controls are visible", after: blankList("Blue", "List"),
+        reply: /^New list\s+Visible controls include (?=.*Blue \(selected\))(?=.*List \(selected\))(?=.*Green)(?=.*Work)(?!.*Create list)/u },
+      { prompt: "Press Green", reply: /^Done\.$/u, after: blankList("Green", "List") },
+      { prompt: "Press Work", reply: /^Done\.$/u, after: blankList("Green", "Work") },
+      { prompt: "What controls are visible right now", after: blankList("Green", "Work"),
+        reply: /^New list\s+Visible controls include (?=.*Green \(selected\))(?=.*Work \(selected\))(?!.*(?:Blue|List) \(selected\))(?!.*Create list)/u },
+    ],
+  },
+  {
+    id: "live-reminders-sort", app: "Reminders", initial: restingReminders,
+    criterion: "Ask Alpha reverses and restores Due date without changing the priority or completed filter",
+    steps: [
+      { prompt: "Press Reminders", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Press Sort and filter", reply: /^Done\.$/u, after: reminderFilters(false, "Ascending") },
+      { prompt: "Which buttons can I tap?", after: reminderFilters(false, "Ascending"),
+        reply: /^Sort and filter is open in Reminders\.(?=[\s\S]*Button [“"]Sort descending[”"]\.)(?![\s\S]*Button [“"]Sort ascending[”"])/u },
+      { prompt: "Press Sort descending", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Tap Sort and filter", reply: /^Done\.$/u, after: reminderFilters(false, "Descending") },
+      { prompt: "What controls are visible", after: reminderFilters(false),
+        reply: /^Sort and filter\s+Visible controls include (?=.*Due date \(selected\))(?=.*All priorities \(selected\))(?=.*Sort ascending)(?!.*Sort descending)/u },
+      { prompt: "Press Sort ascending", reply: /^Done\.$/u, after: emptyReminderList },
+      { prompt: "Click Sort and filter", reply: /^Done\.$/u, after: reminderFilters(false, "Ascending") },
+    ],
+  },
+  {
     id: "live-reminders-list", app: "Reminders",
     criterion: "Ask Alpha opens the default list, restores the completed filter and switches then clears the quick reminder day without saving",
     initial: restingReminders,
@@ -2453,7 +2490,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   draftJourney("New reminder", emptyReminders, ["Back", "New reminder", "Save", "Date", "Time"], 2, "Title", "Check calendar"),
   draftJourney("New list", (ui) => emptyReminders(ui) && ui.has("New list") && !ui.has("Close list editor"),
-    ["New list", "Close list editor", "Name", "Color", "Icon"], 1, "List name", "Weekend"),
+    ["New list", "Close list editor", "List name", "Color", "Icon"], 1, "List name", "Weekend"),
   {
     id: "live-contacts-types", app: "Contacts", initial: ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
     criterion: "Ask Alpha chooses separate phone and email types and verifies both in the same empty contact without saving",
