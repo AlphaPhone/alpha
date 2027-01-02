@@ -1328,7 +1328,7 @@ function screenTitles(screen: ScreenDescription) {
   }
   const native = screen.layer === undefined ? undefined : nativePanelTitles.get(screen.view)?.get(screen.layer);
   if (native === screen.text) {
-    const quote = native.endsWith("?") || native === "Couldn't load previous notes";
+    const quote = native.endsWith("?") || native === "Couldn't load previous notes" || native === "Draft unreadable";
     return { view, panel: quote ? `\u201c${native}\u201d` : native };
   }
   if (screen.view === "reminders" && screen.layer === "Sort and filter" && screen.text === ""
