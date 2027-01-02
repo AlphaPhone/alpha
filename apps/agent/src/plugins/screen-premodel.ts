@@ -81,8 +81,39 @@ const inboxActionsTitle = "Message actions";
 const inboxActions = new Set(inboxResponseTitles.values());
 const inboxReaderButtons = new Set(["Back to the list", "More actions"]);
 const nativeInboxButtons = new Set(["Back", ...inboxActions, "Restore to Inbox"]);
+const inboxRecipients = new Set(["To", "Cc", "Bcc"]);
+const inboxCopies = "Cc and Bcc";
+const inboxAddressLabels = new Set([...inboxRecipients, inboxCopies].map((label) => label.toLowerCase()));
+const inboxComposeTitle = "Compose email";
+const inboxLauncherDrafts = new Set(["New email", inboxComposeTitle, ...inboxActions]);
 
-function validInboxReader({ view, layer, text, controls, truncated }: ScreenDescription): boolean {
+function inboxAddressControl({ role, label, consequence, value, answers }: ScreenControl): boolean {
+  return value === undefined && !answers && (label === inboxCopies ? role === "button" && consequence === undefined
+    : role === "field" && inboxRecipients.has(label) && consequence === "outward");
+}
+
+function validInboxScreen({ view, layer, text, controls, truncated }: ScreenDescription): boolean {
+  const response = layer === undefined ? undefined : inboxResponseTitles.get(layer);
+  const fresh = layer === "inbox-compose";
+  if (response || fresh) {
+    if (view !== "inbox" || text !== (response ?? inboxComposeTitle) || truncated || controls.length === 0
+      || new Set(controls.map(({ label }) => label)).size !== controls.length) return false;
+    const native = fresh && controls.every(({ consequence }) => consequence === "destructive");
+    return controls.every((control) => {
+      const { role, label, consequence, disabled, value, answers } = control;
+      if (value !== undefined || answers) return false;
+      if (fresh && role === "button" && label === "Back from draft") return consequence === undefined;
+      if (disabled) return false;
+      if (role === "field" && (label === "Subject" || label === "Message")) return consequence === (native || response ? "destructive" : undefined);
+      if (native) return role === "button" ? label === "Close compose" : role === "field" && (label === "To" || label === "Cc");
+      return inboxAddressControl(control);
+    });
+  }
+  if (view === "inbox") {
+    const addresses = controls.filter(({ label }) => inboxAddressLabels.has(label.toLowerCase()));
+    if (addresses.length) return !truncated && (layer === undefined || inboxLauncherDrafts.has(layer))
+      && new Set(addresses.map(({ label }) => label)).size === addresses.length && addresses.every(inboxAddressControl);
+  }
   const menu = layer === "inbox-message-actions";
   if (!menu && layer !== "inbox-message") return true;
   if (view !== "inbox" || truncated || controls.length === 0) return false;
@@ -120,16 +151,17 @@ function qualifiedFieldAllowed({ controls, view, layer, truncated }: ScreenDescr
 
 /** Resolve field aliases and reviewed qualifiers against the current screen only. */
 function namedScreenRequest(request: string, screen: ScreenDescription): string | undefined {
-  const { controls, view, layer, text, truncated } = screen;
-  const response = layer === undefined ? undefined : inboxResponseTitles.get(layer);
-  if (response && (view !== "inbox" || text !== response || truncated
-    || controls.some(({ role, label, consequence, disabled, value, answers }) => role !== "field" || (label !== "Subject" && label !== "Message")
-      || consequence !== "destructive" || disabled || value !== undefined || answers)
-    || new Set(controls.map(({ label }) => label)).size !== controls.length)) return undefined;
+  const { controls, view, layer, truncated } = screen;
   if (view === "inbox") {
+    const typed = /^(?:type|enter) (.+) (?:in|into) (?:the )?(to|cc|bcc)(?: field)?$/iu.exec(request);
+    if (typed && controls.some((control) => control.role === "field" && inboxAddressControl(control))) {
+      const field = controls.find((control) => control.label.toLowerCase() === typed[2]?.toLowerCase());
+      if (!field || !inboxAddressControl(field) || truncated) return undefined;
+      return "Fill " + field.label + " with " + typed[1];
+    }
     const edit = /^(?:(edit (?:the )?email (?:title|subject) to(?: be)?)|draft email (?:text|body))(?: (.*))?$/iu.exec(request);
     if (edit) {
-      if (truncated || (layer !== undefined && layer !== "inbox-compose" && !response)) return undefined;
+      if (truncated || (layer !== undefined && layer !== "inbox-compose" && !inboxResponseTitles.has(layer))) return undefined;
       for (const name of ["Subject", "Message"]) {
         const [field, duplicate] = controls.filter((c) => c.label.toLowerCase() === name.toLowerCase());
         if (!field || duplicate || field.role !== "field" || field.label !== name || field.disabled) return undefined;
@@ -199,7 +231,7 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
   const request = namedScreenRequest(words, screen);
   if (request === undefined) return withheldFill;
   const button = /^(?:press|tap|click) (.+)$/iu.exec(request)?.[1];
-  if (!validInboxReader(screen)) return { type: "unavailable", action: button ? "screen_press" : "screen_fill", label: "" };
+  if (!validInboxScreen(screen)) return { type: "unavailable", action: button ? "screen_press" : "screen_fill", label: "" };
   const press = button && /[.!?]$/u.test(button) && !truncated && !controls.some(({ label }) => label.toLowerCase() === button.toLowerCase())
     ? button.replace(/[.!?]+$/u, "") : button;
   const fill = literalScreenFill(controls, request);
@@ -236,6 +268,10 @@ function screenCommand(original: string, screen: ScreenDescription): NamedScreen
     return { type: "screen_press", label: target };
   }
   const value = fill?.value ?? supplied;
+  if (screen.view === "inbox" && inboxRecipients.has(target) && choice.control.consequence === "outward") {
+    if (!value?.trim()) return withheldFill;
+    return { type: "screen_fill", label: target, value: /^"([^"]*)"$/u.exec(value)?.[1] ?? value };
+  }
   return !value?.trim() ? undefined : { type: "screen_fill", label: target, value };
 }
 
@@ -254,6 +290,14 @@ function authenticatedScreenCommand(request: string, turn: DeviceTurn, screen: S
   const command = screenCommand(original, screen);
   if (command?.type === "unavailable" && command.action === "screen_fill") return withheldFill;
   if (command?.type === "screen_fill" && (request.includes("__ELIZA_SECRET_") || command.value.includes("__ELIZA_SECRET_"))) return withheldFill;
+  if (command?.type === "screen_fill" && screen.view === "inbox" && inboxRecipients.has(command.label)
+    && screen.controls.some(({ label, consequence }) => label === command.label && consequence === "outward")) {
+    if (command.value === "") return original === request ? command : withheldFill;
+    if (command.value.length > 4_000 || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(command.value)
+      || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/u.test(command.value)
+      || !turn.swapped.some(({ kind, value, placeholder }) => kind === "email" && value === command.value
+        && original.replace(command.value, () => placeholder) === request)) return withheldFill;
+  }
   if (original === request) {
     if (command?.type !== "screen_fill") return command;
     const protectedValue = (getTrajectoryContext()?.secretSwapSession ?? new SecretSwapSession()).substituteText(command.value);
@@ -776,7 +820,7 @@ export async function planScreenTurn(
       params.toolChoice = request ? "required" : "none";
       return;
     }
-    const visible = screen && validInboxReader(screen) && observation?.sensitive === false && localTimeLeft(Date.now() - turn.startedAt) > 0
+    const visible = screen && validInboxScreen(screen) && observation?.sensitive === false && localTimeLeft(Date.now() - turn.startedAt) > 0
       && shared.includes(`view: ${screen.view}`) ? screen : undefined;
     const { facts, partial } = visible ? screenFacts(visible, read, shared) : { facts: [], partial: false };
     const note = screenReadNote(read, facts, partial);
@@ -1158,7 +1202,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-tools", "Files tools"],
   ])],
   ["inbox", new Map([
-    ["inbox-compose", "Compose email"],
+    ["inbox-compose", inboxComposeTitle],
     ...inboxResponseTitles,
     ["inbox-list", "Inbox"],
     ["inbox-menu", "Mail options"],
@@ -1609,7 +1653,7 @@ export async function localScreenRead(
   if (unqualifiedQuestion.test(request) && (browserPage !== undefined || reviewedEmail !== undefined
     || useSelectedVoiceNoteTranscript === true || message.content.inReplyTo !== undefined
     || (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined))) return undefined;
-  if (screen && !validInboxReader(screen)) return answer();
+  if (screen && !validInboxScreen(screen)) return answer();
   if (read === "menu" || read === "screen" || read === "more") {
     const startedAt = turn?.startedAt ?? message.createdAt;
     if (screen === undefined || observation?.sensitive !== false) return answer();

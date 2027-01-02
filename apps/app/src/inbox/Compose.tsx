@@ -33,8 +33,8 @@ import { MailSignIn } from "./mailbox.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
 import { From } from "../runtime/index.vibe";
 import { bindInboxReview } from "../assistant/screen-control.vibe";
-import { bindScreenControlVisit, bindScreenFill, isScreenTargetProtected } from "../assistant/screen-dom.ts";
-import { inboxResponseLayers } from "../assistant/suite-web-screen.ts";
+import { bindScreenControlVisit, bindScreenFill, isScreenTargetProtected, reportScreenPress } from "../assistant/screen-dom.ts";
+import { inboxResponseLayers, suiteScreenConfirmation } from "../assistant/suite-web-screen.ts";
 
 export interface ComposeProps {
   runtime: ManagedRuntime.ManagedRuntime<List | Writing | Changes | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Mail | Time | Shell | Telephony | MailSignIn, unknown>;
@@ -45,6 +45,7 @@ export interface ComposeProps {
 export const inboxComposeLayer = "inbox-compose";
 
 const titles = { Fresh: "new", Reply: "reply", ReplyAll: "replyAll", Forward: "forward", Saved: "saved" } as const;
+type AddressLine = keyof NonNullable<Words["pending"]>;
 const emptyAddressFields = { to: "", cc: "", bcc: "" } as const;
 
 function correspondents(read: ReturnType<Mail.Shape["shown"]>): { name: string; email: string }[] {
@@ -111,10 +112,9 @@ function draftEdits({ runtime, state, words, mail, lettersStore, writable }: {
 }) {
   const { letter } = state;
   const draft = letter.id;
-  const writeWords = (next: Partial<Words>, current?: (live: Composer) => boolean) => {
+  const writeWords = (changed: Words, current?: (live: Composer) => boolean) => {
     if (!writable()) return;
     const before = lettersStore.words(draft);
-    const changed = { ...before, ...next };
     lettersStore.set(draft, changed);
     const guard = current && ((live: Composer) => lettersStore.words(draft) === changed && current(live));
     return runtime.runPromiseExit(Effect.flatMap(Writing, (machine) => machine.send(write, From.owner, guard))).then((outcome) => {
@@ -124,7 +124,7 @@ function draftEdits({ runtime, state, words, mail, lettersStore, writable }: {
     });
   };
   const generation = mail.generation(letter.account);
-  const responseField = (field: "subject" | "text") => (input: HTMLInputElement | HTMLTextAreaElement | null) => {
+  const draftField = (field: AddressLine | "subject" | "text") => (input: HTMLInputElement | HTMLTextAreaElement | null) => {
     if (!input) return;
     const release = bindScreenControlVisit(input, words);
     const unbind = bindScreenFill(input, (value) => {
@@ -136,22 +136,54 @@ function draftEdits({ runtime, state, words, mail, lettersStore, writable }: {
           && mail.ownerConfirmed() && mail.generation(letter.account) === generation && !isScreenTargetProtected(input);
       };
       const writing = () => runtime.runSync(Effect.flatMap(Writing, (machine) => machine.get()));
-      const shown = field === "text" ? words.text.replace(/\r\n?/gu, "\n") : words.subject;
+      const pending = words.pending ?? emptyAddressFields;
+      const address = field !== "text" && field !== "subject";
+      if (field !== "text" && /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value)) return undefined;
+      if (address && value !== "") {
+        if (value.length > 4_000 || !acceptable(value)) return undefined;
+        const key = value.toLowerCase();
+        const sameAddress = (other: string) => other.trim().toLowerCase() === key;
+        if ([words.to, words.cc, words.bcc].some((line) => line.some(sameAddress))
+          || Object.entries(pending).some(([name, other]) => name !== field && sameAddress(other))) return undefined;
+      }
+      const shown = address ? pending[field] : field === "text" ? words.text.replace(/\r\n?/gu, "\n") : words.subject;
       if (input.value !== shown || lettersStore.words(draft) !== words || !current(writing(), letter.revision)) return undefined;
+      const next = address ? { ...words, pending: { ...pending, [field]: value } } : { ...words, [field]: value };
       let changed: Words | undefined;
       return {
+        nextVisit: next,
+        waitForReadback: true,
         retainedField: true,
         apply: () => {
-          void writeWords({ [field]: value }, (live) => current(live, letter.revision))?.then((written) => { changed = written; });
+          if (lettersStore.words(draft) !== words) return;
+          void writeWords(next, (live) => current(live, letter.revision))?.then((written) => { changed = written; });
         },
-        confirmed: () => changed !== undefined && lettersStore.words(draft) === changed && input.value === value
+        confirmed: () => changed === next && lettersStore.words(draft) === next && input.value === value
           && current(writing(), letter.revision + 1),
       };
     });
     return () => { unbind(); release(); };
   };
-  const change = (next: Partial<Words>) => { void writeWords(next); };
-  return { change, generation, responseField };
+  const checkCopies = (button: HTMLButtonElement) => {
+    const form = button.closest("[data-alpha-subview='inbox-composing']");
+    const expanded = button.getAttribute("aria-expanded") === "true";
+    return () => form?.contains(button) === true && button.isConnected && lettersStore.words(draft) === words
+      && mail.generation(letter.account) === generation && button.getAttribute("aria-expanded") === String(!expanded)
+      && form.querySelectorAll('input[type="email"]').length === (expanded ? 1 : 3);
+  };
+  const onCopies = (button: HTMLButtonElement) => reportScreenPress(button, Promise.resolve(checkCopies(button)));
+  const copies = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    const release = bindScreenControlVisit(button, words);
+    const visit = [state.session, letter.account, draft, generation, letter.revision, button.getAttribute("aria-expanded")].join("/");
+    const unbind = suiteScreenConfirmation(button, visit, async (press) => {
+      const confirmed = checkCopies(button);
+      return lettersStore.words(draft) === words && mail.generation(letter.account) === generation && press(() => button.click()) && confirmed;
+    });
+    return () => { unbind(); release(); };
+  };
+  const change = (next: Partial<Words>) => { void writeWords({ ...lettersStore.words(draft), ...next }); };
+  return { change, generation, draftField, copies, onCopies };
 }
 
 const requestDiscard = { type: "askDiscard" } as const;
@@ -227,8 +259,9 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const contactTicket = contactState.people.ticket;
   const closeContacts = { type: "closePeople" } as const;
   const morePeople = { type: "morePeople", draft } as const;
-  const { change, generation, responseField } = draftEdits({ runtime, state, words, mail, lettersStore, writable: () => can(write, "Owner") });
-  const line = (name: "to" | "cc" | "bcc") => ({
+  const { change, generation, draftField, copies, onCopies } = draftEdits({ runtime, state, words, mail, lettersStore, writable: () => can(write, "Owner") });
+  const line = (name: AddressLine) => ({
+    inputRef: layer ? draftField(name) : undefined,
     recipients: words[name].map((address) => ({ address, valid: acceptable(address) })),
     value: typing[name],
     onValueChange: (value: string) => {
@@ -319,11 +352,11 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
     && !ops.state.review.showing && !state.leaving && state.lookup.status !== "Loading";
   const thinDraft = plainDraft && letter.gmail === 0 && !letter.unsure && letter.draft.sync !== "Saving"
     && letter.sending === 0 && !confirming && can(write, "Owner");
-  const readable = standalone && !state.discarding && ready(state) && list.signedIn && list.selected.account === letter.account
+  const readable = !state.discarding && ready(state) && list.signedIn && list.selected.account === letter.account
     && mail.ownerConfirmed() && access.grant.read;
-  const describeCopy = readable && letter.kind === "Fresh" && plainDraft && !thinDraft && (letter.sending === 0 || letter.use !== "ToSend");
-  const layer = !thinDraft ? undefined : letter.kind === "Fresh" ? inboxComposeLayer
-    : readable && letter.kind !== "Saved" ? inboxResponseLayers[letter.kind] : undefined;
+  const describeCopy = standalone && readable && letter.kind === "Fresh" && plainDraft && !thinDraft && (letter.sending === 0 || letter.use !== "ToSend");
+  const layer = !thinDraft || !readable || letter.kind === "Saved" ? undefined
+    : letter.kind === "Fresh" ? inboxComposeLayer : inboxResponseLayers[letter.kind];
 
   const checkingSent = state.checking === draft && state.check.status === "Loading";
   const outcomeProps: InboxSendOutcomeProps | undefined = outcomeKind === undefined ? undefined : {
@@ -371,8 +404,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
       data-alpha-draft-revision={letter.revision} data-inbox-discarding={state.discarding ? "" : undefined} className="min-h-0 min-w-0 flex-1">
       <InboxComposer
         kind={titles[letter.kind]}
-        thin={layer === undefined ? undefined : layer === inboxComposeLayer ? { backLayer }
-          : { response: { subject: responseField("subject"), text: responseField("text") } }}
+        thin={layer ? { backLayer: layer === inboxComposeLayer ? backLayer : undefined, copies, onCopies, subject: draftField("subject"), text: draftField("text") } : undefined}
         accounts={accounts}
         from={String(letter.account)}
         onFromChange={accounts.length > 1 ? (id) => {

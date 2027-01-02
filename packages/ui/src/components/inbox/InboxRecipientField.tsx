@@ -1,4 +1,4 @@
-import type { FocusEvent, FormEvent, ReactNode } from "react";
+import type { FocusEvent, FormEvent, ReactNode, RefCallback } from "react";
 import { CircleAlert, UserRound, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
@@ -12,6 +12,7 @@ export type InboxRecipient = {
 export type InboxRecipientFieldProps = {
   /** Which line of the message these recipients are on. */
   label: "To" | "Cc" | "Bcc";
+  inputRef?: RefCallback<HTMLInputElement>;
   /** The recipients so far. */
   recipients: InboxRecipient[];
   /** The address being typed; the parent keeps it. */
@@ -37,7 +38,7 @@ export const inboxLineButton = cn(focusRing, "flex size-11 shrink-0 items-center
  *
  * @model spec/app/inbox/drafts.md
  */
-export function InboxRecipientField({ label, recipients, value, onValueChange, onAdd, onRemove, onPickContact, trailing }: InboxRecipientFieldProps) {
+export function InboxRecipientField({ label, inputRef, recipients, value, onValueChange, onAdd, onRemove, onPickContact, trailing }: InboxRecipientFieldProps) {
   const add = () => {
     const address = value.trim();
     if (address) onAdd(address);
@@ -72,6 +73,14 @@ export function InboxRecipientField({ label, recipients, value, onValueChange, o
         <form noValidate onSubmit={submit} className="min-w-27.5 flex-1">
           <input
             type="email"
+            ref={inputRef}
+            data-story='spec/app/inbox/drafts.md, "Story: Write a message"' data-quint="write"
+            data-screen-value-withheld=""
+            data-screen-viewport-only=""
+            data-screen-commit-on-blur={value ? "" : undefined}
+            data-consequence="outward"
+            data-screen-observe-only={inputRef ? undefined : ""}
+            data-alpha-suite-control={inputRef ? "" : undefined}
             aria-label={label}
             placeholder={label === "To" ? "Email address" : label}
             enterKeyHint="done"

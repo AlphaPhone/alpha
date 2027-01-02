@@ -1489,9 +1489,57 @@ public final class AlphaSuitePolicyTest {
         String fresh = fields.replace(",\"consequence\":\"destructive\"", "");
         assertNotNull(SuiteScreenObservation.offer(inbox, draft.formatted("inbox-compose", fresh)));
         assertNull(SuiteScreenObservation.offer(inbox, draft.formatted("inbox-compose", fields)));
+        String recipient = field.replace("destructive", "outward");
+        String copies = """
+            {"role":"button","label":"Cc and Bcc","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6"}
+            """;
+        String recipients = String.join(",", recipient.formatted("To", 3), recipient.formatted("Cc", 4), recipient.formatted("Bcc", 5), copies);
+        String address = "dana+team@example.org";
+        for (String layer : List.of("inbox-compose", "inbox-reply", "inbox-reply-all", "inbox-forward")) {
+            String text = "inbox-compose".equals(layer) ? fresh + "," + copies.replace("Cc and Bcc", "Back from draft").replace("b63c6", "b63c7") : fields;
+            String offered = draft.formatted(layer, recipients + "," + text);
+            var visible = SuiteScreenObservation.offer(inbox, offered);
+            assertNotNull(visible);
+            assertEquals("inbox-compose".equals(layer) ? 7 : 6, visible.controls().size());
+            assertNull(SuiteScreenObservation.ownerReviewConsequence(inbox, layer, "button", "Cc and Bcc"));
+            for (String label : List.of("To", "Cc", "Bcc")) {
+                assertEquals("outward", SuiteScreenObservation.ownerReviewConsequence(inbox, layer, "field", label));
+                assertTrue(SuiteScreenObservation.acceptsInput(inbox, layer, "field", label, address));
+                assertTrue(SuiteScreenObservation.acceptsInput(inbox, layer, "field", label, ""));
+                assertTrue(SuiteScreenObservation.acceptsInput(inbox, layer, "field", label, "x".repeat(3_996) + "@a.b"));
+                assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "field", label, null));
+                assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "button", label, address));
+                for (String invalid : List.of("Dana", "dana@example", "Dana <" + address + ">", " " + address, address + " ",
+                    address + ",other@example.org", address + ";", "da@n" + address, "\t" + address, "\n" + address,
+                    "\r" + address, "\u0000" + address, "\u0085" + address, "\u00a0" + address, "\ufeff" + address,
+                    "\u2028" + address, "\u2029" + address, "\ud800" + address, "x".repeat(3_997) + "@a.b")) {
+                    assertFalse(SuiteScreenObservation.acceptsInput(inbox, layer, "field", label, invalid));
+                }
+            }
+            for (var other : List.of(wrongPackage, new SuiteScreenObservation.Profile(app, SuiteScreenObservation.ACTION),
+                new SuiteScreenObservation.Profile(app, inbox.carrier(), true))) {
+                assertNull(SuiteScreenObservation.offer(other, offered));
+                assertNull(SuiteScreenObservation.ownerReviewConsequence(other, layer, "field", "To"));
+                assertFalse(SuiteScreenObservation.acceptsInput(other, layer, "field", "To", address));
+            }
+            for (String invalid : List.of(recipients.replace("b63c3", "b63c4"), recipients.replace("\"To\"", "\"Bcc\""),
+                recipients.replace("outward", "destructive"), recipients.replace(",\"consequence\":\"outward\"", ""),
+                recipients.replace("\"field\"", "\"button\""), recipients.replace("\"To\"", "\"to\""),
+                recipients.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"", ""),
+                recipients.replace("\"To\"", "\"To\",\"value\":\"private\""), recipients.replace("\"Cc\"", "\"Cc\",\"disabled\":true"),
+                copies.replace("button", "field"), copies.replace("Cc and Bcc", "Send"), copies.replace("Cc and Bcc", "Choose contacts"),
+                copies.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c6\"", ""),
+                copies.replace(",\"id\"", ",\"consequence\":\"outward\",\"id\""))) {
+                assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(layer, invalid)));
+            }
+        }
         for (String other : List.of("inbox-reply-draft", "inbox-message", "inbox-forwarded")) {
             assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(other, fields)));
             assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(other, fresh)));
+            assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(other, recipients)));
+            assertNull(SuiteScreenObservation.offer(inbox, draft.formatted(other, copies)));
+            assertNull(SuiteScreenObservation.ownerReviewConsequence(inbox, other, "field", "Bcc"));
+            assertFalse(SuiteScreenObservation.acceptsInput(inbox, other, "field", "Bcc", address));
             assertFalse(SuiteScreenObservation.acceptsInput(inbox, other, "field", "Message", "Text"));
         }
     }

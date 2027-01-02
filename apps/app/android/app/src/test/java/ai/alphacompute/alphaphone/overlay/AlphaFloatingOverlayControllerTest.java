@@ -3840,6 +3840,55 @@ public final class AlphaFloatingOverlayControllerTest {
             }
             assertNull(offer.measured(AlphaNativeScreen.Operation.parse(request.put("label", "To"))));
         }
+        for (var draft : Map.of("inbox-compose", "Compose email", "inbox-reply", "Reply",
+            "inbox-reply-all", "Reply all", "inbox-forward", "Forward").entrySet()) {
+            var extras = new Bundle();
+            extras.putString(SuiteScreenObservation.OFFER, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"%s","revision":9,"controls":[
+                  {"role":"button","label":"Cc and Bcc","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+                  {"role":"field","label":"To","consequence":"outward","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                  {"role":"field","label":"Cc","consequence":"outward","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                  {"role":"field","label":"Bcc","consequence":"outward","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+                """.formatted(draft.getKey()));
+            var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+            var offer = AlphaNativeScreen.Offer.parse(inbox, List.of(host), 2);
+            assertNotNull(offer);
+            var metadata = AlphaNativeScreen.metadata(offer, null, null, 0L);
+            var screen = metadata.getJSONObject("screen");
+            assertEquals(draft.getValue(), screen.getString("text"));
+            var controls = screen.getJSONArray("controls");
+            assertEquals(4, controls.length());
+            assertFalse(controls.getJSONObject(0).has("consequence"));
+            var press = new JSONObject().put("lease", request.getString("lease")).put("role", "button");
+            assertNotNull(offer.measured(AlphaNativeScreen.Operation.parse(press.put("label", "Cc and Bcc"))));
+            assertNull(offer.measured(AlphaNativeScreen.Operation.parse(press.put("label", "Send"))));
+            for (int index = 1; index < controls.length(); index++) {
+                var control = controls.getJSONObject(index);
+                assertEquals("outward", control.getString("consequence"));
+                assertFalse(control.has("id"));
+                assertFalse(control.has("value"));
+                String label = control.getString("label");
+                String address = "dana@example.org";
+                var fill = AlphaNativeScreen.Operation.parse(request.put("label", label).put("value", address));
+                assertNotNull(offer.measured(fill));
+                var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill " + label + " with " + address,
+                    new AlphaNativeScreen.Description(metadata, offer.summary(), () -> true), () -> true, () -> true,
+                    ignored -> {}, (title, detail, choose) -> {
+                        assertTrue(title.contains(label));
+                        assertTrue(detail.startsWith(address + "\n\n"));
+                        assertTrue(detail.contains("won’t send the email"));
+                        choose.accept(true);
+                    }, () -> () -> {});
+                assertFalse(turn.consumeActionReview(fill));
+                turn.review(fill.draftReviewTitle(), fill.draftReviewDetail(offer.view(), offer.layer()), fill,
+                    approved -> assertEquals(Boolean.TRUE, approved));
+                assertFalse(turn.consumeActionReview(AlphaNativeScreen.Operation.parse(request.put("value", ""))));
+                assertFalse(turn.consumeActionReview(AlphaNativeScreen.Operation.parse(request.put("value", address)
+                    .put("label", "To".equals(label) ? "Bcc" : "To"))));
+                assertTrue(turn.consumeActionReview(fill));
+                assertFalse(turn.consumeActionReview(fill));
+            }
+        }
     }
 
     @Config(shadows = NativeActions.class)

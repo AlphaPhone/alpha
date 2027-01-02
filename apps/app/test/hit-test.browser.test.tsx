@@ -3541,7 +3541,7 @@ describe("Browser hit-test", () => {
       expect.objectContaining({ role: "field", label: "Subject" }) as unknown,
       expect.objectContaining({ role: "field", label: "Message" }) as unknown,
     ]) as unknown });
-    expect(offer?.controls.map(({ label }) => label).sort()).toEqual(["Back from draft", "Message", "Subject"]);
+    expect(offer?.controls.map(({ label }) => label).sort()).toEqual(["Back from draft", "Cc and Bcc", "Message", "Subject", "To"]);
     const beforeEdit = offer?.controls.find(({ label }) => label === "Message")?.id ?? "";
     expect(beforeEdit).not.toBe("");
     await subject.fill("Owner's wording");
@@ -3558,8 +3558,41 @@ describe("Browser hit-test", () => {
     }
     await expect.element(subject).toHaveValue("Owner's wording");
     await expect.element(message).toHaveValue("");
+    const email = "guest@example.test";
+    const to = page.getByRole("textbox", { name: "To", exact: true });
+    for (const invalid of ["Guest", email + ",a@b.test", " " + email, "a\u0000@b.test", "a\n@b.test", "a@b.test\t"]) {
+      const id = suiteOffer()?.controls.find(({ label }) => label === "To")?.id;
+      expect(id).toBeTruthy();
+      expect(suiteBridge()?.perform(id ?? "", invalid, true)).toBe("refused");
+    }
+    await expect.element(to).toHaveValue("");
+    await actThin("Cc and Bcc");
+    const copies = ["To", "Cc", "Bcc"];
+    expect(suiteOffer()?.controls.filter(({ label }) => copies.includes(label))).toEqual(
+      copies.map((label) => ({ role: "field", label, consequence: "outward", id: expect.any(String) as unknown })));
+    await to.click();
+    await actThin("To", email, true);
+    await expect.element(to).toHaveFocus();
+    await actThin("Cc", "planner@example.test", true);
+    await actThin("Bcc", "private@example.test", true);
     await actThin("Subject", words.subject);
     await actThin("Message", words.message);
+    await expect.element(to).toHaveFocus();
+    await expect.element(to).toHaveValue(email);
+    await expect.element(page.getByRole("textbox", { name: "Cc", exact: true })).toHaveValue("planner@example.test");
+    await expect.element(page.getByRole("textbox", { name: "Bcc", exact: true })).toHaveValue("private@example.test");
+    expect(JSON.stringify(suiteBridge()?.read())).not.toMatch(/@example\.test|Cc and Bcc/u);
+    expect(world.inbox.changes).toEqual([]);
+    for (const duplicate of [email, email.toUpperCase(), "Planner@EXAMPLE.test"]) {
+      const bcc = suiteOffer()?.controls.find(({ label }) => label === "Bcc")?.id;
+      expect(bcc).toBeTruthy();
+      expect(suiteBridge()?.perform(bcc ?? "", duplicate, true)).toBe("refused");
+      await expect.element(page.getByRole("textbox", { name: "Bcc", exact: true })).toHaveValue("private@example.test");
+    }
+    for (const label of copies) await actThin(label, "", true);
+    await actThin("Cc and Bcc");
+    await expect.element(page.getByRole("textbox", { name: "Bcc", exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Remove " + email })).not.toBeInTheDocument();
     await expect.element(subject).toHaveValue(words.subject);
     await expect.element(message).toHaveValue(words.message);
     const draft = JSON.stringify(suiteOffer());
@@ -3594,9 +3627,13 @@ describe("Browser hit-test", () => {
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(review).not.toBeInTheDocument();
     await expect.element(back).toBeEnabled();
+    await actThin("Cc and Bcc");
+    await page.getByRole("textbox", { name: "Bcc", exact: true }).click();
+    await actThin("Bcc", "returning@example.test", true);
+    await later(alpha, 2_000);
     const staleMessage = suiteOffer()?.controls.find(({ label }) => label === "Message")?.id ?? "";
     expect(staleMessage).not.toBe("");
-    await back.click();
+    await actThin("Back from draft");
     await expect.element(compose).toBeEnabled();
     await compose.click();
     await expect.element(message).toHaveValue("");
@@ -3610,6 +3647,12 @@ describe("Browser hit-test", () => {
     await page.getByText(words.subject, { exact: true }).click();
     await expect.element(subject).toHaveValue(words.subject);
     await expect.element(message).toHaveValue(words.message);
+    const savedBcc = page.getByRole("textbox", { name: "Bcc", exact: true });
+    await expect.element(savedBcc).toHaveValue("returning@example.test");
+    await actThin("Bcc", "", true);
+    await expect.element(savedBcc).toHaveValue("");
+    await actThin("Cc and Bcc");
+    await expect.element(savedBcc).not.toBeInTheDocument();
     expect([world.inbox.drafts.size, world.inbox.changes, world.inbox.attached]).toEqual([0, [], []]);
   }, 30_000);
 
@@ -3707,11 +3750,27 @@ describe("Browser hit-test", () => {
         await expect.element(subject).toHaveValue(`${action === "Forward" ? "Fwd" : "Re"}: Private Inbox newsletter 30`);
         await expect.poll(() => suiteOffer()?.layer).toBe(layer);
         const draft = suiteOffer();
-        expect(draft?.controls).toEqual(reviewedFields);
+        const lines = (action === "Reply all" ? ["To", "Cc", "Bcc"] : ["To"])
+          .map((label) => ({ label, role: "field", consequence: "outward", id: expect.any(String) as unknown }));
+        expect(draft?.controls).toEqual([
+          ...lines, ...(action === "Reply all" ? [] : [{ label: "Cc and Bcc", role: "button", id: expect.any(String) as unknown }]),
+          ...reviewedFields,
+        ]);
         expect(JSON.stringify(draft)).not.toMatch(/Private|newsletter|@mail.test|g30|Forwarded message/u);
+        if (action === "Reply all") {
+          const bcc = draft?.controls.find(({ label }) => label === "Bcc")?.id;
+          expect(bcc).toBeTruthy();
+          expect(suiteBridge()?.perform(bcc ?? "", "Guest@MAIL.test", true)).toBe("refused");
+          await expect.element(page.getByRole("textbox", { name: "Bcc", exact: true })).toHaveValue("");
+        }
         const stale = draft?.controls.find(({ label }) => label === "Message")?.id ?? "";
         await subject.fill("Owner subject");
         expect(suiteBridge()?.perform(stale, "Earlier version", true)).toBe("refused");
+        const addressLine = action === "Reply all" ? "Bcc" : "To";
+        await actThin(addressLine, "private@example.test", true);
+        await expect.element(page.getByRole("textbox", { name: addressLine, exact: true })).toHaveValue("private@example.test");
+        expect(JSON.stringify(suiteBridge()?.read())).not.toContain("private@example.test");
+        await actThin(addressLine, "", true);
         await actThin("Subject", "This week", true);
         await expect.element(subject).toHaveValue("This week");
         if (action === "Forward") expect(body.element()).toHaveProperty("value", expect.stringContaining("About Private Inbox newsletter 30\nNext edition on Thursday"));

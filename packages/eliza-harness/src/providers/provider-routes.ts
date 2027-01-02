@@ -88,6 +88,25 @@ const ownerWords = (text: string) =>
     .trimEnd();
 const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 
+/** Pause mid-link so the resident can release the completed first line while it still holds the unfinished word for privacy checks. */
+const unfinishedLink = "\n\nhttps://example.test/shared/documents/3ae8a2f9-91bc-471a-a50e-92bdfe6cbd6d/revisions/720c22cf-84f3-47a3-a356-4f353544329b/preview#section-";
+
+interface Script { readonly prompt?: string; readonly reply: Reply }
+
+/** A contact in a scripted request has a different reference in each resident session. Match all other text exactly. */
+function scriptedReply({ prompt, reply }: Script, received: string | undefined): Reply | undefined {
+  if (prompt === undefined || prompt === received) return reply;
+  if (!received || !prompt.includes("__ELIZA_CONTACT_")) return undefined;
+  const contact = /__ELIZA_CONTACT_[\da-f]{8,}_\d+__/gu;
+  const [slot, extra] = prompt.match(contact) ?? [];
+  const [reference, other] = received.match(contact) ?? [];
+  if (!slot || extra || !reference || other || prompt.replace(slot, reference) !== received) return undefined;
+  if (reply.kind === "text") return { ...reply, parts: reply.parts.map((part) => part.replaceAll(slot, reference)) };
+  if (reply.kind === "stall") return { ...reply, first: reply.first.replaceAll(slot, reference) };
+  const input: unknown = JSON.parse(JSON.stringify(reply.input, (_, value: unknown) => value === slot ? reference : value));
+  return { ...reply, input };
+}
+
 const uniformTools = (tools: readonly Tool[]): Tool[] =>
   tools.every((tool) => tool.function.strict === true) ? [...tools] : tools.map(({ function: { strict: _strict, ...declared }, ...tool }) => ({ ...tool, function: declared }));
 
@@ -373,7 +392,7 @@ export async function startProvider(
   maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
   trajectories?: DevTrajectoryStore,
 ) {
-  const replies = new Map<string, { readonly prompt?: string; readonly reply: Reply }[]>();
+  const replies = new Map<string, Script[]>();
   const asked = new Map<string, Message[][]>();
   const listed = <A>(lists: Map<string, A[]>, system: string): A[] => {
     const existing = lists.get(system);
@@ -426,8 +445,15 @@ export async function startProvider(
       : content;
     const pending = replies.get(scripted(system)) ?? [];
     const prompt = typeof last === "string" ? ownerWords(last) : undefined;
-    const choice = pending.findIndex((entry) => entry.prompt === undefined || entry.prompt === prompt);
-    const queued = choice < 0 ? undefined : (pending[choice]?.reply.kind === "stall" && input.stream !== true ? undefined : pending.splice(choice, 1)[0]?.reply);
+    let queued: Reply | undefined;
+    for (const [index, entry] of pending.entries()) {
+      const matched = scriptedReply(entry, prompt);
+      if (!matched) continue;
+      if (matched.kind === "stall" && input.stream !== true) break;
+      queued = matched;
+      pending.splice(index, 1);
+      break;
+    }
     const reply = queued ?? { kind: "text", parts: [typeof last === "string" ? repeated(last) : `You said: ${JSON.stringify(last)}`] };
     if (reply.kind === "tool" && reply.descriptionIncludes !== undefined) {
       const tools = input.tools as readonly Tool[] | undefined;
@@ -439,7 +465,7 @@ export async function startProvider(
         return json(outgoing, 400, { error: { message: `${reply.name} did not offer the expected instructions.` } });
       }
     }
-    const parts = reply.kind === "text" ? reply.parts : reply.kind === "stall" ? [reply.first] : [];
+    const parts = reply.kind === "text" ? reply.parts : reply.kind === "stall" ? [reply.first, unfinishedLink] : [];
     const text = parts.join("");
     const tool = reply.kind === "tool"
       ? { id: "call-local", type: "function", function: { name: reply.name, arguments: JSON.stringify(reply.input) } }

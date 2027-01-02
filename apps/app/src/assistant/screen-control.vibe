@@ -161,12 +161,21 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
   return match === "unavailable" ? match : match?.control
 }
 
+// spec/app/inbox/drafts.md, "Story: Write a message"
+function inboxAddress(view: string, control: ScreenControl): boolean {
+  return view === "inbox" && control.role === "field" && control.consequence === "outward"
+    && (control.label === "To" || control.label === "Cc" || control.label === "Bcc")
+}
+
 /** Bind a whole named command to its offered control and the owner's literal, leaving conversational requests to the resident. */
 export function nativeScreenRequest(offer: NativeScreenOffer, words: string): ScreenOperation | "unavailable" | undefined {
   const press = nativePressTarget(offer, words)
   if (press === "unavailable") return press
   if (press !== undefined) return { type: "screen_press", label: press.label }
-  const command = words.trimStart()
+  const raw = words.trimStart()
+  const recipient = offer.view === "inbox" ? /^(?:type|enter) (.+) (?:in|into) (?:the )?(to|cc|bcc)(?: field)?$/iu.exec(raw) : undefined
+  const address = recipient && offer.controls.find((control) => inboxAddress(offer.view, control) && control.label.toLowerCase() === recipient[2]?.toLowerCase())
+  const command = address && recipient ? `Fill ${address.label} with ${recipient[1]}` : raw
   const typed = typedField(command)
   if (typed === "unavailable") return typed
   if (typed) {
@@ -202,6 +211,13 @@ export function nativeScreenRequest(offer: NativeScreenOffer, words: string): Sc
   }
   const fill = literalScreenFill(offer.controls, request)
   if (fill === undefined) return body === undefined ? undefined : "unavailable"
+  const quoted = /^"([^"]*)"$/u.exec(fill.value)?.[1]
+  if (quoted !== undefined && offer.requiresOwnerReview?.some((index) => {
+    const control = offer.controls[index]
+    return control?.label === fill.label && inboxAddress(offer.view, control)
+  })) {
+    return { type: "screen_fill", label: fill.label, value: quoted }
+  }
   return { type: "screen_fill", ...fill }
 }
 
@@ -849,6 +865,14 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
     const found = move === undefined ? undefined : named(operation, visit)
     if (move !== undefined && found?.target.element.getAttribute("data-alpha-suite-control") === "files-scan-document") {
       return { title: `Press “${operation.label}”`, detail: `Move page ${move.from} to position ${move.to} and save this draft.` }
+    }
+  }
+  if (operation.type === "screen_fill" && operation.value === "" && visit?.place.kind === "dom") {
+    const found = named(operation, visit)
+    if (found && inboxAddress(visit.view, found.target.control)) {
+      const spot = screenSpot(found.seen, found.target)
+      const detail = ["Clear the unfinished address. Added recipients stay unchanged.", spot].filter(Boolean).join("\n\n")
+      return { title: `Clear “${operation.label}”?`, detail }
     }
   }
   const spot = screenSpotNow(operation, visit) ?? ""

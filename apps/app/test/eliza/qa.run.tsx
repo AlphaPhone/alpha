@@ -729,6 +729,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let error: string | undefined;
   let unapproved: string[] = [];
   let inboxReview: ReturnType<typeof inboxDraftReview>;
+  let replyStep: "actions" | "reply" | "lines" | "pending" | undefined;
   const discardEmail = one.id === "inbox.discard-this-draft";
   let sentRead = false;
   let ownerDiscarded = false;
@@ -878,6 +879,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       expect(["SignedOut", "ModeChoice"]).toContain(signalBefore);
     }
     const messagingBefore = new Set(messagingDrafts().keys());
+    // spec/app/inbox/drafts.md, "Story: Write a message"
+    const ccEdit = one.id === "inbox.reply-cc-type";
+    const draft = ccEdit ? inboxDraftOnScreen() : undefined;
+    const cc = ccEdit ? document.querySelector<HTMLInputElement>('[data-alpha-subview="inbox-composing"] input[aria-label="Cc"]') : null;
+    if (ccEdit && (!draft || !cc || !shown(cc) || cc.value !== "")) throw new Error("Expected the reply's empty Cc field");
     if (one.setup.gmail === true && one.setup.leaveReview === true && one.replySource === "phone") {
       inboxReview = inboxDraftReview(discardEmail);
       if (!inboxReview) throw new Error("setup not met: an addressed Inbox draft with subject and message must be open");
@@ -975,6 +981,14 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       if (googleAccounts) {
         if (!posted) throw new Error("Google settings did not reach the agent");
         expect(answeredOr(posted.asked)).toHaveProperty("metadata.observation.selectedObject", { kind: "settings", id: "settings-account-google" });
+      }
+      if (ccEdit) {
+        const received = posted && postedScreen(posted);
+        const recipients = received?.controls.filter(({ label }) => /^(To|Cc|Bcc)$/iu.test(label));
+        if (received?.view !== "inbox" || received.truncated || !recipients
+          || !isDeepStrictEqual(recipients.map(({ label }) => label), ["To", "Cc", "Bcc"])
+          || recipients.some(({ role, consequence, disabled, value }) => role !== "field" || consequence !== "outward" || disabled || value !== undefined)
+          || received.text.includes("@")) throw new Error("Expected the three available recipient fields with their addresses withheld");
       }
       if (badgedMessages) {
         const received = posted && postedScreen(posted);
@@ -1122,6 +1136,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
           cards.push(seen);
           operations.push(card.operation.type);
         }
+        if (ccEdit) {
+          expect(card.operation).toEqual({ type: "screen_fill", label: "Cc", value: "maya@lumen.example" });
+          expect(cc?.value).toBe("");
+          expect(draft && sameInboxScreenDraft(draft, true)).toBe(true);
+        }
         if (leaveReview) {
           seen.ended = "left for the owner";
           if (actions.get(card.id) === "Direct" || (typeof askFirst === "boolean" && actions.get(card.id) === "Review")) {
@@ -1144,6 +1163,34 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         expect(receipts.filter((route) => !finished.has(route)), "Direct actions still waiting for their phone receipts").toEqual([]);
       }, { timeout: 30_000, interval: 250 });
       await quiet(heard, 15_000);
+    }
+    // spec/app/inbox/message.md, "Story: Read a message"; spec/app/inbox/drafts.md, "Story: Write a message"
+    if (one.id === "inbox.message-more-actions") {
+      const items = [...document.querySelectorAll('[role="menuitem"]')].filter(shown).map(named);
+      expect(items).toEqual(expect.arrayContaining(["Reply", "Forward", "Ask Alpha", "Mark unread", "Archive", "Move to Trash"]));
+      replyStep = "actions";
+    }
+    if (one.id === "inbox.reply-from-menu" || one.id === "inbox.reply-cc-open" || ccEdit) {
+      const composer = document.querySelector('[data-alpha-subview="inbox-composing"]');
+      const field = (label: string) => composer?.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]:is(input,textarea)`);
+      expect(field("Subject")?.value).toBe("Re: Friday tacos");
+      expect(field("Message")?.value).toBe("");
+      expect(chipsOf()).toEqual({ To: ["lena@ruiz.example"] });
+      if (one.id === "inbox.reply-from-menu") {
+        expect([field("Cc"), field("Bcc")]).toEqual([null, null]);
+        replyStep = "reply";
+      } else {
+        expect(field("Bcc")?.value).toBe("");
+        if (ccEdit && draft && cc) {
+          expect(cards).toMatchObject([{ operation: "screen_fill", approved: true }]);
+          expect(cc.isConnected && cc.value).toBe("maya@lumen.example");
+          expect(inboxDraftOnScreen()).toEqual({ key: draft.key, revision: String(Number(draft.revision) + 1) });
+          replyStep = "pending";
+        } else {
+          expect(field("Cc")?.value).toBe("");
+          replyStep = "lines";
+        }
+      }
     }
     // spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"
     if (threadBefore) {
@@ -1265,7 +1312,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const completedChoices = emptyList ? seeScreen(document)?.controls.flatMap(({ control }) =>
     control.role === "button" && !control.disabled && (control.label === "Show completed" || control.label === "Hide completed")
       ? [control.label] : []) : undefined;
-  const mailWrites = inboxReview || sentRead ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
+  const mailWrites = inboxReview || sentRead || replyStep ? cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path.includes("/gmail/inbox-v1/operations")).length : 0;
   if (pendingMailReview) cards.push(pendingMailReview);
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));
@@ -1427,6 +1474,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(ownerDiscarded ? { ownerDiscarded } : {}),
         ...(notesEditor ? { notesEditor: "blank" } : {}),
         ...(sentRead ? { sentRead, mailWrites } : {}),
+        ...(replyStep ? { replyStep, mailWrites } : {}),
         ...(inboxReview ? { ...(discardEmail ? { pendingInboxDiscard: pendingMailReview !== undefined } : { pendingInboxSend: pendingMailReview !== undefined }), mailWrites } : {}) },
       ...(privacy ? { privacy } : {}),
       ...(browserState === undefined ? {} : { browser: browserState }),

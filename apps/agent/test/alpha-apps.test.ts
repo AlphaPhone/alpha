@@ -4548,6 +4548,62 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask(words, { ...nativeDraft, hosted: true })).toMatchObject(hostedFill(label, value));
         }
         const subjectField = nativeDraft.displayed[1];
+        const copies = { role: "button", label: "Cc and Bcc" } as const;
+        const toField = { role: "field", label: "To", consequence: "outward" } as const;
+        const recipientFields = [toField, { ...toField, label: "Cc" }, { ...toField, label: "Bcc" }] as const;
+        const addressDraft = {
+          ...nativeDraft, secretSwapSession, displayed: [{ role: "button", label: "Back from draft" }, toField, copies, ...composing.displayed],
+        } as const;
+        const address = "dana@example.org";
+        const addressRef = secretSwapSession.substituteText(address);
+        const fillTo = `Fill To with ${address}`;
+        const reviewedAddress = { type: "screen_fill", label: "To", value: addressRef };
+        expect(addressRef).toMatch(/^__ELIZA_CONTACT_/u);
+        const launcherReply = { ...addressDraft, reading: undefined, displayed: [...recipientFields, copies, subjectField, reviewedField] };
+        const ccAddress = "maya@lumen.example";
+        const ccRef = secretSwapSession.substituteText(ccAddress);
+        expect(ccRef).toMatch(/^__ELIZA_CONTACT_/u);
+        for (const prompt of [`Type ${ccAddress} into Cc`, `Fill Cc with "${ccAddress}"`]) {
+          expect(await ask(prompt, launcherReply)).toMatchObject(proposal({ type: "screen_fill", label: "Cc", value: ccRef }));
+          const offered = await ask(prompt, { ...launcherReply, hosted: true });
+          expect(offered).toMatchObject(hostedFill("Cc", ccRef));
+          expect(JSON.stringify(offered)).not.toContain(ccAddress);
+        }
+        await expectUnavailable(`Type ${ccAddress} and send into Cc`, launcherReply);
+        await expectUnavailable(`Type ${ccAddress} into Cc`, addressDraft);
+        const launcherDraft = { ...inbox, displayed: addressDraft.displayed };
+        for (const draft of [addressDraft, launcherDraft, { ...nativeDraft, secretSwapSession }]) {
+          expect(await ask(fillTo, draft)).toMatchObject(proposal(reviewedAddress));
+          const offered = await ask(fillTo, { ...draft, hosted: true });
+          expect(offered).toMatchObject(hostedFill("To", addressRef));
+          expect(JSON.stringify(offered)).not.toContain(address);
+        }
+        expect(await ask(fillTo, { ...addressDraft, continuation: { result: {
+          ...fillPending, data: { proposalId: "pending-address", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+        } } })).toMatchObject({ text: "[answer] Review this action on your phone.", toolCalls: [] });
+        expect(await ask("Press Cc and Bcc", addressDraft)).toMatchObject(proposal({ type: "screen_press", label: copies.label }));
+        const privateDraft = { ...addressDraft, displayed: [{ ...toField, value: address }] };
+        expect(await ask("What is on this screen", privateDraft)).toMatchObject(unavailable);
+        const privateRead = await ask("What is on this screen", { ...privateDraft, hosted: true, hostScreen: "view: inbox\n" + address });
+        expect(privateRead).toMatchObject(notOffered);
+        expect(JSON.stringify(privateRead)).not.toContain(address);
+        await expectUnavailable(`Fill Bcc with ${address}`, addressDraft);
+        for (const change of [
+          { displayed: [...addressDraft.displayed, toField] }, { displayed: [{ ...toField, role: "button" }] },
+          { displayed: [{ role: "field", label: "To" }] }, { displayed: [{ ...toField, disabled: true }] },
+          { displayed: [{ ...toField, value: email }] }, { displayed: [toField, { ...copies, consequence: "destructive" }] },
+          { reading: { ...addressDraft.reading, truncated: true } }, { reading: { layer: "inbox-list", text: "Inbox" } },
+          { reading: { ...addressDraft.reading, text: "Private subject" } }, { view: "messages" },
+          { shownPrefix: `Fill To with ${emailReference}` }, { shownPrefix: `Fill To with ${phoneReference}` }, { shownPrefix: fillTo },
+        ] as const) {
+          await expectUnavailable(fillTo, { ...addressDraft, ...change });
+          const denied = await ask(fillTo, { ...addressDraft, ...change, hosted: true });
+          expect(denied).toMatchObject(notOffered);
+          expect(JSON.stringify(denied)).not.toContain(address);
+        }
+        for (const invalid of ["Dana", addressRef, phone, `${address}, ${email}`, `${address}\t`, `${address} and send`, "a".repeat(4_000) + address]) {
+          await expectUnavailable(`Fill To with ${invalid}`, addressDraft);
+        }
         const reader = {
           view: "inbox", tools: inbox.tools, reading: { layer: "inbox-message", text: "Message details" },
           displayed: [{ role: "button", label: "Back to the list" }, { role: "button", label: "More actions" }],
@@ -4612,6 +4668,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             .toMatchObject(hostedFill("Message", "Read and send."));
           expect(await ask('Fill Message with "Friday works."', { ...response, displayed: [reviewedField] }))
             .toMatchObject(proposal({ type: "screen_fill", label: "Message", value: '"Friday works."' }));
+          const expanded = { ...response, secretSwapSession, displayed: [...recipientFields, copies, ...response.displayed] };
+          expect(await ask("Press Cc and Bcc", expanded)).toMatchObject(proposal({ type: "screen_press", label: copies.label }));
+          expect(await ask("Draft email text Tuesday works", expanded)).toMatchObject(proposal({
+            type: "screen_fill", label: "Message", value: "Tuesday works",
+          }));
+          for (const { label } of recipientFields) {
+            const fillAddress = `Fill ${label} with ${address}`;
+            expect(await ask(fillAddress, expanded)).toMatchObject(proposal({ ...reviewedAddress, label }));
+            expect(await ask(fillAddress, { ...expanded, hosted: true })).toMatchObject(hostedFill(label, addressRef));
+            expect(await ask(`Fill ${label} with ""`, expanded)).toMatchObject(proposal({ type: "screen_fill", label, value: "" }));
+          }
         }
         const reply = { ...nativeDraft, reading: { layer: "inbox-reply", text: "Reply" }, displayed: [subjectField, reviewedField] };
         for (const change of [

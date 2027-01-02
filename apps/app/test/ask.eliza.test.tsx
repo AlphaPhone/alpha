@@ -18,7 +18,7 @@ import { untimed } from "../src/runtime/reactor.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { askExample, askExampleLines, button, drawn, fill, only, openOver, press, until } from "./alpha.tsx";
 import { elizaOwner, enrolledPhone, onScreen, raiseConversation, sendAndHear } from "./eliza/conversation.ts";
-import { forward } from "./eliza/forward.ts";
+import { type Exchange, forward } from "./eliza/forward.ts";
 import { elizaWorld } from "./eliza/world.vibe";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -163,8 +163,9 @@ it(`Ask Alpha which account is signed in, how much battery is left, which versio
   world.voice.userId = mine.key.accountId;
   world.voice.organizationId = mine.key.organizationId;
   world.settings.facts = { ...world.settings.facts, batteryPercent: 43, charging: false, plugged: true };
+  const heard: Exchange[] = [];
   const { alpha } = await openOver(fakeWorld(world, {
-    agent: forward(mine.agent.origin, mine.agent.token),
+    agent: forward(mine.agent.origin, mine.agent.token, heard),
     cloud: forward(mine.cloud.local, mine.key.token),
   }), only("home", "assistant", "notice"));
   const chat = assistant.runtime(alpha);
@@ -180,8 +181,13 @@ it(`Ask Alpha which account is signed in, how much battery is left, which versio
       return typeof last === "string" && last.startsWith(`${prompt}\n`) ? [last] : [];
     }).at(-1);
   };
+  // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+  const account = await carried("What account am I signed in with to alpha?", "You're signed in as ask@alpha.test.");
+  const sent = heard.find(({ method, path }) => method === "POST" && /\/messages(\/stream)?$/u.test(path));
+  expect(JSON.parse(sent?.asked ?? "null")).toHaveProperty("metadata.phoneStatus.account.contact", "ask@alpha.test");
+  expect(account).toMatch(/Alpha account signed in as "__ELIZA_CONTACT_[\da-f]+_\d+__"/u);
+  expect(JSON.stringify(await mine.asked())).not.toContain("ask@alpha.test");
   for (const [prompt, reply, fact] of [
-    ["What account am I signed in with to alpha?", "You're signed in as ask@alpha.test.", /Alpha account signed in as "ask@alpha\.test"/u],
     ["How much battery do I have left?", "Your battery is at 43% and plugged in.", /battery 43%, plugged in but not charging/u],
     ["What version of Alpha am I on?", "You're on build 120.", /Alpha installed as (?:version "[^"]+" \(build 120\)|build 120)/u],
     ["What notifications do I have?", "Collecting notifications is off; turn it on in Settings, General, Notifications.", /collecting other apps' notifications is off, so none are collected[^;]*Settings → General → Notifications/u],

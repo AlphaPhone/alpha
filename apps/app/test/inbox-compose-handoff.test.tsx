@@ -189,12 +189,14 @@ describe("Ask Alpha inline email draft card", () => {
     const title = "test input";
     const body = "Hey this is a test email";
     const rewritten = "Hello, I am sending this test email to confirm delivery.";
+    const ownerSubject = "Delivery test";
     const ownerUpdate = "Please ignore this test message.";
     const steps = [
       { request: 'Edit the email title to be "test input"', label: "Subject", value: title, subject: title, text: "", approval: false },
       { request: 'Draft email text "Hey this is a test email"', label: "Message", value: body, subject: title, text: body, approval: false },
       { request: "Can you rewrite the email draft to be more professional", label: "Message", value: rewritten, subject: title, text: rewritten, approval: true },
-      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: "This message is a test.", subject: title, text: ownerUpdate, approval: true, stale: true },
+      { request: "Suggest a second recipient", label: "To", value: "second@example.test", subject: ownerSubject, text: rewritten, approval: true, stale: { label: "Subject", value: ownerSubject } },
+      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: "This message is a test.", subject: ownerSubject, text: ownerUpdate, approval: true, stale: { label: "Message", value: ownerUpdate } },
     ].map((step, index) => ({
       ...step,
       review: textReview(world.notes.owner, `fill-inbox-${index}`, { type: "screen_fill", label: step.label, value: step.value }),
@@ -233,7 +235,7 @@ describe("Ask Alpha inline email draft card", () => {
         expect({ text: words.text, decisions: step.review.decisions, claims: step.review.claims }).toEqual({ text: step.stale ? rewritten : body, decisions: [], claims: [] });
         if (step.stale) {
           const revision = (await currentDraft()).letter.revision;
-          await fill("Message", ownerUpdate);
+          await fill(step.stale.label, step.stale.value);
           await vi.waitFor(async () => {
             const draft = await currentDraft();
             expect(draft.letter.revision).toBeGreaterThan(revision);
@@ -243,7 +245,10 @@ describe("Ask Alpha inline email draft card", () => {
         await press("Approve");
       }
       if (step.stale) {
-        await vi.waitFor(() => expect(document.body.textContent).toContain("That review expired"), { timeout: 10_000 });
+        await vi.waitFor(() => {
+          expect(button("Approve")).toBeUndefined();
+          expect(document.body.textContent).toContain("That review expired");
+        }, { timeout: 10_000 });
         expect({ decisions: step.review.decisions, claims: step.review.claims, receipts: step.review.receipts }).toEqual({ decisions: [], claims: [], receipts: [] });
       } else {
         await vi.waitFor(() => {
@@ -259,8 +264,8 @@ describe("Ask Alpha inline email draft card", () => {
         expect(state.turn.reply, `The reply completes after filling ${step.label}`).toBe("Complete");
       }, { timeout: 10_000 });
       const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftId)));
-      expect({ id: (await currentDraft()).letter.id, to: words.to, subject: words.subject, text: words.text }).toEqual({
-        id: draftId, to: [address], subject: step.subject, text: step.text,
+      expect({ id: (await currentDraft()).letter.id, to: words.to, pendingTo: words.pending?.to ?? "", subject: words.subject, text: words.text }).toEqual({
+        id: draftId, to: [address], pendingTo: "", subject: step.subject, text: step.text,
       });
       expect(document.body.textContent).toContain(`From ${sender}`);
       expect(button(`Remove ${address}`)?.disabled).toBe(false);
@@ -277,11 +282,31 @@ describe("Ask Alpha inline email draft card", () => {
       const { screen } = readTurnContext({ content: { metadata } });
       expect(screen?.view).toBe("inbox");
       expect(screen?.controls.filter(({ label }) => ["To", "Subject", "Message"].includes(label))).toEqual([
-        { role: "field", label: "To" }, { role: "field", label: "Subject" }, { role: "field", label: "Message" },
+        { role: "field", label: "To", consequence: "outward" }, { role: "field", label: "Subject" }, { role: "field", label: "Message" },
       ]);
       const description = JSON.stringify(screen);
-      for (const privateText of [sender, address, title, body, rewritten]) expect(description).not.toContain(privateText);
+      for (const privateText of [sender, address, title, body, rewritten, ownerSubject, ownerUpdate]) expect(description).not.toContain(privateText);
     }
+    // spec/app/inbox/adding.md, "Story: Add files and people to my draft"
+    await press("Attach file");
+    await drawn(() => {
+      const picker = document.querySelector("input[type=file]");
+      if (!(picker instanceof HTMLInputElement)) throw new Error("Missing attachment picker");
+      Object.defineProperty(picker, "files", { value: [new File(["Private"], "plans.txt", { type: "text/plain" })] });
+      picker.dispatchEvent(new Event("change"));
+    });
+    await until(alpha, alpha.runtime, Drafts, (state) => state.letter.attachments === 1);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    world.ask.nextReplyChunks = ["You can edit the draft in Inbox."];
+    world.ask.nextActions = () => [];
+    await fill("Message Alpha", "How do I change my draft?");
+    await press("Send");
+    await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(steps.length + 1));
+    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
+    expect(screen?.view).toBe("inbox");
+    expect(screen?.controls.filter(({ role, disabled }) => role === "field" && !disabled)).toEqual([]);
+    expect(JSON.stringify(screen)).not.toContain("plans.txt");
     expect(world.inbox.changes).toEqual([]);
   }, 180_000);
 

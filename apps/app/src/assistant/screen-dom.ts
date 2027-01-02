@@ -797,7 +797,7 @@ function pointer(element: HTMLElement, type: string): void {
 export function pressElement(element: HTMLElement): void {
   pointer(element, "pointerdown");
   pointer(element, "mousedown");
-  element.focus({ preventScroll: true });
+  if (!element.ownerDocument.activeElement?.hasAttribute("data-screen-commit-on-blur")) element.focus({ preventScroll: true });
   pointer(element, "pointerup");
   pointer(element, "mouseup");
   element.click();

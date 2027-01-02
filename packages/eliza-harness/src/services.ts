@@ -634,8 +634,8 @@ export async function startCloud(
   }
 }
 
-/** The character of the agent of `email`: its system prompt names its owner, which is also how the local cloud's model tells one journey's agent from another's. */
-export const characterOf = (email: string) => ({ name: "Alpha", system: `You are Alpha, the phone agent of ${email}.` });
+/** The scripted provider routes each journey by its name so the owner’s address stays private. */
+export const characterOf = (journey: string) => ({ name: "Alpha", system: `You are Alpha, the phone agent for journey ${journey}.` });
 
 export const DECISION_CHILD_ENV_KEYS = [
   "ALPHA_DECISION_PROVIDER",
@@ -697,7 +697,7 @@ export function collectDecisionChildEnv(
 /**
  * Start the agent pack the phone ships (`pnpm --filter @repo/agent build`) as the owner's, over `state`, with `key` as
  * its cloud credential: its bundle, the plugins and modules its policy loads, the actions it allows, the workflow
- * worker it pins, the phone's host context revision, so an enrolled device is offered and shown its proposals as on
+ * worker it pins, the phone's privacy settings and host context revision, so an enrolled device is offered and shown its proposals as on
  * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
  * `network` is a module Node imports first, which routes a provider's hosts to its local fake (`slackNetwork`).
  */
@@ -728,6 +728,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
     character,
     policy: effectivePolicy,
     workflowWorker: pack.workflowWorker,
+    privacy: pack.privacy,
     model: { backend: "cloud", cloudBaseUrl: cloud.api, smallModel: cloud.model, largeModel: cloud.model, imageModel: cloud.model },
     account: { userId: key.accountId, organizationId: key.organizationId },
     embeddings: "none", persistMemory: persist, callerRole: "owner",

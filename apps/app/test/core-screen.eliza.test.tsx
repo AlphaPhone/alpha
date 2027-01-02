@@ -50,6 +50,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "workflows", label: "Time", layer: "workflows-automation-draft", noun: "workflow" },
     { view: "workflows", label: "Workflow name", layer: "workflows-rename-edited", noun: "workflow" },
     { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
+    // spec/app/inbox/drafts.md, "Story: Write a message"
+    { view: "inbox", label: "Bcc", layer: "inbox-reply-all", noun: "email" },
     { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
     { view: "files", label: "Name", layer: "files-rename-draft", noun: "rename" },
     { view: "calendar", label: "Title", layer: "calendar-new-event", noun: "event" },
@@ -142,8 +144,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           view, layer: "clock-timers", revision: actions.length + 1, lease, ...clockScreen,
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
+          ...(view === "inbox" ? { text: "Reply all" } : {}),
           controls: [
-            { role: "field", label: activeDraft.label, consequence: "destructive", value: draft },
+            view === "inbox" ? { role: "field", label: activeDraft.label, consequence: "outward" }
+              : { role: "field", label: activeDraft.label, consequence: "destructive", value: draft },
             ...(activeDraft.layer === "workflows-editor" ? [{ role: "option", label: "One-time", value: "selected" }] : []),
           ],
         } : notesPanel === "editor" ? {
@@ -421,14 +425,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const { view: app, label, layer, noun } = target;
       view = app;
       card = undefined;
-      const previous = `Private ${noun} draft`;
+      const previous = app === "inbox" ? "private@example.org" : `Private ${noun} draft`;
       draft = previous;
-      const value = app === "messages" ? "Bring a jacket, then meet at the station"
+      const value = app === "inbox" ? "" : app === "messages" ? "Bring a jacket, then meet at the station"
         : layer === "workflows-editor" ? "2032-02-29"
         : layer === "workflows-automation-draft" ? "17:31"
         : layer === "clock-edit-alarm" ? "Reviewed existing alarm"
         : layer === "clock-alarm-edit" ? "Reviewed morning alarm" : `Reviewed ${app} ${noun}`;
-      const request = `Fill the ${label} with ${value}`;
+      const request = app === "inbox" ? 'Fill Bcc with ""' : `Fill the ${label} with ${value}`;
       const count = actions.length;
       await prompt(layer, request, { type: "screen_fill", label, value });
       const exact = { lease, role: "field", label, value };
@@ -439,9 +443,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       approve?.({ approved: true });
       await onScreen(() => expect(replies.find(({ id, kind }) => id === layer && kind === "finished")?.text)
         .toBe(`Filled the ${noun} draft.`), 60_000);
+      expect(actions).toHaveLength(count + 1);
       expect(actions.at(-1)).toEqual(exact);
       expect(draft).toBe(value);
-      const turn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
+      const turn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(JSON.stringify(request)));
       expect(turn?.asked).toContain(layer);
       expect(turn?.asked).not.toContain(previous);
       if (layer === "workflows-editor") {

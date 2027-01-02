@@ -1,4 +1,4 @@
-import { readTurnContext } from "@elizaos/agent";
+import { NOT_DISPATCHED, readTurnContext } from "@elizaos/agent";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -11,7 +11,7 @@ import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, reviewProposal, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -65,10 +65,12 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   await compose.click();
   const draft = page.getByRole("main", { name: "New email", exact: true });
   const subject = draft.getByRole("textbox", { name: "Subject", exact: true });
+  const to = draft.getByRole("textbox", { name: "To", exact: true });
   const cc = draft.getByRole("textbox", { name: "Cc", exact: true });
   const bcc = draft.getByRole("textbox", { name: "Bcc", exact: true });
   await expect.element(subject).toHaveValue("");
   await expect.element(cc).not.toBeInTheDocument();
+  await expect.element(bcc).not.toBeInTheDocument();
   await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Inbox");
 
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
@@ -83,34 +85,57 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   };
   await send("Press Cc and Bcc", () => bindDirect(world, review));
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "open-inbox-address-lines", outcome: "applied" }) as unknown]);
-  await expect.element(cc).toHaveValue("");
-  await expect.element(bcc).toHaveValue("");
+  const approve = dock.getByRole("button", { name: "Approve", exact: true });
+  const contactReads: string[] = [];
+  world.telephony.readContacts = (query) => { contactReads.push(query); return Promise.resolve(); };
+  const pending = [
+    { label: "To", field: to, value: "guest@example.test" },
+    { label: "Cc", field: cc, value: "planner@example.test" },
+    { label: "Bcc", field: bcc, value: "observer@example.test" },
+  ];
+  for (const { label, field, value } of pending) {
+    const operationId = `fill-inbox-${label.toLowerCase()}`;
+    await send(`Fill ${label} with ${value}`, proposeDirect(world, review, operationId, { type: "screen_fill", label, value }));
+    await expect.element(approve).toBeEnabled();
+    await expect.element(field).toHaveValue("");
+    expect(review.claims).not.toContain(operationId);
+    await approve.click();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId, outcome: "applied" }));
+    await expect.element(field).toHaveValue(value);
+    await expect.element(field).not.toHaveFocus();
+  }
+  const mail = inbox.runtime(alpha);
+  const revision = async () => (await mail.runPromise(Writing.use((machine) => machine.get()))).letter.revision;
+  const beforeSubject = await revision();
+  for (const [operationId, value] of [["subject-line-break", "Site\nvisit"], ["subject-tab", "Site\tvisit"]]) {
+    await send(`Fill Subject with ${value}`, proposeDirect(world, review, operationId, { type: "screen_fill", label: "Subject", value }));
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId, outcome: "failed", code: NOT_DISPATCHED }));
+    await expect.element(subject).toHaveValue("");
+    expect(await revision()).toBe(beforeSubject);
+  }
   const title = "Site visit";
-  await send(`Fill Subject with ${title}`, () => {
-    alsoPending(review, "fill-inbox-subject", { type: "screen_fill", label: "Subject", value: title }, lastOwnerTurn(world).messageId);
-    return [directProposal("fill-inbox-subject")];
-  });
+  await send(`Fill Subject with ${title}`, proposeDirect(world, review, "fill-inbox-subject", { type: "screen_fill", label: "Subject", value: title }));
   const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
   expect(screen).toMatchObject({ view: "inbox", controls: expect.arrayContaining([
-    expect.objectContaining({ role: "field", label: "Cc" }) as unknown,
-    expect.objectContaining({ role: "field", label: "Bcc" }) as unknown,
+    ...pending.map(({ label }) => ({ role: "field", label, consequence: "outward" })),
     expect.objectContaining({ role: "field", label: "Subject" }) as unknown,
   ]) as unknown });
-  expect(JSON.stringify(screen ?? {})).not.toContain(file);
+  const description = JSON.stringify(screen ?? {});
+  for (const privateText of [file, ...pending.map(({ value }) => value)]) expect(description).not.toContain(privateText);
   expect(screen?.controls.some(({ label }) => label === "Send email" || label === "Leave out")).toBe(false);
   await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-subject", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(subject).toHaveValue(title);
   const body = "Tuesday morning works.\n\tPlease bring the plans.";
-  await send(`Fill Message with ${body}`, () => {
-    alsoPending(review, "fill-inbox-body", { type: "screen_fill", label: "Message", value: body }, lastOwnerTurn(world).messageId);
-    return [directProposal("fill-inbox-body")];
-  });
+  await send(`Fill Message with ${body}`, proposeDirect(world, review, "fill-inbox-body", { type: "screen_fill", label: "Message", value: body }));
   await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-inbox-body", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(draft.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(body);
-  expect([world.inbox.changes, world.inbox.attached]).toEqual([[], []]);
+  for (const { field, value } of pending) {
+    await expect.element(field).toHaveValue(value);
+    await expect.element(draft.getByRole("button", { name: `Remove ${value}`, exact: true })).not.toBeInTheDocument();
+  }
+  expect([contactReads, world.telephony.contactPermissionRequests, world.inbox.changes, world.inbox.attached]).toEqual([[], 0, [], []]);
 
   // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
-  const mail = inbox.runtime(alpha);
   const confirmation = page.getByRole("dialog", { name: "Send this email?", exact: true });
   const requests = world.ask.metadata.length;
   await later(alpha, 2000);
@@ -119,7 +144,8 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   await expect.element(confirmation).not.toBeInTheDocument();
   expect(world.ask.metadata).toHaveLength(requests);
   const address = "reader@example.test";
-  const to = draft.getByRole("textbox", { name: "To", exact: true });
+  await cc.fill("");
+  await bcc.fill("");
   await to.fill(address);
   await userEvent.keyboard("{Enter}");
   await later(alpha, 2000);
@@ -129,7 +155,6 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
     alsoPending(review, "shorten-subject", { type: "screen_fill", label: "Subject", value: "Visit" });
     return [reviewProposal("shorten-subject")];
   });
-  const approve = dock.getByRole("button", { name: "Approve", exact: true });
   await expect.element(approve).toBeVisible();
   await send("Press Send", () => []);
   await expect.element(approve).not.toBeInTheDocument();

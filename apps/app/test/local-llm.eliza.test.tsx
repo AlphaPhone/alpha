@@ -64,6 +64,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const phone = "+1 415 555 0102";
     const compactPhone = "4155550139";
     const email = "ada@example.com";
+    const recipient = "dana@example.org";
     const emptyFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Select all" }] as const;
     const singleFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Details" }, { role: "button", label: "Select all" }, { role: "button", label: "Rename" }] as const;
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
@@ -644,6 +645,32 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         controls: [{ role: "field", label: "Search your notes" }],
         operation: { type: "screen_fill", label: "Search your notes", value: email },
       },
+      {
+        text: `Fill To with ${recipient}`, view: "inbox", layer: "inbox-compose", title: "Compose email", ownerApproval: true,
+        controls: [
+          { role: "button", label: "Back from draft" }, { role: "field", label: "To", consequence: "outward" },
+          { role: "button", label: "Cc and Bcc" }, { role: "field", label: "Subject" }, { role: "field", label: "Message" },
+        ],
+        operation: { type: "screen_fill", label: "To", value: recipient },
+      },
+      {
+        text: "Type maya@lumen.example into Cc", view: "inbox", layer: "inbox-reply", title: "Reply", ownerApproval: true,
+        controls: [
+          { role: "field", label: "To", consequence: "outward" }, { role: "button", label: "Cc and Bcc" },
+          { role: "field", label: "Cc", consequence: "outward" }, { role: "field", label: "Bcc", consequence: "outward" },
+          { role: "field", label: "Subject", consequence: "destructive" }, { role: "field", label: "Message", consequence: "destructive" },
+        ],
+        operation: { type: "screen_fill", label: "Cc", value: "maya@lumen.example" },
+      },
+      {
+        text: `Fill Bcc with ${recipient}`, view: "inbox", layer: "inbox-reply-all", title: "Reply all", ownerApproval: true,
+        controls: [
+          { role: "field", label: "To", consequence: "outward" }, { role: "button", label: "Cc and Bcc" },
+          { role: "field", label: "Cc", consequence: "outward" }, { role: "field", label: "Bcc", consequence: "outward" },
+          { role: "field", label: "Subject", consequence: "destructive" }, { role: "field", label: "Message", consequence: "destructive" },
+        ],
+        operation: { type: "screen_fill", label: "Bcc", value: recipient },
+      },
     ] as const;
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
     const exactModelTraffic: { readonly op: string; readonly roles: readonly string[]; readonly tools: readonly string[]; readonly localReceipt: boolean }[] = [];
@@ -786,7 +813,6 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       ALPHA_AI_MODE: "local",
       ALPHA_LOCAL_MODEL: "gemma-4-e2b-it-q4",
       ALPHA_LOCAL_LLM_SOCKET: localLlmSocket,
-      ELIZA_SECRET_SWAP_ENABLED: "true",
     });
     const agent = startOfflineLocalAgent(stateDir, launchFile, preload);
 
@@ -1421,6 +1447,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       }
 
       const requestMessageIds: string[] = [];
+      const recipientReviews: { id: string; operation: (typeof exactScreenRequests)[number]["operation"] }[] = [];
       for (const [index, request] of exactScreenRequests.entries()) {
         const revision = index + 1;
         const trafficStart = exactModelTraffic.length;
@@ -1429,7 +1456,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           text: request.text,
           metadata: encodeTurnContext({
             observation: { view: request.view, revision, sensitive: false },
-            screen: { view: request.view, layer: request.layer, revision, truncated: false, text: "", controls: request.controls },
+            screen: {
+              view: request.view, layer: request.layer, revision, truncated: false,
+              text: "title" in request ? request.title : "", controls: request.controls,
+            },
           }, { optionalFields: true }),
         }, deviceHeaders);
         repeating = undefined;
@@ -1438,13 +1468,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         expect(reply.kind).toBe("Done");
         if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
         const ownerApproval = "ownerApproval" in request && request.ownerApproval;
-        const acknowledgement = ownerApproval ? `Review pressing “${request.operation.label}” on your phone.` : "I’ve prepared that action.";
+        const verb = request.operation.type === "screen_fill" ? "filling" : "pressing";
+        const acknowledgement = ownerApproval ? `Review ${verb} “${request.operation.label}” on your phone.` : "I’ve prepared that action.";
         if (reply.text !== acknowledgement) {
           const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
           const shape = Schema.decodeUnknownOption(Schema.Struct({
-            proposals: Schema.Array(Schema.Struct({ payload: Schema.Struct({ requestMessageId: Schema.String }) })),
+            proposals: Schema.Array(Schema.Struct({ id: Schema.String, payload: Schema.Struct({ requestMessageId: Schema.optionalKey(Schema.String) }) })),
           }))(listed.body);
-          const hasProposal = shape._tag === "Some" && shape.value.proposals.some(({ payload }) => payload.requestMessageId === reply.userMessageId);
+          const action = Schema.decodeUnknownOption(Schema.Struct({ proposalId: Schema.NonEmptyString }))(reply.actionResults?.[0]?.data);
+          const hasProposal = shape._tag === "Some" && shape.value.proposals.some(({ id, payload }) =>
+            ownerApproval ? action._tag === "Some" && action.value.proposalId === id : payload.requestMessageId === reply.userMessageId);
           expect(reply.text, JSON.stringify({ index, hasProposal, proposalStatus: listed.status,
             traffic: exactModelTraffic.slice(trafficStart), actionResults: (reply.actionResults ?? []).map(({ action }) => action) })).toBe(acknowledgement);
         }
@@ -1456,6 +1489,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         if (ownerApproval) {
           expect(reply.actionResults?.[0]?.data).not.toMatchObject({ awaitingDeviceExecution: true });
           expect(reply.actionResults?.[0]?.data).not.toMatchObject({ executed: true });
+          if (request.operation.type === "screen_fill") {
+            const data = reply.actionResults?.[0]?.data;
+            const { proposalId } = Schema.decodeUnknownSync(Schema.Struct({
+              proposalId: Schema.NonEmptyString, state: Schema.Literal("pending"), executed: Schema.Literal(false),
+            }))(data);
+            expect(data).not.toMatchObject({ directRequest: true });
+            expect(answer.sseText).not.toContain(request.operation.value);
+            expect(exactModelTraffic.slice(trafficStart)).toEqual([]);
+            recipientReviews.push({ id: proposalId, operation: request.operation });
+          }
         }
         if (!ownerApproval) requestMessageIds.push(reply.userMessageId);
       }
@@ -1466,6 +1509,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const { proposals } = Schema.decodeUnknownSync(Schema.Struct({ proposals: Schema.Array(Schema.Unknown) }))(listed.body);
       const directRequests = exactScreenRequests.filter((request) => !("ownerApproval" in request && request.ownerApproval));
       expect(proposals).toHaveLength(exactScreenRequests.length);
+      expect(proposals).toEqual(expect.arrayContaining(recipientReviews.map(({ id, operation }) => expect.objectContaining({
+        id, state: "pending", digest: expect.any(String) as unknown,
+        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId }) as unknown,
+      }) as unknown)) as unknown);
       expect(proposals).toEqual(expect.arrayContaining(directRequests.map(({ operation }, index) => expect.objectContaining({
         state: "pending", id: expect.any(String) as unknown, digest: expect.any(String) as unknown,
         payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }) as unknown,

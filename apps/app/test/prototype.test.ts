@@ -2825,7 +2825,7 @@ it.each([
 
 // spec/app/assistant/dock.md, "In the launcher, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
 it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/message.md, "Story: Read a message")', async () => {
-  const { ask, phone, page } = await preview("inbox");
+  const { ask, phone, page, submit } = await preview("inbox");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
   const summary = await ask("What controls are visible");
   expect(summary).toContain("Open email in position 1");
@@ -2841,6 +2841,50 @@ it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/messag
   const reader = await ask("What controls are visible");
   expect(reader).toContain("Back to Inbox");
   expect(reader).not.toMatch(/Maya Chen|Can we move Thursday|Open email in position/);
+
+  // spec/app/inbox/drafts.md, "Story: Write a message"
+  await phone.getByRole("button", { name: "Reply all", exact: true }).click();
+  const draft = phone.locator('[data-proto-id="inbox-composer"]');
+  await draft.getByRole("textbox", { name: "To", exact: true }).scrollIntoViewIfNeeded();
+  const fields = await ask("Which fields can I fill?");
+  expect(fields).toMatch(/To \(field\).*Cc \(field\).*Bcc \(field\)/);
+  expect(fields).not.toMatch(/@|Hardware demo timing/);
+  expect(await ask("Fill Cc with maya@alphacompute.ai")).toContain("doesn’t fit");
+  expect(await ask("Fill Bcc with ELENA@alphacompute.ai")).toContain("doesn’t fit");
+  expect(await draft.getByRole("button", { name: "Remove elena@alphacompute.ai" }).count()).toBe(1);
+  expect(await draft.getByRole("button", { name: "Remove alex@alphacompute.ai" }).count()).toBe(0);
+  await submit('Fill Cc with "elena@example.org"');
+  await review.getByRole("button", { name: "Approve" }).click();
+  expect(await draft.getByRole("textbox", { name: "Cc", exact: true }).inputValue()).toBe("elena@example.org");
+  expect(await draft.getByRole("button", { name: "Remove marcus@alphacompute.ai" }).count()).toBe(1);
+  expect(await draft.getByRole("button", { name: "Send", exact: true }).isDisabled()).toBe(true);
+  await submit("Fill Subject with A revised subject");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  expect(await draft.getByRole("textbox", { name: "Subject" }).inputValue()).toBe("Re: Hardware demo timing");
+
+  // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
+  const field = (name: string) => draft.getByRole("textbox", { name, exact: true });
+  await field("Bcc").fill("private@example.org");
+  await field("Bcc").press("Enter");
+  await field("Bcc").fill("another@example.org");
+  await field("To").fill("dana@example.org");
+  await draft.getByRole("button", { name: "Set aside draft" }).click();
+  await phone.getByRole("button", { name: "Back to Inbox" }).click();
+  await phone.getByRole("button", { name: "More folders" }).click();
+  await phone.getByRole("menuitemradio", { name: "Drafts" }).click();
+  await phone.getByRole("button", { name: /Draft to maya@alphacompute/ }).click();
+  expect(await Promise.all(["To", "Cc", "Bcc"].map(name => field(name).inputValue())))
+    .toEqual(["dana@example.org", "elena@example.org", "another@example.org"]);
+  for (const address of ["elena@alphacompute.ai", "marcus@alphacompute.ai", "private@example.org"]) {
+    expect(await draft.getByRole("button", { name: "Remove " + address }).count()).toBe(1);
+  }
+  await field("To").scrollIntoViewIfNeeded();
+  expect(await ask("Fill To with PRIVATE@example.org")).toContain("doesn’t fit");
+  expect(await ask("Fill To with ANOTHER@example.org")).toContain("doesn’t fit");
+  await field("Subject").scrollIntoViewIfNeeded();
+  await submit("Fill Subject with Friday");
+  await review.getByRole("button", { name: "Approve" }).click();
+  expect(await field("Subject").inputValue()).toBe("Friday");
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -2906,12 +2950,89 @@ it.each(accountBuilds)('Reviews only the open Inbox message before attaching it 
 });
 
 it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/drafts.md, "Story: Write a message")', async () => {
-  const { action, phone } = await preview("inbox");
+  const { action, ask, page, phone, submit } = await preview("inbox");
   await action("openSearch").click();
   await phone.getByRole("searchbox", { name: "Search mail" }).fill("budget");
   await phone.getByRole("button", { name: "Back to inbox" }).click();
   await action("compose").click();
   await phone.getByRole("textbox", { name: "Message body" }).fill("Review the budget");
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  const draft = phone.locator('[data-proto-id="inbox-composer"]');
+  const field = (name: string) => draft.getByRole("textbox", { name, exact: true });
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  const approve = async (receipt: string) => {
+    await review.getByRole("button", { name: "Approve" }).click();
+    expect(await phone.locator('[data-proto-id="toast-active"]').innerText()).toBe(receipt);
+  };
+  const to = field("To").and(action("write"));
+  await to.scrollIntoViewIfNeeded();
+  expect(await ask("Which fields can I fill?")).not.toMatch(/Cc|Bcc|Review the budget|@/);
+  expect(await ask("Fill Bcc with lee@example.org")).toContain("couldn’t find");
+  for (const invalid of ["Dana", "dana@example.org,lee@example.org", "dana;lee@example.org", "dana\tlee@example.org"]) {
+    expect(await ask("Fill To with " + invalid)).toContain("doesn’t fit");
+  }
+  await submit("Fill To with dana@example.org");
+  expect(await review.innerText()).toContain("dana@example.org");
+  expect(await review.innerText()).not.toMatch(/Review the budget|alphacompute/);
+  for (const value of ["Changed", ""]) {
+    await draft.locator('[data-proto-id="compose-subject"]').evaluate((el, next) => {
+      if (!(el instanceof HTMLInputElement)) throw new Error("Expected the subject field");
+      el.value = next;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, value);
+  }
+  await approve("The screen changed. Ask again.");
+  expect(await to.inputValue()).toBe("");
+  await submit("Fill To with dana@example.org");
+  await approve("Filled “To”.");
+  expect(await to.inputValue()).toBe("dana@example.org");
+  await submit("Press Cc and Bcc");
+  expect(await field("Bcc").isVisible()).toBe(true);
+  expect(await ask("Fill Bcc with dana@example.org")).toContain("doesn’t fit");
+  expect(await ask("Fill Bcc with DANA@example.org")).toContain("doesn’t fit");
+  await submit("Fill Bcc with lee@example.org");
+  await approve("Filled “Bcc”.");
+  expect(await field("Bcc").inputValue()).toBe("lee@example.org");
+  expect(await to.inputValue()).toBe("dana@example.org");
+  expect(await draft.getByRole("button", { name: /^Remove / }).count()).toBe(0);
+  expect(await draft.getByRole("button", { name: "Send", exact: true }).isDisabled()).toBe(true);
+  expect(await ask("Describe the screen")).not.toMatch(/@|Review the budget|Cc and Bcc|Send/);
+  await submit('Fill Bcc with ""');
+  expect(await review.innerText()).not.toContain("lee@example.org");
+  await approve("Cleared “Bcc”.");
+  expect(await field("Bcc").inputValue()).toBe("");
+  await submit("Type maya@lumen.example into Cc");
+  await approve("Filled “Cc”.");
+  expect(await field("Cc").inputValue()).toBe("maya@lumen.example");
+  await submit('Fill Cc with ""');
+  await approve("Cleared “Cc”.");
+  await submit("Press Cc and Bcc");
+  expect(await field("Bcc").count()).toBe(0);
+  await to.press("Enter");
+  expect(await draft.getByRole("button", { name: "Remove dana@example.org" }).count()).toBe(1);
+  expect(await ask("Press Send")).toContain("couldn’t find");
+  expect(await field("Message body").inputValue()).toBe("Review the budget");
+
+  // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
+  await draft.getByRole("button", { name: "Set aside draft" }).click();
+  await action("compose").click();
+  await submit("Press Cc and Bcc");
+  await field("Bcc").fill("\u00a0audit@example.org\u00a0");
+  expect(await ask("Fill Cc with Audit@example.org")).toContain("doesn’t fit");
+  await field("Bcc").fill("audit@example.org");
+  await page.keyboard.press("Escape");
+  await phone.getByRole("button", { name: "More folders" }).click();
+  await phone.getByRole("menuitemradio", { name: "Drafts" }).click();
+  await phone.getByRole("button", { name: /Draft \(no recipients\)/ }).click();
+  expect(await field("Bcc").inputValue()).toBe("audit@example.org");
+  await submit('Fill Bcc with ""');
+  await approve("Cleared “Bcc”.");
+  await page.keyboard.press("Escape");
+  await phone.getByRole("button", { name: /Pilot release checklist/ }).click();
+  expect(await ask("Describe the screen")).toContain("can’t use this screen");
+  expect(await ask("Fill To with dana@example.org")).toContain("can’t use this screen");
+  expect(await to.inputValue()).toBe("");
 });
 
 it('Opens Drive navigation and searches the suggested files (spec/app/drive/index.md, "Story: Browse my Google Drive"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
