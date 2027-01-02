@@ -505,7 +505,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || SuiteScreenObservation.readsInboxFolder(profile, layer, role, label)
             || SuiteScreenObservation.opensInboxResponse(profile, layer, role, label)
             || (reviewed && SuiteScreenObservation.opensInboxEmail(profile, layer, role, label))
-            || (reviewed && SuiteScreenObservation.editsInboxResponse(profile, layer, role, label))
+            || SuiteScreenObservation.waitsForInboxDraft(profile, layer, role, label)
             || SuiteScreenObservation.refreshesInbox(profile, layer, role, label)
             || SuiteScreenObservation.retriesCalendarDay(profile, layer, role, label)
             || SuiteScreenObservation.waitsForCalendarTool(profile, layer, role, label)

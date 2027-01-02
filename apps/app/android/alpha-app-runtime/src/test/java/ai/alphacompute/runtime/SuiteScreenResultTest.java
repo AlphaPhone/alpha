@@ -146,7 +146,7 @@ public final class SuiteScreenResultTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    @Test public void waitsForInboxNavigationAndReviewedEditsWithoutRepeatingTheAction() {
+    @Test public void waitsForInboxNavigationAndDraftEditsWithoutRepeatingTheAction() {
         var inbox = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), SuiteScreenObservation.APP_ACTION);
         var offer = SuiteScreenObservation.offer(inbox, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-search","revision":1,
@@ -168,23 +168,37 @@ public final class SuiteScreenResultTest {
             """);
         var forward = SuiteScreenObservation.offer(inbox, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-forward","revision":4,
-             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","role":"field","label":"Subject","consequence":"destructive"},
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"field","label":"To","consequence":"outward"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","role":"field","label":"Subject","consequence":"destructive"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7","role":"field","label":"Message","consequence":"destructive"}]}
             """);
-        for (var screen : List.of(offer, reader, actions, forward)) {
+        var compose = SuiteScreenObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-compose","revision":5,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1","role":"button","label":"Back from draft"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"field","label":"To","consequence":"outward"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"Cc and Bcc"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"field","label":"Cc","consequence":"outward"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"field","label":"Bcc","consequence":"outward"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","role":"field","label":"Subject"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7","role":"field","label":"Message"}]}
+            """);
+        for (var screen : List.of(offer, reader, actions, forward, compose)) {
             for (var control : screen.controls()) {
                 long duration = AlphaBaseActivity.screenReadbackDuration(inbox, screen, control, false, control.consequence() != null);
-                if ("Search mail".equals(control.label()) || "Back to the list".equals(control.label())) {
+                if (List.of("Search mail", "Back to the list", "Back from draft").contains(control.label())) {
                     assertEquals(DEADLINE, duration);
                     continue;
                 }
-                var pending = new WebViewBoundary();
-                pending.start(duration);
-                pending.respond(0, "\"pending\"");
-                while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
-                pending.respond(pending.calls.size() - 1, "\"applied\"");
-                assertEquals(List.of("applied"), pending.replies);
-                assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+                for (boolean current : List.of(true, false)) {
+                    var pending = new WebViewBoundary();
+                    pending.start(duration);
+                    pending.respond(0, "\"pending\"");
+                    while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+                    pending.current = current;
+                    pending.respond(pending.calls.size() - 1, "\"applied\"");
+                    assertEquals(List.of(current ? "applied" : "uncertain"), pending.replies);
+                    assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+                }
             }
         }
     }

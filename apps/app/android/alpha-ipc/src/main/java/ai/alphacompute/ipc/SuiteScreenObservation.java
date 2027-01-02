@@ -487,8 +487,10 @@ public final class SuiteScreenObservation {
         return inboxTextField(role, label) || INBOX_COPIES.equals(label) || label != null && INBOX_RECIPIENTS.contains(label);
     }
 
-    public static boolean editsInboxResponse(Profile profile, String layer, String role, String label) {
-        return inboxResponseTitle(layer) != null && signedInboxApp(profile) && inboxTextField(role, label);
+    public static boolean waitsForInboxDraft(Profile profile, String layer, String role, String label) {
+        return signedInboxApp(profile) && inboxDraftLayer(layer)
+            && (inboxTextField(role, label) || inboxRecipientField(role, label)
+                || "button".equals(role) && INBOX_COPIES.equals(label));
     }
 
     public static boolean isInboxEmailPosition(String layer, String role, String label) {
@@ -1984,7 +1986,7 @@ public final class SuiteScreenObservation {
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
         if (opensInboxEmail(profile, layer, role, label)) return "destructive";
         if (inboxDraftLayer(layer) && signedInboxApp(profile) && inboxRecipientField(role, label)) return "outward";
-        if (editsInboxResponse(profile, layer, role, label)) return "destructive";
+        if (inboxResponseTitle(layer) != null && signedInboxApp(profile) && inboxTextField(role, label)) return "destructive";
         if (selectsReminderList(layer, role, label) && signedRemindersApp(profile)) return "destructive";
         if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
         if (WORKFLOWS_RENAME_EDITED.equals(layer)) {
