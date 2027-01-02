@@ -1070,6 +1070,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["workflows", new Map([
     ["workflows-automation-draft", "New automation"],
+    ["workflows-automation-review", "Review automation"],
     ["workflows-actions", "Workflow actions"],
     ["workflows-rename-draft", "Rename workflow"],
     ["workflows-rename-edited", "Rename workflow"],
@@ -1107,6 +1108,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-month", "Month picker"],
     ["calendar-reminder", "Reminder"],
     ["calendar-search", "Search events"],
+    ["calendar-new-reminder", "Calendar reminder draft"],
     ["calendar-reminder-draft", "Calendar reminder draft"],
     ["calendar-reminder-discard", "Discard calendar draft?"],
   ])],

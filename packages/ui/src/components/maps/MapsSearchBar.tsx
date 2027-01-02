@@ -26,8 +26,15 @@ export function MapsSearchBar({ leading, back, lead, thinLead, onLead, onSubmit,
   const inputRef = useRef<HTMLInputElement>(null);
   const attach = (node: HTMLInputElement | null) => {
     inputRef.current = node;
-    if (typeof ref === "function") ref(node);
-    else if (ref) ref.current = node;
+    if (typeof ref !== "function") {
+      if (ref) ref.current = node;
+      return;
+    }
+    const cleanup = ref(node);
+    if (typeof cleanup === "function") return () => {
+      inputRef.current = null;
+      cleanup();
+    };
   };
   const pressLead = () => {
     if (lead === "search") inputRef.current?.focus();
