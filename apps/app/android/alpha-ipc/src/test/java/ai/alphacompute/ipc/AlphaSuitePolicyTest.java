@@ -3373,7 +3373,12 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(camera, focus.replace("Focus at center", "Focus at center ")));
         String notice = "{\"role\":\"button\",\"label\":\"Dismiss camera message\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"}";
         assertNull(SuiteScreenObservation.offer(camera, focus.replace("]}", "," + notice + "]}")));
-        for (String label : List.of("Dismiss camera message", "Focus at center")) {
+        String timer = template.formatted("Self-timer off", handle);
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("]}", "," + notice + "]}")));
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("]}", "," + notice.replace("Dismiss camera message", "Self-timer 3s") + "]}")));
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("Self-timer off", "Self-timer 5s")));
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("Self-timer off", " self-timer off")));
+        for (String label : List.of("Dismiss camera message", "Focus at center", "Self-timer off", "Self-timer 3s", "Self-timer 10s")) {
             String offer = template.formatted(label, handle);
             assertEquals(List.of(new SuiteScreenObservation.Control(handle, "button", label, null, false)),
                 SuiteScreenObservation.offer(camera, offer).controls());
@@ -4917,6 +4922,25 @@ public final class AlphaSuitePolicyTest {
         String shape = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"%s","revision":8,"controls":[%s]}
             """;
+        for (var notice : Map.of("notes-draft-conflict", "Note changed", "notes-draft-deleted", "Note deleted").entrySet()) {
+            String empty = shape.formatted(notice.getKey(), "");
+            var warning = SuiteScreenObservation.offer(notes, empty);
+            assertNotNull(warning);
+            assertEquals(notice.getValue(), warning.publicTitle());
+            assertTrue(warning.controls().isEmpty());
+            assertNull(SuiteScreenObservation.offer(wrongCarrier, empty));
+            assertNull(SuiteScreenObservation.offer(notes, shape.formatted(notice.getKey(), more.replace("More", "Keep mine"))));
+            assertNull(SuiteScreenObservation.offer(notes, empty.replace("\"revision\"", "\"title\":\"Private draft\",\"revision\"")));
+        }
+        String keep = shape.formatted("notes-draft-discard-review", more.replace("More", "Keep draft"));
+        var confirmation = SuiteScreenObservation.offer(notes, keep);
+        assertNotNull(confirmation);
+        assertEquals("Draft unreadable", confirmation.publicTitle());
+        assertEquals(List.of(new SuiteScreenObservation.Control(id, "button", "Keep draft", null, false)), confirmation.controls());
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, keep));
+        assertNull(SuiteScreenObservation.offer(notes, keep.replace("Keep draft", "Discard permanently")));
+        assertNull(SuiteScreenObservation.offer(notes, keep.replace("button", "field")));
+        assertNull(SuiteScreenObservation.offer(notes, keep.replace("]", "," + more + "]")));
         String editor = shape.formatted("notes-editor", more);
         var opener = SuiteScreenObservation.offer(notes, editor);
         assertNotNull(opener);

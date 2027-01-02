@@ -103,7 +103,8 @@ export service NoteEditor {
   takeSaved(): void!!(Agent | Editor.Machine | NoteContent | List.Machine)
   keepMine(): void!!(Editor.Machine | NoteContent)
   keepAsNew(): void!!(Editor.Machine | NoteContent)
-  discard(): void!!Agent
+  cancelDrop(expected: Editor.Editor): boolean!!
+  discard(expected?: Editor.Editor): void!!Agent
   pinNew(pinned: boolean): void!!(Editor.Machine | NoteContent)
   shareNew(): void!!(Editor.Machine | NoteContent)
   shareWhenSaved(): void!!(Editor.Machine | NoteContent)
@@ -137,9 +138,10 @@ const typing = Layer.effect(NoteEditor, effect {
   effect function letGo(current: Editor.Editor) {
     if (!Editor.canDiscardDraft(current, "Owner") && !Editor.canDropDraft(current, "Owner")) return
     const identity = ownerAt() catch () => ""
+    if (current.unreadable && (try editor.get()) !== current) return
     if (identity === "" || numberOf("owner", identity) !== current.owner || !(try read.dropDraft(identity))) return
-    try ignore(editor.send({ type: current.unreadable ? "dropDraft" : "discardDraft" }, From.owner))
-    try read.showDraft(undefined)
+    const dropped = editor.send({ type: current.unreadable ? "dropDraft" : "discardDraft" }, From.owner) catch () => undefined
+    if (dropped !== undefined) try read.showDraft(undefined)
   }
 
   effect function close() {
@@ -208,7 +210,14 @@ const typing = Layer.effect(NoteEditor, effect {
       try ignore(read.keepDraft(retained))
       try saveDraft(From.owner)
     }),
-    discard: () => turn.withPermit(effect { try letGo(try editor.get()) }),
+    cancelDrop: (expected: Editor.Editor) => turn.withPermit(effect {
+      const kept = editor.send({ type: "cancelDrop" }, From.owner, (live) => live === expected) catch () => undefined
+      return kept !== undefined
+    }),
+    discard: (expected?: Editor.Editor) => turn.withPermit(effect {
+      const current = try editor.get()
+      if (current === expected || (expected === undefined && !current.unreadable)) try letGo(current)
+    }),
     pinNew: (pinned: boolean) => turn.withPermit(effect {
       const current = try editor.get()
       const draft = try read.draft()

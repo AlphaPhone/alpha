@@ -556,7 +556,7 @@ export function walletSections(page: ParentNode): Element | null {
   return page.querySelector("[data-alpha-wallet-root] [data-alpha-wallet-sections]");
 }
 
-function walletButton(root: Element, selector: string, label: string): SeenControl[] {
+function singleScreenButton(root: Element, selector: string, label: string): SeenControl[] {
   const [button, duplicate] = root.querySelectorAll(selector);
   const seen = button === undefined || duplicate !== undefined ? undefined : controlOf(button, visibleSurface(root));
   return seen?.near && !seen.control.disabled && seen.control.role === "button" && seen.control.label === label
@@ -594,7 +594,7 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
     const sheet = walletCloseSheets.get(layer);
     if (sheet !== undefined) {
       const { label, text } = sheet;
-      return { root: front, layer, controls: walletButton(front, `button[aria-label="${label}"][data-screen-press-receipt]`, label), text };
+      return { root: front, layer, controls: singleScreenButton(front, `button[aria-label="${label}"][data-screen-press-receipt]`, label), text };
     }
     if (layer !== walletPassDraftLayer) return unavailable;
     const surface = visibleSurface(front);
@@ -635,9 +635,19 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   const [selected, second] = controls.filter(({ control }) => control.value === "selected");
   if (controls.length !== walletTabLabels.length || selected === undefined || second !== undefined) return unavailable;
   controls.push(...(selected.control.label === "Passes & Cards"
-    ? walletButton(scope, "button[data-alpha-wallet-add-pass]", "Add pass")
-    : walletButton(scope, "button[data-alpha-wallet-receive][data-screen-press-receipt]", "Receive")));
+    ? singleScreenButton(scope, "button[data-alpha-wallet-add-pass]", "Add pass")
+    : singleScreenButton(scope, "button[data-alpha-wallet-receive][data-screen-press-receipt]", "Receive")));
   return { root: scope, tab: selected.control.label, layer: walletSectionsLayer, controls, text: "Wallet sections" };
+}
+
+function notesRecoveryScreen(root: Element): SeenScreen {
+  const layer = root.getAttribute("data-alpha-suite-layer");
+  if (root.closest(`${away},${withheld}`) !== null || !screenFullyVisible(root)) return { controls: [], text: "" };
+  if (layer === "notes-draft-conflict") return { root, layer, controls: [], text: "Note changed" };
+  if (layer === "notes-draft-deleted") return { root, layer, controls: [], text: "Note deleted" };
+  if (layer !== "notes-draft-discard-review") return { controls: [], text: "" };
+  const controls = singleScreenButton(root, 'button[data-alpha-suite-control="notes-list"][data-screen-press-receipt]', "Keep draft");
+  return { root, layer, controls, text: "Draft unreadable" };
 }
 
 function contactsCardScreen(card: Element): SeenScreen {
@@ -683,6 +693,10 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   if (drive !== null) return driveScreen(drive, front);
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
+  if (front === undefined) {
+    const [notice, duplicate] = page.querySelectorAll("[data-alpha-notes-recovery]");
+    if (notice) return duplicate ? { controls: [], text: "" } : notesRecoveryScreen(notice);
+  }
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
   if (contact !== null) return contactsCardScreen(contact);
   const credits = front === undefined ? page.querySelector(`[data-alpha-suite-layer="${mapsCreditsLayer}"]`) : null;

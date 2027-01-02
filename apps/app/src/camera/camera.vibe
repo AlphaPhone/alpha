@@ -17,7 +17,7 @@ import type { Attached } from "../assistant/talk.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { answer, applying, contained, due, fresh, reacting, receipted, receiptedStream, run, started, stream, together, untimed, type Due, type Job, type SentBy } from "../runtime/index.vibe"
 import { checkPendingCopy } from "./pending-copy.ts"
-import { From } from "../runtime/index.vibe"
+import { createShelf, From, type Shelf } from "../runtime/index.vibe"
 
 type Phone = SentBy<"Phone">
 type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | Layers.Machine | Device | SystemSettings | PhotosPort, Phone>
@@ -58,6 +58,7 @@ export interface CameraThumbnails {
 
 /** The data behind the machine's identities: native receipts, the viewfinder element and focus coordinates. */
 export service CameraAssets {
+  readonly microphoneAnswered: Shelf<boolean>
   bind(element: HTMLVideoElement | null): void!!
   readonly mounted: Stream.Stream<boolean>
   readonly shutter: Semaphore.Semaphore
@@ -93,6 +94,7 @@ const assets = Layer.effect(CameraAssets, effect {
     for (const media of captures.values()) try port.release(media)
   })
   return {
+    microphoneAnswered: createShelf(false),
     bind: (element: HTMLVideoElement | null) => effect {
       try port.bind(element)
       try SubscriptionRef.set(mounted, element !== null)
@@ -272,7 +274,13 @@ function carry(fx: Camera.Effect, proof: Proven<Camera.Done, "app__camera", Came
   const filedIf = (happened: boolean) => happened ? filed() : undefined
   switch (fx.tag) {
     case "AskAccess": return answer("camera permission", receipted(permission("camera"), answeredAsk, filed), { type: "accessIs", grant: "Unasked", now: untimed }, From.phone)
-    case "AskMicrophone": return answer("mic permission", receipted(permission("microphone"), answeredAsk, filed), { type: "microphoneIs", grant: "Unasked" }, From.phone)
+    case "AskMicrophone": return stream("mic permission", Stream.concat(
+      Stream.fromEffect(receipted(permission("microphone"), answeredAsk, filed)),
+      Stream.fromEffectDrain(effect {
+        const assets = try CameraAssets
+        assets.microphoneAnswered.set(true)
+      }),
+    ), { type: "microphoneIs", grant: "Unasked" }, From.phone)
     case "OpenSettings": return run("camera settings", effect {
       const opened = try (try SystemSettings).open("AppPermissions", "")
       filedIf(opened !== "NotAtAll")
@@ -771,9 +779,13 @@ export const cameraBack = effect {
 }
 
 /** Take a photo, stop a recording, or start the mode's next capture from the screen or the hardware shutter. */
-export effect function shutter(): void!!Camera.Machine {
+export effect function shutter(countdown?: Camera.Camera): void!!Camera.Machine {
   const machine = try Camera.Machine
   const state = try machine.get()
+  const current = (live: Camera.Camera) => countdown === undefined || (live.mode === "Photo"
+    && live.visit === countdown.visit && live.preview === countdown.preview && live.lens === countdown.lens
+    && live.shots === countdown.shots && !captureOpen(live.agent))
+  if (!current(state)) return
   if (state.mode === "Video" && state.film.stage !== "Running" && !allows(state.mic)) return
   // spec/app/camera/recording.md, "Story: Record a video"
   const event: Camera.Event = state.mode === "Photo"
@@ -781,7 +793,7 @@ export effect function shutter(): void!!Camera.Machine {
     : state.film.stage === "Running"
       ? { type: "stopRecording", now: untimed }
       : { type: "startRecording", sound: allows(state.mic) }
-  if (Camera.enabled(state, event, "Owner")) try contained(machine.send(event, From.owner), "the shutter")
+  if (Camera.enabled(state, event, "Owner")) try contained(machine.send(event, From.owner, current), "the shutter")
 }
 
 // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"

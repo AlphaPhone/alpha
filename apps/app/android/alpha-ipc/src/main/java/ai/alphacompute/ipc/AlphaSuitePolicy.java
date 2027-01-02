@@ -143,6 +143,12 @@ public final class AlphaSuitePolicy {
         return rule != null && COMMUNICATIONS_BAR_APP_IDS.contains(rule.id());
     }
 
+    // spec/app/shell/index.md, "Standalone Camera keeps the resting dock off its controls"
+    public static boolean isStandaloneCamera(String packageName) {
+        return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(packageName)
+            || AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(packageName);
+    }
+
     public AppRule ruleForSuiteActivity(String packageName, String className) {
         AppRule rule = ruleForPackage(packageName);
         return rule != null && "app".equals(rule.surface()) && SUITE_ACTIVITY.equals(className) ? rule : null;
@@ -483,7 +489,7 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/alpha/clock", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
         put(rules, "reminders", "Reminders", "app", "ai.alphacompute.reminders",
             Set.of("/api/health", "/api/status", "/api/alpha/reminders", "/api/scheduled-tasks", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
-        put(rules, "camera", "Camera", "app", "ai.alphacompute.camera",
+        put(rules, "camera", "Camera", "app", AlphaCameraCaptureHandoff.CAMERA_PACKAGE,
             Set.of("/api/health", "/api/status", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
         put(rules, "photos", "Photos", "app", "ai.alphacompute.photos",
             Set.of("/api/health", "/api/status", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);

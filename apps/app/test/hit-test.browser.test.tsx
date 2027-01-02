@@ -400,6 +400,28 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Changes the Camera self-timer from Ask Alpha without taking a picture (spec/app/camera/index.md, "Story: Frame the shot")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const label = "Self-timer off";
+    const review = textReview(world.notes.owner, "cycle-camera-timer", { type: "screen_press", label });
+    world.telephony.textReview = review;
+    const { alpha } = await openCameraReady(world);
+    const preview = world.camera.preview;
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.nextReplyChunks = ["Changing the self-timer."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "cycle-camera-timer", outcome: "applied" }) as unknown]);
+    await expect.element(page.getByRole("button", { name: "Self-timer 3s", exact: true })).toBeEnabled();
+    expect(world.camera.preview).toBe(preview);
+    expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
+  });
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Reviews silent recording from the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
@@ -8818,7 +8840,21 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
     const focusLabel = "Focus at center";
-    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual([focusLabel, "Flash off", "Flash auto", "Flash on", "Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual([focusLabel, "Flash off", "Flash auto", "Flash on", "Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo", "Self-timer off"]);
+    const timer = (setting: string) => page.getByRole("button", { name: "Self-timer " + setting, exact: true });
+    const originalTimer = timer("off").element();
+    const timerPreview = world.camera.preview;
+    const staleTimer = id("Self-timer off") ?? "";
+    expect(staleTimer).not.toBe("");
+    for (const setting of ["off", "3s", "10s"]) await timer(setting).click();
+    expect(bridge?.perform(staleTimer)).toBe("refused");
+    for (const [from, to] of [["off", "3s"], ["3s", "10s"], ["10s", "off"]] as const) {
+      const used = await actThin("Self-timer " + from);
+      expect(timer(to).element()).toBe(originalTimer);
+      expect(bridge?.perform(used)).toBe("refused");
+    }
+    expect(world.camera.preview).toBe(timerPreview);
+    expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
     expect(id("Flash off")).toBeUndefined();
     const finder = page.getByRole("button", { name: "Viewfinder. Tap to focus or pinch to zoom", exact: true }).element();
     const box = finder.getBoundingClientRect();
@@ -9062,7 +9098,8 @@ describe("Browser hit-test", () => {
     const world = { ...scene(), phone: true };
     let prompts = 0;
     world.camera.microphone = "denied";
-    world.camera.microphonePrompt = () => { prompts += 1; return Promise.resolve("denied"); };
+    const refusal = Promise.withResolvers<"denied">();
+    world.camera.microphonePrompt = () => { prompts += 1; return refusal.promise; };
     const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
     const runtime = camera.runtime(alpha);
     await until(alpha, runtime, Camera, (state) => state.phase === "Ready" && state.permission.grant === "Granted" && state.mic.grant === "Denied");
@@ -9070,7 +9107,7 @@ describe("Browser hit-test", () => {
     const on = page.getByRole("radio", { name: "Flash on", exact: true });
     await expect.element(on).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
-    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Flash off", "Flash auto", "Flash on", "Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Flash off", "Flash auto", "Flash on", "Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo", "Self-timer off"]);
     const bridge = suiteBridge();
     const flash = suiteOffer()?.controls.find(({ label }) => label === "Flash on")?.id ?? "";
     const write = Promise.withResolvers<void>();
@@ -9110,7 +9147,7 @@ describe("Browser hit-test", () => {
     await expect.element(on).not.toBeInTheDocument();
     expect(world.camera.preview?.direction).toBe("front");
     expect(bridge?.perform(flip)).toBe("refused");
-    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Switch to back camera", "Open last photo"]);
+    expect(suiteOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Switch to back camera", "Open last photo", "Self-timer off"]);
     await actThin("Switch to back camera");
     await expect.element(front).toBeEnabled();
     await expect.element(on).toBeEnabled();
@@ -9133,6 +9170,24 @@ describe("Browser hit-test", () => {
     await until(alpha, runtime, Camera, (state) => state.shot === 0);
     await actThin("Focus at center");
     expect([world.camera.focus.length, world.camera.photos.length, world.camera.savedVideos, prompts]).toEqual([1, 1, [], 0]);
+    // spec/app/camera/index.md, "Camera asks Android for the camera and the microphone once, and afterwards sends the owner to Settings"
+    const timerOffer = suiteOffer()?.controls.find(({ label }) => label === "Self-timer off")?.id ?? "";
+    expect(timerOffer).not.toBe("");
+    await page.getByRole("radio", { name: "Video mode", exact: true }).click();
+    const mic = page.getByRole("alert", { name: "Mic off", exact: true });
+    await expect.element(mic).toBeVisible();
+    expect(bridge?.perform(timerOffer)).toBe("refused");
+    await mic.getByRole("button", { name: "Allow", exact: true }).click();
+    try {
+      await expect.poll(() => prompts).toBe(1);
+      expect(suiteOffer()).toBeUndefined();
+    } finally {
+      refusal.resolve("denied");
+    }
+    await expect.poll(suiteOffer).toEqual({ protocol: "ai.alphacompute.screen.v1", view: "camera", layer: "camera-mic-off",
+      revision: expect.any(Number) as unknown, controls: [] });
+    await expect.element(mic.getByRole("button", { name: "Allow in Settings" })).toBeEnabled();
+    expect([prompts, world.settings.opened, world.camera.savedVideos]).toEqual([1, [], []]);
   }, 30_000);
 
   it.each(["only the back lens", "no lens inventory"] as const)('Keeps the suite Camera preview with %s (spec/app/camera/index.md, "Story: Frame the shot")', async (inventory) => {
@@ -9156,10 +9211,10 @@ describe("Browser hit-test", () => {
     expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   });
 
-  it('Returns to the suite Camera viewfinder after the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
+  it.each(["granted", "prompt"] as const)('Returns to the suite Camera viewfinder after the microphone prompt reports %s (spec/app/camera/index.md, "Story: Take photos and videos")', async (result) => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    const reply = Promise.withResolvers<never>();
+    const reply = Promise.withResolvers<"prompt">();
     let prompts = 0;
     world.camera.microphone = "prompt";
     world.camera.microphonePrompt = () => { prompts += 1; return reply.promise; };
@@ -9192,6 +9247,13 @@ describe("Browser hit-test", () => {
     await expect.element(alert).toBeVisible();
     expect(suiteOffer()).toBeUndefined();
 
+    if (result === "prompt") {
+      reply.resolve("prompt");
+      await notice("camera-mic-off");
+      await expect.element(alert.getByRole("button", { name: "Allow in Settings" })).toBeEnabled();
+      expect([prompts, world.settings.opened, world.camera.savedVideos]).toEqual([1, [], []]);
+      return;
+    }
     world.camera.microphone = "granted";
     reply.reject(new Error("Missing the following permissions in AndroidManifest.xml:\nandroid.permission.WRITE_EXTERNAL_STORAGE"));
     await expect.element(alert).not.toBeInTheDocument();
