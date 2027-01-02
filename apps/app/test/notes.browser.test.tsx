@@ -1088,7 +1088,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(discard).not.toBeInTheDocument();
   await expect.poll(() => host.alphaSuiteScreen?.status(racing), { timeout: 6_000 }).toBe("uncertain");
   expect(read()?.offer?.layer).toBe("notes-list");
-  await restarted.close();
+  await closeAll();
 
   const launcher = await openLauncherNotes("keep-unreadable-draft", { type: "screen_press", label: "Keep draft" }, {
     prepare: (phone) => { phone.secrets.set(draftKey, damaged); },
