@@ -4,7 +4,7 @@ import { Effect, Exit } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
 import { type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
-import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, layerVisit, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFieldEdit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { sheetAtRest, suiteScreenDestination, suiteScreenRowAt } from "../assistant/suite-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
@@ -85,6 +85,13 @@ const copies: Record<CopyNotice, string> = { Uncopied: "", NumberCopied: "Number
 
 /** The recent search `typed` is, in any case, or `typed` itself. */
 const recentOf = (recent: readonly string[], typed: string) => recent.find((query) => query.toLowerCase() === typed.toLowerCase()) ?? typed;
+
+function searchEdit(state: State, text: string) {
+  const trimmed = text.trim();
+  if (!trimmed) return { type: "search", query: "", chars: 0 } as const;
+  const query = pointIn(trimmed) === undefined ? recentOf(state.recent, trimmed) : "";
+  return { type: "typeQuery", query, chars: query.length, now: untimed } as const;
+}
 
 /** Formats a duration in minutes, or hours and minutes past the hour. */
 const minutes = (seconds: number) => {
@@ -384,6 +391,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const { state, can, send } = screen;
   const recenterRef = useRef<(() => void) | undefined>(undefined);
   const recenter = useRecenterSource(standalone ? state : undefined, credits.state, seen, field);
+  const searchOwner = useMemo(() => ({ account: state?.link.account, session: state?.link.session }), [state?.link.account, state?.link.session]);
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
   const { pins, here, following, compass, mapEvents, style, opening, coverage, tiles } = useMapInputs(runtime, screen, store, seen);
   if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
@@ -403,17 +411,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   };
   const typing = (text: string) => {
     setTyped(text);
-    const trimmed = text.trim();
-    if (trimmed === "") {
-      if (can({ type: "search", query: "", chars: 0 })) void send({ type: "search", query: "", chars: 0 });
-      return;
-    }
-    if (pointIn(trimmed) !== undefined) {
-      if (can({ type: "typeQuery", query: "", chars: 0, now: untimed })) void send({ type: "typeQuery", query: "", chars: 0, now: untimed });
-      return;
-    }
-    const query = recentOf(state.recent, trimmed);
-    if (can({ type: "typeQuery", query, chars: query.length, now: untimed })) void send({ type: "typeQuery", query, chars: query.length, now: untimed });
+    const event = searchEdit(state, text);
+    if (can(event)) void send(event);
   };
   // spec/app/maps/index.md, "Story: Search for a place"
   const clear = () => typing("");
@@ -457,6 +456,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     ? { layer: placeReturnLayer, ref: (button: HTMLButtonElement | null) => bindPlaceExit(button, runtime, state) } as const : undefined;
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
+  const guidanceOnScreen = standalone && placeReturnLayer !== undefined && way !== undefined && !state.trip.away && !state.handedOver && !state.link.prompting
+    && ((state.trip.guidance === "Going" && state.link.locator === "Guide") || (state.trip.guidance === "Arrived" && state.link.locator === "Nobody"));
   const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
   const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, visible);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
@@ -491,7 +492,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const compactSignInCard = signedOut && !disclosing && said.length === 1 && statusActions.length === 1;
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
-    <section aria-label="Maps" data-alpha-suite-layer={directionsOnScreen ? "maps-directions" : !disclosing ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined}
+    <section aria-label="Maps" data-alpha-subview="maps" data-alpha-suite-layer={directionsOnScreen ? "maps-directions" : !disclosing ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined}
       data-alpha-suite-describe={directionsOnScreen ? "" : undefined} data-alpha-maps-place-visit={directionsOnScreen ? placeVisit : undefined} className="relative isolate flex flex-1 flex-col overflow-clip">
       {googleMapMissing ? (
         <div role="status" className="absolute inset-0 grid place-items-center bg-background p-6 text-center text-sm text-muted-foreground">
@@ -535,13 +536,18 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
             : now === "Search" ? { layer: "maps-browse" } : placeExit}
           aria-label="Search Maps"
           data-screen-value-withheld=""
-          data-alpha-suite-control={now === "Search" ? "" : undefined}
+          data-alpha-suite-control={now === "Search" || (now === "Browse" && openSearch && !info.infoOpen && !disclosing) ? "" : undefined}
           placeholder="Search"
           maxLength={300}
           // spec/app/maps/index.md, "Story: Look at a place": a place's field holds the query or stays empty under "Search", never the place's name, which the card's title carries
           value={now === "Place" || now === "Search" ? typed : ""}
           readOnly={now === "Place"}
-          ref={now === "Browse" ? (input) => { if (input && input === input.ownerDocument.activeElement) input.blur(); } : undefined}
+          ref={(input) => {
+            if (!input) return;
+            const release = bindScreenControlVisit(input, searchOwner);
+            const unbind = now === "Browse" ? bindBrowseSearch(input, runtime, state, setTyped) : undefined;
+            return () => { unbind?.(); release(); };
+          }}
           onFocus={openSearch}
           onChange={(event) => typing(event.target.value)}
           onSubmit={submit}
@@ -574,7 +580,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} back={back} locate={myLocation} onScreen={settledDirections} backVisit={backToPlace} />}
       {now === "Navigating" && spot !== undefined && (
         <>
-          <GuidanceHeader state={state} seen={seen} spot={spot} kept={kept} way={way} />
+          <GuidanceHeader state={state} seen={seen} spot={spot} kept={kept} way={way} onScreen={guidanceOnScreen} />
           <GuidanceFooter screen={screen} state={state} seen={seen} way={way} clockNow={clockNow} />
         </>
       )}
@@ -765,6 +771,48 @@ function bindMapRetry(button: HTMLButtonElement | null, runtime: MapsRuntime, st
 const searchVisit = (state: State) => JSON.stringify([state.link.account, state.search.ticket, state.search.status, state.types, state.sheet]);
 const mapSearchVisit = (state: State) => JSON.stringify([mapSurfaceVisit(state), state.search.ticket, state.types, state.sheet]);
 const mapPlaceVisit = (state: State) => JSON.stringify([state.link.account, state.place, state.details.ticket]);
+
+// spec/app/maps/index.md, "Story: Search for a place"
+function bindBrowseSearch(input: HTMLInputElement, runtime: MapsRuntime, state: State, setTyped: (text: string) => void) {
+  if (input === input.ownerDocument.activeElement) input.blur();
+  return bindScreenFill(input, (text) => {
+    const root = input.closest<HTMLElement>("[data-alpha-suite-layer='maps-browse']");
+    if (!root || text.length > input.maxLength || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(text)) return undefined;
+    const visit = layerVisit(root);
+    const owner = screenControlVisit(input);
+    const edit = screenFieldEdit(input);
+    const current = () => root.isConnected && root.contains(input) && !input.readOnly && !input.disabled
+      && !isScreenTargetProtected(input) && screenFieldEdit(input) === edit && screenControlVisit(input) === owner && !root.querySelector("[role='dialog']");
+    const [before, info] = readMapScreen(runtime);
+    if (visit === undefined || info.infoOpen || mode(before) !== "Browse" || searchVisit(before) !== searchVisit(state)
+      || !current() || input.value !== "" || !screenFullyVisible(input)) return undefined;
+    const event = searchEdit(before, text);
+    const unchanged = () => current() && input.value === "" && (layerVisit(root) === visit || layerVisit(root) === visit + 1);
+    let accepted = false;
+    return {
+      destinationLayer: "maps-search", waitForReadback: true,
+      apply: () => {
+        setTyped("");
+        void runtime.runPromiseExit(Effect.flatMap(ScreenMachine, (machine) => Effect.flatMap(
+          machine.send({ type: "openSearch" }, (live) => live === before && unchanged()),
+          (opened) => machine.send(event, (live) => live === opened.state && unchanged()),
+        ))).then((result) => {
+          if (!Exit.isSuccess(result) || !unchanged()) return;
+          accepted = true;
+          setTyped(text);
+        });
+      },
+      confirmed: () => {
+        const sheet = root.querySelector<HTMLElement>("section[aria-label='Search results']");
+        if (!accepted || !current() || layerVisit(root) !== visit + 1 || input.value !== text || !sheet || !sheetAtRest(root, sheet)) return false;
+        const [after, credits] = readMapScreen(runtime);
+        return !credits.infoOpen && mode(after) === "Search" && after.link.account === before.link.account && after.sheet === "Half"
+          && after.types === before.types + Number(event.type === "typeQuery")
+          && (event.type === "typeQuery" ? after.typing === event.query : after.query === "");
+      },
+    };
+  });
+}
 
 // spec/app/maps/index.md, "Story: Search for a place"
 function bindOpenSearch(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
@@ -1508,7 +1556,7 @@ function remainingMetrics(way: Way, turnIndex: number): { readonly metersLeft: n
 }
 
 /** Guidance top bar: the next turn in Alpha blue and the upcoming turn pill. */
-function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: Seen; spot: Spot; kept: Kept | undefined; way: Way | undefined }) {
+function GuidanceHeader({ state, seen, spot, kept, way, onScreen }: { state: State; seen: Seen; spot: Spot; kept: Kept | undefined; way: Way | undefined; onScreen: boolean }) {
   const turn = way?.turns[state.trip.turn];
   const after = way?.turns[state.trip.turn + 1];
   const arrived = state.trip.guidance === "Arrived";
@@ -1517,7 +1565,9 @@ function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: 
   const remaining = way === undefined ? undefined : remainingMetrics(way, state.trip.turn);
   return (
     <>
-      <div data-host-chrome="" data-screen-withheld="" role="status" className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
+      <div data-host-chrome="" data-screen-withheld="" role="status"
+        data-alpha-suite-layer={onScreen ? arrived ? "maps-arrived" : "maps-guidance" : undefined} data-alpha-suite-describe={onScreen ? "notice" : undefined}
+        className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
         {arrived ? <Check aria-hidden className="size-13 shrink-0" /> : <Manoeuvre maneuver={turn?.maneuver} className="size-13" />}
         <div className="min-w-0">
           <div className="font-display text-figure-lg font-light">{arrived ? "Arrived" : precise && remaining !== undefined ? distance(remaining.toTurn) : state.trip.rerouting ? "Rerouting…" : "Locating…"}</div>

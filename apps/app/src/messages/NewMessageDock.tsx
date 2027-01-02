@@ -104,6 +104,15 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
       {draft.pictures.map((picture) => <MessagePictureChip key={picture.name} name={picture.name} disabled={!editable || !saved}
         onRemove={() => { if (textIsSaved()) void runtime.runPromise(editNewMessage(visit, { pictures: draft.pictures.filter((one) => one !== picture) }, { revision })); }} />)}
     </div>
+    {([["Attach a picture", picturesRef, false], ["Take a picture", cameraRef, true]] as const).map(([name, input, capture]) => <Input
+      key={name} ref={input} type="file" hidden className="hidden" aria-label={name} multiple={!capture} capture={capture ? "environment" : undefined}
+      accept={MMS_ATTACHMENT_TYPES.join(",")} disabled={!canPicture} onChange={(event) => {
+        const files = [...(event.currentTarget.files ?? [])];
+        event.currentTarget.value = "";
+        const picked = chooserRevisionRef.current;
+        chooserRevisionRef.current = undefined;
+        if (picked !== undefined && files.length > 0) void runtime.runPromise(attachNewPictures(visit, picked, files));
+      }} />)}
     <CommsBar runtime={runtime} messageDraft {...(title ? { person: { label: title, initials: callerInitials(title) } } : {})} closed={recording ? (
       <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
         <span className="min-w-0 flex-1"><span role="status" className="sr-only">{recorder.stage === "Recording" ? "Recording" : recorder.stage === "Recorded" ? "Couldn’t transcribe" : recorder.stage === "Transcribing" ? "Transcribing" : "Starting microphone"}</span></span>
@@ -118,21 +127,12 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
           data-screen-value-withheld={standalone ? "" : undefined} data-alpha-suite-control={thinBody ? "" : undefined}
           onChange={(event) => onBody(event.currentTarget.value)} onFocus={onFocus}
           className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 text-body leading-field shadow-none focus-visible:outline-none" />
-        {([["Attach a picture", picturesRef, false], ["Take a picture", cameraRef, true]] as const).map(([name, input, capture]) => <Input
-          key={name} ref={input} type="file" hidden className="hidden" aria-label={name} multiple={!capture} capture={capture ? "environment" : undefined}
-          accept={MMS_ATTACHMENT_TYPES.join(",")} disabled={!canPicture} onChange={(event) => {
-            const files = [...(event.currentTarget.files ?? [])];
-            event.currentTarget.value = "";
-            const picked = chooserRevisionRef.current;
-            chooserRevisionRef.current = undefined;
-            if (picked !== undefined && files.length > 0) void runtime.runPromise(attachNewPictures(visit, picked, files));
-          }} />)}
         {hasContent && <Button size="icon" className="disabled:opacity-100" aria-label={checking ? "Check send status" : "Send"} data-alpha-bar-send data-screen-withheld="" disabled={!canSend}
           onClick={(event) => {
             const trusted = event.nativeEvent.isTrusted;
             if (textIsSaved()) void closeContacts().then(() => runtime.runPromise(sendNewMessage(visit, revision, selected, trusted)));
           }}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-        {editable && !phone.state.live && voice.state?.dictate && <Button variant="ghost" size="icon"
+        {editable && !phone.state.live && voice.state?.dictate && <Button variant="ghost" size="icon" data-screen-withheld={standalone ? "" : undefined}
           aria-label={`Dictate a text to ${addressees(labels) || "them"}`} disabled={!saved} onClick={() => { if (textIsSaved()) void runtime.runPromise(dictateNewMessage(visit, revision)); }}><Mic /></Button>}
       </div>
     )} />

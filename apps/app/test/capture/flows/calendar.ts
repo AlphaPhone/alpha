@@ -13,8 +13,8 @@ import { deviceNoteWorld, deviceNoticesPhone, servePhoneRead, startStatementDevi
 const hour = 3_600_000;
 const wide = { width: 1024, height: 768 };
 
-/** A private editor exposes only the fixed status. An owner review exposes nothing, even through the existing bridge. */
-async function expectCalendarStatus(page: Page, layer: "calendar-reminder-draft" | "calendar-event-changed" | null) {
+/** Only a new reminder offers editable fields. Private editors report their status and the reschedule review is withheld. */
+async function expectCalendarStatus(page: Page, layer: "calendar-new-reminder" | "calendar-reminder-draft" | "calendar-event-changed" | null) {
   if (!standalone(page, "Calendar")) return;
   const response = await page.evaluate(() => {
     const host: Window & { alphaSuiteScreen?: SuiteWebScreenBridge } = window;
@@ -25,9 +25,17 @@ async function expectCalendarStatus(page: Page, layer: "calendar-reminder-draft"
     return;
   }
   const offer = response?.offer;
-  if (!offer || offer.view !== "calendar" || offer.layer !== layer || offer.controls.length !== 0 || response?.reviewOffer
+  const fields = new Set(layer === "calendar-new-reminder" ? ["Title", "Calendar date", "Reminder time", "Notes"] : []);
+  if (!offer || offer.view !== "calendar" || offer.layer !== layer || offer.controls.length !== fields.size || response?.reviewOffer
     || response?.labels || Object.keys(offer).some((key) => !["protocol", "view", "layer", "revision", "controls"].includes(key))) {
-    throw new Error("Expected only the public Calendar draft status");
+    throw new Error(`Unexpected Calendar screen offer for ${layer}`);
+  }
+  const ids = new Set<string>();
+  for (const control of offer.controls) {
+    if (control.role !== "field" || !fields.delete(control.label) || !control.id || ids.has(control.id) || Object.keys(control).length !== 3) {
+      throw new Error("Expected only the four named reminder fields with distinct handles and no values");
+    }
+    ids.add(control.id);
   }
 }
 
@@ -3479,64 +3487,75 @@ export const calendar: AreaFlows = {
     },
     {
       id: "reminder-refused",
-      title: "A reminder edited in Calendar whose record changed elsewhere, one left half edited, and a new one the agent does not answer",
-      stories: ['spec/app/calendar/editor.md, "Story: Write an event"', 'spec/app/calendar/editor.md, "Story: Keep my draft through a restart"'],
+      title: "Leave a refused reminder edit, reopen the original, and add a reminder the agent does not answer",
+      stories: ['spec/app/calendar/editor.md, "Story: Write an event"', 'spec/app/calendar/editor.md, "Story: Keep my draft through a restart"', 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"'],
       async run(capture) {
         const { page, shot } = capture;
-        const items = "**/api/alpha/reminders/items/*";
+        const items = "/api/alpha/reminders/items";
+        const item = `**${items}/*`;
+        const titleField = page.getByRole("textbox", { name: "Title", exact: true });
+        const original = "Bring the blue notebook";
+        const changed = "Bring the blue notebook and pen";
         const opened = async (title: string) => {
           await scroll(page, "Calendar timeline", 1200);
           await page.waitForTimeout(500);
           await page.locator('[data-alpha-subview="calendar-list"]').getByRole("button", { name: new RegExp(`^${title}`) }).first().click();
           await page.waitForTimeout(1000);
           await act(page, "Edit event");
-          await page.getByRole("textbox", { name: "Title" }).waitFor();
+          await titleField.waitFor();
           await page.waitForTimeout(800);
         };
-        const written = async (title: string, time: string) => {
-          await startReminder(page, title, time);
-          await save(page);
+        const returnToDay = async () => {
+          await titleField.waitFor({ state: "hidden" });
+          await button(page, "Back to calendar").click();
+          await button(page, "New event").waitFor();
+          if (await button(page, "Resume event draft").isVisible() || await button(page, "Discard event draft").isVisible()) {
+            throw new Error("Calendar offered a reminder draft after Back");
+          }
         };
         await calendarOpen(capture);
-        await written("Bring the blue notebook", "20:45");
-        await opened("Bring the blue notebook");
-        await page.getByRole("textbox", { name: "Title" }).fill("Bring the blue notebook and pen");
-        await answers(page, items, "PATCH", { error: "reminder_revision_changed" }, 409);
+        await startReminder(page, original, "20:45");
+        await button(page, "Discard calendar draft").waitFor();
+        await shot("the new reminder before saving");
+        await expectCalendarStatus(page, "calendar-new-reminder");
         await save(page);
+        await opened(original);
+        await titleField.fill(changed);
+        await answers(page, item, "PATCH", { error: "reminder_revision_changed" }, 409);
+        await Promise.all([
+          page.waitForResponse((reply) => reply.status() === 409 && reply.request().method() === "PATCH" && new URL(reply.url()).pathname.includes(`${items}/`)),
+          save(page),
+        ]);
         await scroll(page, "Event details", -3000);
         await page.waitForTimeout(500);
+        if (await titleField.inputValue() !== changed || !(await button(page, "Save event").isEnabled())) {
+          throw new Error("The refused reminder edit was not kept for another save");
+        }
         await expectCalendarStatus(page, "calendar-reminder-draft");
         await shot("the reminder changed elsewhere, the save refused: the form back, and what it says");
-        await page.unroute(items);
+        await page.unroute(item);
         await capture.press("back");
         await page.waitForTimeout(1500);
         await shot("the form closed onto the reminder");
-        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-        await page.waitForTimeout(1000);
-        await button(page, "Resume event draft").waitFor();
-        await shot("a reminder change set aside, offered back");
-        await button(page, "Resume event draft").click();
-        await page.waitForTimeout(1200);
+        await returnToDay();
+        await shot("Back cleared the refused change");
+        await opened(original);
         await expectCalendarStatus(page, "calendar-reminder-draft");
-        await shot("the reminder change resumed");
-        await capture.press("back");
-        await page.waitForTimeout(1000);
-        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-        await button(page, "Discard event draft").click();
-        await button(page, "Discard it").click();
-        await page.waitForTimeout(1000);
-        await opened("Bring the blue notebook");
+        if (await titleField.inputValue() !== original || await page.getByLabel("Reminder time").inputValue() !== "20:45") {
+          throw new Error("Reopening the reminder did not restore the saved title and time");
+        }
         if (await button(page, "Save event").isEnabled()) throw new Error("Calendar offered to save an untouched reminder");
+        await shot("the original reminder reopened without the refused edit");
         await capture.press("back");
         await page.waitForTimeout(800);
-        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-        await page.waitForTimeout(1000);
-        if (await button(page, "Resume event draft").isVisible() || await button(page, "Discard event draft").isVisible()) {
-          throw new Error("Calendar kept an untouched reminder as an unsaved change");
-        }
+        await returnToDay();
         await shot("closing an untouched reminder leaves no draft");
-        await page.route("**/api/alpha/reminders/items", (route) => route.abort());
-        await written("Water the plants", "22:15");
+        await page.route(`**${items}`, (route) => route.request().method() === "POST" ? route.abort() : route.fallback());
+        await startReminder(page, "Water the plants", "22:15");
+        await Promise.all([
+          page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith(items)),
+          save(page),
+        ]);
         await scroll(page, "Calendar timeline", 1200);
         await page.waitForTimeout(500);
         await shot("a new reminder the agent never answered: what Calendar shows");

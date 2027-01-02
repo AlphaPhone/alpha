@@ -3252,6 +3252,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["slack", "slack-options", "Slack options"],
           ["telegram", "telegram-options", "Telegram options"],
           ["slack", "slack-conversation-options", "Conversation options"],
+          ["workflows", "workflows-automation-actions", "More automation actions"],
         ] as const) {
           expect(await ask("Which menu is open?", { view, displayed: [], reading: { layer, text } }))
             .toMatchObject({ text: `[answer] ${text} is open.`, toolCalls: [] });
@@ -3978,6 +3979,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         await expectUnavailable("Press Thu 26", draftDays);
+        const reminderDraft = {
+          view: "calendar", reading: { layer: "calendar-new-reminder", text: "Calendar reminder draft" },
+          displayed: [{ role: "field", label: "Reminder time" }],
+        } as const;
+        expect(await ask("What do you see?", reminderDraft)).toMatchObject({
+          text: "[answer] Calendar reminder draft is open in Calendar. I can see Reminder time.", toolCalls: [],
+        });
+        expect(await ask("What do you see?", { ...reminderDraft, reading: { ...reminderDraft.reading, text: "Private title" } })).toMatchObject({
+          text: "[answer] In Calendar, I can see Reminder time.", toolCalls: [],
+        });
+        expect(await ask("Fill the Reminder time field with 09:30", reminderDraft))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Reminder time", value: "09:30" }));
+        await expectUnavailable("Press Save", reminderDraft);
         const dates = { hosted: true, displayed: [{ role: "button", label: "Choose date" }] } as const;
         const absent = await ask("Press Today", dates);
         expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
@@ -4088,6 +4102,22 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         })).toMatchObject({
           text: "[answer] Reminders is open. I can see New reminder..., Today (off), and Tomorrow (on).", toolCalls: [],
         });
+        // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+        for (const [layer, text, title] of [
+          ["messages-list", "Messages", "Messages is open"],
+          ["messages-search", "Search conversations", "Search conversations is open in Messages"],
+        ] as const) {
+          const filters = {
+            view: "messages", reading: { layer, text }, displayed: [
+              { role: "toggle", label: "All", value: "off" },
+              { role: "toggle", label: "Unread", value: "on" },
+            ],
+          } as const;
+          expect(await ask("What controls are visible?", filters)).toMatchObject({
+            text: `[answer] ${title}. I can see All (off) and Unread (on).`, toolCalls: [],
+          });
+          expect(await ask("Press All", filters)).toMatchObject(proposal({ type: "screen_press", label: "All" }));
+        }
         for (const layer of ["reminders-filters", "reminders-sort-filter"]) {
           expect(await ask("What controls are visible?", { ...nativeSorting, reading: { ...nativeSorting.reading, layer } })).toMatchObject({
             text: "[answer] Sort and filter is open in Reminders. I can see Due date, Title (selected), All priorities, and High priority (selected).", toolCalls: [],
@@ -4911,12 +4941,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         for (const [view, layer, text, app] of [
           ["browser", "browser-loading", "Loading page", "Browser"],
           ["camera", "camera-recording", "Recording video", "Camera"],
+          ["maps", "maps-guidance", "Navigation", "Maps"],
           ["photos", "photos-viewer-loading", "Loading preview", "Photos"],
           ["photos", "photos-viewer-failed", "Preview unavailable", "Photos"],
           ["photos", "photos-viewer-hidden", "Viewer controls hidden", "Photos"],
+          ["workflows", "workflows-automation-review", "Review automation", "Workflows"],
+          ["workflows", "workflows-automation-edit", "Edit prompt", "Workflows"],
+          ["workflows", "workflows-automation-detail", "Agent automation", "Workflows"],
         ] as const) {
           expect(await ask("Which panel is open?", { view, displayed: [], reading: { layer, text } }))
             .toMatchObject({ text: `[answer] ${text} is open in ${app}.`, toolCalls: [] });
+        }
+        for (const [view, layer, text, app] of [
+          ["camera", "camera-failed", "Can’t start camera", "Camera"],
+          ["camera", "camera-mic-off", "Mic off", "Camera"],
+          ["maps", "maps-arrived", "Arrived", "Maps"],
+        ] as const) {
+          expect(await ask("What’s on screen?", { view, displayed: [], reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] The screen says “${text}”.`, toolCalls: [] });
+          expect(await ask("What’s on screen?", { view, displayed: [], reading: { layer, text: text + "\nPrivate detail" } }))
+            .toMatchObject({ text: `[answer] The current view is ${app}.`, toolCalls: [] });
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
         for (const [layer, text] of [

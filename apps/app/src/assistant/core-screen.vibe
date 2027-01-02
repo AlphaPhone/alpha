@@ -13,7 +13,7 @@ module native {
     addListener(event: "turn" | "stop", heard: (value: unknown) => void): Promise<{ remove(): Promise<void> }>
     ready(): Promise<void>
     stopped(input: { id: string }): Promise<void>
-    current(input: { id: string; lease: string }): Promise<{ current: boolean }>
+    current(input: { id: string; lease: string; observe?: true }): Promise<{ current: boolean; chatHeight?: unknown }>
     prepare(input: { id: string; lease: string; label: string }): Promise<unknown>
     commit(input: { id: string; lease: string; nonce: string }): Promise<{ applied: boolean }>
     review(input: { id: string; title: string; detail: string; action?: NativeScreenAction }): Promise<{ approved: boolean }>
@@ -128,15 +128,11 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const { runtime } = try Agent
   const offer = try getNativeScreen()
   if (offer === undefined) return { kind: "unavailable" } as const
-  const current = async () => (await port.current({ id: input.id, lease: offer.lease })).current === true
+  const ticket = { id: input.id, lease: offer.lease }
+  const current = async () => (await port.current(ticket)).current === true
   const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true, input.text)
   const visit = screenVisit(captured, input.text)
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
-  const observation = try decodeObservation({
-    view: offer.view, revision: offer.revision, sensitive: false,
-    ...(offer.selectedObject === undefined ? {} : { selectedObject: offer.selectedObject }),
-  })
-  const screen = try decodeScreen(captured.description, observation)
   const target = nativeScreenRequest(offer, input.text)
   if (target === "unavailable") return (try tryPromise(current)) ? screenControlUnavailable : screenNoLongerCurrent
   const matchesRequest = (operation: ScreenOperation) => target === undefined || (operation.label === target.label
@@ -172,7 +168,14 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   if (enrolled === undefined || !(try tryPromise(current))) return { kind: "unavailable" } as const
   const controller = new TurnController(runtime)
   try ignore(tryPromise(() => controller.bind(input.conversation)))
-  if (!(try tryPromise(current))) return screenNoLongerCurrent
+  const live = try tryPromise(() => port.current({ ...ticket, observe: true }))
+  if (live.current !== true) return screenNoLongerCurrent
+  const observation = try decodeObservation({
+    view: offer.view, revision: offer.revision, sensitive: false,
+    ...(offer.selectedObject === undefined ? {} : { selectedObject: offer.selectedObject }),
+    ...(live.chatHeight === undefined ? {} : { chatHeight: live.chatHeight }),
+  })
+  const screen = try decodeScreen(captured.description, observation)
   setController(controller)
   const metadata = encodeTurnContext({ observation, screen }, { optionalFields: true })
   const result = try tryPromise(() => controller.send({

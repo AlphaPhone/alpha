@@ -3891,6 +3891,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Config(shadows = NativeActions.class)
     @Test public void distinguishesMailboxNavigationFromChangesToAnOpenEmail() throws Exception {
         var inbox = new ComponentName("ai.alphacompute.native.inbox", "ai.alphacompute.nativeapp.inbox.InboxActivity");
         var standalone = new ComponentName("ai.alphacompute.inbox", AlphaSuitePolicy.SUITE_ACTIVITY);
@@ -3916,6 +3917,54 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(warning.contains("Gmail may mark it as read"));
         assertTrue(warning.contains("Remote images may load if you allow them"));
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", emailLabel)), 1));
+        // spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"
+        String reviewedRow = AlphaIpcContract.REVIEWED_ROW_ROLE;
+        for (String layer : List.of("inbox-list", "inbox-search")) {
+            var email = nativeAction("inbox", layer, reviewedRow, emailLabel);
+            var mailbox = AlphaNativeScreen.Offer.parse(inbox, List.of(email), 3);
+            assertNotNull(mailbox);
+            assertNotNull(mailbox.measured(press));
+            assertEquals(warning, press.draftReviewDetail(mailbox.view(), mailbox.layer()));
+            var offered = AlphaNativeScreen.metadata(mailbox, null, null, 0L).getJSONObject("screen").getJSONArray("controls");
+            assertEquals(1, offered.length());
+            var target = offered.getJSONObject(0);
+            assertEquals("button", target.getString("role"));
+            assertEquals(emailLabel, target.getString("label"));
+            assertEquals("destructive", target.getString("consequence"));
+            assertFalse(target.has("id"));
+            assertFalse(target.has("value"));
+            assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", layer, reviewedRow, "New email")), 3));
+            assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", layer, reviewedRow, "Open email in position 0")), 3));
+            email.getExtras().putString("subject", "Private subject");
+            assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(email), 3));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", reviewedRow, emailLabel)), 3));
+        try (var hostActivity = Robolectric.buildActivity(Activity.class).setup()) {
+            var task = new ComposingControls(hostActivity.get(), false, inbox);
+            NativeActions actions = org.robolectric.shadow.api.Shadow.extract(getField(task.screen, "session"));
+            try {
+                for (boolean approved : List.of(false, true)) {
+                    var reply = new AtomicReference<JSONObject>();
+                    var email = nativeAction("inbox", "inbox-search", reviewedRow, emailLabel);
+                    task.screen.read(null, () -> true, reply::set);
+                    actions.reads.remove(0).reply().accept(List.of(email));
+                    var screen = reply.get().getJSONObject("screen");
+                    var requiresReview = screen.getJSONArray("requiresOwnerReview");
+                    assertEquals(1, requiresReview.length());
+                    assertEquals(0, requiresReview.getInt(0));
+                    var request = new JSONObject().put("lease", screen.getString("lease")).put("role", "button").put("label", emailLabel);
+                    var results = new ArrayList<Boolean>();
+                    var expected = AlphaNativeScreen.Operation.parse(request);
+                    task.screen.perform(request, null, () -> null, operation -> approved && expected.equals(operation),
+                        () -> true, results::add, () -> results.add(null));
+                    task.screen.perform(request, null, () -> null, expected::equals, () -> true, results::add, () -> results.add(null));
+                    assertEquals(List.of(approved, false), results);
+                    assertEquals(approved ? List.of(email) : List.of(), actions.presses);
+                }
+            } finally {
+                task.overlay.chatClientForTest().close();
+            }
+        }
         var opened = new Bundle();
         opened.putString(SuiteScreenObservation.OFFER, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message","revision":8,"controls":[

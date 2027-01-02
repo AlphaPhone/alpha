@@ -83,13 +83,13 @@ function savedNoteDestination(entry: Notes.Row, collection: Collection) {
   return entry.kind === "Text" ? "notes-editor" : checklistDraftLayer;
 }
 
-type NoteListFilter = { readonly collection: Collection; readonly searchQuery: string; readonly hidden: number | undefined };
+type NoteListFilter = { readonly collection: Collection; readonly searchQuery: string; readonly waitingDraft: Editor.Editor | undefined };
 type NoteListVisit = NoteListFilter & { readonly layout: "list" | "grid"; readonly rows: readonly Notes.Row[] };
 
-function visibleNoteRows(state: Notes.Notes, { collection, searchQuery, hidden }: NoteListFilter) {
+function visibleNoteRows(state: Notes.Notes, { collection, searchQuery, waitingDraft }: NoteListFilter) {
   const searching = searchQuery.trim() !== "";
   return Notes.shown(state).filter((item) => {
-    if (item.id === hidden) return false;
+    if (item.id === waitingDraft?.note) return false;
     const note = collection.noteByNumber.get(item.id);
     return note !== undefined && (!searching || matchesNoteQuery(note, searchQuery));
   });
@@ -250,7 +250,7 @@ const savingCurrentChecklist = (state: Editor.Editor) => state.kind === "Checkli
 
 /** Redraw on the first edit outside a checklist's in-flight save, then let the fields draw later edits. */
 function sameButCount(before: Editor.Editor | undefined, after: Editor.Editor | undefined): boolean {
-  if (before === undefined || after === undefined) return before === after;
+  if (before === undefined || after === undefined || (!before.showing && Editor.waiting(before))) return before === after;
   const { draft: was, ...rest } = before;
   const { draft: now, ...next } = after;
   return was.sync === now.sync && was.base === now.base && savingCurrentChecklist(before) === savingCurrentChecklist(after) && shallow(rest, next);
@@ -1699,7 +1699,7 @@ function openNewNote(button: HTMLButtonElement, { runtime, state, owner, covered
 
 /**
  * The rows of the list, drawn again only when the list, the notes or the waiting draft change, never as the open
- * note is typed. `hidden` is the note whose unsaved draft waits above the list; `covered` says a draft waits at all.
+ * note is typed. A draft waiting above the list binds the search to that editor visit and keeps its note out of the rows.
  */
 const ListedNotes = memo(function ListedNotes({ runtime, visit, covered, available, canNewNote, canStartRecord, refreshingEmpty, selecting, exposeClear, onQueryChange, onToggleLayout }: {
   readonly runtime: Runtime;
@@ -1718,14 +1718,15 @@ const ListedNotes = memo(function ListedNotes({ runtime, visit, covered, availab
   const preparedRef = useRef(new WeakMap<HTMLButtonElement, () => void>());
   const list = useNotes(runtime);
   const state = list.state;
-  const { collection, searchQuery, layout, rows: visible } = visit;
+  const { collection, searchQuery, layout, rows: visible, waitingDraft } = visit;
   if (state === undefined) return null;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const searching = searchQuery.trim() !== "";
   const clear = { type: "clearFilter" } as const;
   const canClear = can(clear);
-  const ordinaryList = exposeClear && !covered && !selecting && !Notes.writing(state) && !state.review.showing;
+  const searchableList = exposeClear && !selecting && !Notes.writing(state) && !state.review.showing;
+  const ordinaryList = searchableList && !covered;
   const offersClear = ordinaryList && available && canClear;
   const bindClear = (button: HTMLButtonElement | null) => {
     if (!button) return;
@@ -1813,15 +1814,18 @@ const ListedNotes = memo(function ListedNotes({ runtime, visit, covered, availab
     })) return;
     void runtime.runPromise(enter());
   };
-  const settled = standalone && ordinaryList && available && state.version === collection.version
-    && state.shelf === collection.shelf && sameOwner && !unavailable && state.read.status === "Loaded";
+  const settled = standalone && searchableList && available
+    && (!covered || (waitingDraft?.owner === state.owner && !waitingDraft.dropping && waitingDraft.draft.sync !== "Saving"))
+    && state.version === collection.version && state.shelf === collection.shelf && sameOwner && !unavailable && state.read.status === "Loaded";
   const content = runtime.runSync(NoteContent);
   const search = settled && content.boundTo(state.owner) ? suiteListSearch({
     layer: "notes-list", visit, query: searchQuery, change: onQueryChange,
     current: () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get())) === state
+      && (!waitingDraft || runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get())) === waitingDraft)
       && content.boundTo(state.owner) && content.snapshot().collection === collection,
   }) : undefined;
-  const offerRows = search !== undefined && canOpen;
+  const offerListActions = ordinaryList && search !== undefined;
+  const offerRows = offerListActions && canOpen;
   const row = (entry: Notes.Row, index: number) => {
     const note = collection.noteByNumber.get(entry.id);
     if (note === undefined) return null;
@@ -1884,7 +1888,8 @@ const ListedNotes = memo(function ListedNotes({ runtime, visit, covered, availab
     layout={layout}
     emptyTitle={searching ? "No matching notes" : undefined}
     toolbar={!selecting && !unavailable && (state.rows.length > 0 || searchQuery !== "")
-      ? <NotesSearchToolbar query={searchQuery} onQueryChange={onQueryChange} layout={layout} onToggleLayout={onToggleLayout} search={search} />
+      ? <NotesSearchToolbar query={searchQuery} onQueryChange={onQueryChange} layout={layout} onToggleLayout={onToggleLayout}
+          search={search} offerLayout={offerListActions} />
       : undefined}
     pinned={pinned.map(row)}
     others={others.map((item, index) => row(item, pinned.length + index))}
@@ -2179,8 +2184,9 @@ function writeNotesLayout(next: "list" | "grid"): void {
   }
 }
 
-function NotesSearchToolbar({ query, onQueryChange, layout, onToggleLayout, search }: {
+function NotesSearchToolbar({ query, onQueryChange, layout, onToggleLayout, search, offerLayout }: {
   readonly search: ReturnType<typeof suiteListSearch> | undefined;
+  readonly offerLayout: boolean;
   readonly query: string;
   readonly onQueryChange: (value: string) => void;
   readonly layout: "list" | "grid";
@@ -2205,8 +2211,8 @@ function NotesSearchToolbar({ query, onQueryChange, layout, onToggleLayout, sear
         aria-label={layout === "grid" ? "Switch to list view" : "Switch to grid view"}
         aria-pressed={layout === "grid"}
         data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-        data-alpha-suite-control={search ? "" : undefined}
-        data-screen-fully-visible={search ? "" : undefined}
+        data-alpha-suite-control={offerLayout ? "" : undefined}
+        data-screen-fully-visible={offerLayout ? "" : undefined}
         onClick={onToggleLayout}
       >
         {layout === "grid" ? <List aria-hidden className="size-5" /> : <LayoutGrid aria-hidden className="size-5" />}
@@ -2265,11 +2271,11 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const state = list.state;
   const writing = editor.state;
   const draftWaiting = writing !== undefined && Editor.waiting(writing);
-  const hiddenNote = draftWaiting && !writing.showing ? writing.note : undefined;
+  const waitingDraft = draftWaiting && !writing.showing ? writing : undefined;
   const visit = useMemo(() => {
-    const filter = { collection, searchQuery, hidden: hiddenNote };
+    const filter = { collection, searchQuery, waitingDraft };
     return { ...filter, layout, rows: state ? visibleNoteRows(state, filter) : [] };
-  }, [state, collection, searchQuery, hiddenNote, layout]);
+  }, [state, collection, searchQuery, waitingDraft, layout]);
   if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
@@ -2367,7 +2373,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     && collection.rows.length === 0 && state.rows.length === 0 && collection.owner !== "" && state.owner === numberOf("owner", collection.owner);
   const shownEmptyActions = !selecting && state.filter === 0
     && (state.read.status === "Loaded" || refreshingEmpty) && state.owner !== 0
-    && Notes.shown(state).every((item) => item.id === hiddenNote)
+    && Notes.shown(state).every((item) => item.id === waitingDraft?.note)
     && (canNewNote || canStartRecord);
   const hasOptionsMenu = canImport || canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
   const unavailable = state.read.status === "Failed" || collection.ownerUnavailable;

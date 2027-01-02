@@ -197,6 +197,11 @@ public final class SuiteScreenResultTest {
             new Press("Slack", "slack-list-unreachable", "button", "Try again", extended),
             new Press("Telegram", "telegram-list-unreachable", "button", "Try again", extended),
             new Press("Notes", "notes-list-unavailable", "button", "Reconnect", extended),
+            new Press("Messages", "messages-list", "toggle", "All", extended),
+            new Press("Messages", "messages-list", "toggle", "Unread", extended),
+            new Press("Messages", "messages-search", "toggle", "All", extended),
+            new Press("Messages", "messages-search", "toggle", "Unread", extended),
+            new Press("Messages", "messages-search", "field", "Search conversations", DEADLINE),
             new Press("Calendar", "calendar-day", "button", "Schedule view", extended),
             new Press("Calendar", "calendar-day", "button", "Day view", extended),
             new Press("Calendar", "calendar-date", "button", "Today", extended),
@@ -218,10 +223,12 @@ public final class SuiteScreenResultTest {
             boolean notes = "Notes".equals(press.view());
             var profile = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.ACTION : SuiteScreenObservation.APP_ACTION);
             var other = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.APP_ACTION : SuiteScreenObservation.ACTION);
+            String selectedFilter = "Messages".equals(press.view()) && "toggle".equals(press.role())
+                ? ",{\"role\":\"toggle\",\"label\":\"%s\"}".formatted("Unread".equals(press.label()) ? "All" : "Unread") : "";
             var offer = SuiteScreenObservation.offer(profile, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":1,
-                 "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"%s","label":"%s"}]}
-                """.formatted(app.id(), press.layer(), press.role(), press.label()));
+                 "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"%s","label":"%s"}%s]}
+                """.formatted(app.id(), press.layer(), press.role(), press.label(), selectedFilter));
             assertNotNull(press.toString(), offer);
             var control = offer.controls().getFirst();
             assertNotNull(control.id());

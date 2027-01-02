@@ -9,10 +9,11 @@ import { Button } from "./Button.tsx";
 type ScreenReview = {
   readonly layer: string;
   readonly title: string;
+} & ({
   readonly ref: Ref<HTMLDivElement>;
   readonly cancel: { readonly layer: string; readonly ref: Ref<HTMLButtonElement> };
   readonly confirm?: Ref<HTMLButtonElement>;
-};
+} | { readonly ref?: never; readonly cancel?: never; readonly confirm?: never });
 
 type NoConfirmLink = { readonly "data-story"?: never; readonly "data-quint"?: never };
 
@@ -55,7 +56,7 @@ export type ConfirmDialogProps = GoingAhead & {
 } | {
   withheld?: never;
   screen?: never;
-  /** Makes a public title, cancel control and optional owner-approved confirmation available to the agent. */
+  /** Offers a fixed public title and only the controls bound to this review. */
   screenReview: ScreenReview;
 });
 
@@ -70,6 +71,7 @@ export function ConfirmDialog({
   const defaultContainer = usePortalContainer();
   const layerRef = useLayerRef("DialogLayer", screenReview?.ref);
   const privateReview = screenReview ? "" : undefined;
+  const titleOnly = screenReview?.cancel ? undefined : privateReview;
   const reviewedConfirm = screenReview?.confirm;
   const confirmLink = { "data-story": story, "data-quint": action };
   return (
@@ -77,12 +79,14 @@ export function ConfirmDialog({
       <AlertDialogPrimitive.Portal container={container ?? defaultContainer}>
         <AlertDialogPrimitive.Overlay className={confirmOverlay} />
         <AlertDialogPrimitive.Content ref={layerRef} data-alpha-sheet="" data-story='spec/app/shell/gestures.md, "Story: Put a sheet away with a finger"' data-quint="sheetRelease" data-alpha-sheet-busy={loading || undefined} className={confirmPanel} {...(screenReview ? {} : screenMark(withheld ? "withheld" : screen))}
-          aria-label={screenReview?.title} data-alpha-suite-layer={screenReview?.layer} {...(children ? {} : { "aria-describedby": undefined })}>
+          aria-label={screenReview?.title} data-alpha-suite-layer={screenReview?.layer} data-alpha-suite-describe={titleOnly}
+          {...(children ? {} : { "aria-describedby": undefined })}>
           <AlertDialogPrimitive.Title className={surfaceTitle} data-screen-withheld={privateReview}>{title}</AlertDialogPrimitive.Title>
           {children ? <AlertDialogPrimitive.Description asChild><div data-screen-withheld={privateReview} className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</div></AlertDialogPrimitive.Description> : null}
           <div className="mt-6 flex gap-2.5 *:h-13 *:flex-1">
             <AlertDialogPrimitive.Cancel asChild>
-              <Button variant="secondary" data-consequence="none" disabled={loading} data-alpha-suite-control={screenReview?.cancel.layer} ref={screenReview?.cancel.ref}>{cancelLabel}</Button>
+              <Button variant="secondary" data-consequence="none" disabled={loading} data-screen-withheld={titleOnly}
+                data-alpha-suite-control={screenReview?.cancel?.layer} ref={screenReview?.cancel?.ref}>{cancelLabel}</Button>
             </AlertDialogPrimitive.Cancel>
             {confirmLabel === undefined ? null : (
               <Button {...confirmLink} data-screen-withheld={reviewedConfirm ? undefined : privateReview} data-screen-observe-only={reviewedConfirm ? "" : undefined}

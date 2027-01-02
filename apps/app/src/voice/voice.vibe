@@ -19,7 +19,7 @@ import { Views, delivery, isGenericViewAcknowledgment, openingReceipt, pageIn, p
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
-import { MediaReview, proposedReview, ranDirect, recordScreenReceipts, standing } from "../assistant/media-review.vibe"
+import { MediaReview, proposedReview, ranDirect, recordScreenReceipts, sameFiles, standing } from "../assistant/media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
   hasSlackSendDraft, hasTelegramSendProposal, parsePendingReviewDecisions,
@@ -155,6 +155,7 @@ export interface VoiceMemory {
   spokenNavigation: SpokenNavigation | undefined
   /** The observation and the open Files document a turn sent now from `shown` takes with it, read as Ask Alpha reads them, with no answer of the question in front while `reviewWaits`. */
   screen: ((shown: Screen, reviewWaits: boolean, ownerWords: string) => {
+    readonly current?: boolean!!
     readonly atSend?: TurnContext!!
     readonly metadata: TurnContext | undefined
     readonly captured: CapturedScreen | undefined
@@ -910,7 +911,7 @@ effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpen
     || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined || !ranDirect(result.reply.actionResults)) {
     return { pageOpened: false, readRan: false }
   }
-  const { ran: pageOpened, receipts } = try review.openAsked(opener, result.reply.userMessageId, result.reply, atSource, visit)
+  const { ran: pageOpened, receipts } = try review.openAsked(opener, result.reply.userMessageId, result.reply, { active: atSource, continueDraft: stillTalking }, visit)
   if (receipts.length > 0 && (try stillTalking)) {
     const report = recordScreenReceipts(chat, conversation, receipts)
     if (report !== undefined) return { pageOpened, readRan: false, directReport: report }
@@ -1126,6 +1127,7 @@ effect function syncSpokenNavigation(input: {
   readonly session: number
   readonly turn: number
   readonly atSource: boolean!!
+  readonly screenCurrent: boolean!!
   readonly memory: VoiceMemory
   readonly voice: Voice.Machine.Shape
   readonly shell: Shell.Machine.Shape
@@ -1140,10 +1142,11 @@ effect function syncSpokenNavigation(input: {
   const held = page !== undefined ? { asked, page } : prepared !== undefined ? { asked, handoff: prepared }
     : directions !== undefined ? { asked, directions } : undefined
   if (views !== undefined && held !== undefined) {
-    const sameSource = effect { return (try atSource) && (try shell.get()).route === expectedRoute }
+    const sameSource = effect { return (try input.screenCurrent) && (try atSource) && (try shell.get()).route === expectedRoute }
     if (currentSurface().mode === "overlay") try input.beforeAction
     try views.spoken(held, sameSource, (place, inside) => effect {
       try input.beforeAction
+      if (!(try sameSource)) return false
       const opened = try openRouteForVoice(placeOf(place === "Home" ? undefined : place), expectedRoute, session, turn, atSource, memory, voice, shell, inside ? "Inside" : "Show")
       if (opened) {
         navigatedByTurn = true
@@ -1301,6 +1304,28 @@ function clearTurnBanner(chat: Talk.Shape["board"] | undefined): void {
   }
 }
 
+function spokenScreenAccess(input: Pick<SpokenReviewsInput, "screen" | "observation"> & {
+  readonly current: SpokenReviewsInput["screen"]
+  readonly currentTurn: boolean
+  readonly told: boolean
+}) {
+  const { current, currentTurn, screen, observation, told } = input
+  const admittedScreen = told && current !== undefined && current.observing && !current.context.sensitive && current.context.revision === screen?.context.revision
+  const showing = current?.context.showing
+  const alreadyInFiles = showing?.tag === "App" && showing.view === "Files"
+  const file = observation?.attachment
+  const entailsAttachment = sendsOpenDocument("Spoken", {
+    filesShowing: admittedScreen && alreadyInFiles,
+    readable: file?.mimeType === "text/plain",
+    sensitive: current?.context.sensitive ?? true,
+    currentTurn,
+  })
+  const images = entailsAttachment && file !== undefined ? [{ data: file.data, mimeType: file.mimeType, name: file.name }] : []
+  const selected = observation?.metadata?.observation?.selectedObject
+  const mayAskFiles = admittedScreen && images.length === 0 && selected?.kind !== "document"
+  return { admittedScreen, alreadyInFiles, images, mayAskFiles }
+}
+
 effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceBridge | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, lease, spoken } = post
   const { runtime } = try Agent
@@ -1331,13 +1356,13 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
       seen: chat.snapshot(), lastSentId: chat.lastSentId, conversation: shownChat, conversationId: record.id,
       revision: screen.context.revision, sensitive: screen.context.sensitive,
     })
-  const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context, pendingBeforeTurn.summaries.length > 0, spoken) : undefined
+  const observation = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context, pendingBeforeTurn.summaries.length > 0, spoken) : undefined
   const carriesDocument = sendsOpenDocument("Spoken", {
     filesShowing: showingAtSource?.tag === "App" && showingAtSource.view === "Files",
-    readable: observed?.attachment?.mimeType === "text/plain", sensitive: screen?.context.sensitive ?? true,
+    readable: observation?.attachment?.mimeType === "text/plain", sensitive: screen?.context.sensitive ?? true,
     currentTurn: Voice.canSentence(try voice.get(), session, turn),
   })
-  const screenRead = carriesDocument ? undefined : screenReadCommand(spoken, observed?.captured, showingAtSource)
+  const screenRead = carriesDocument ? undefined : screenReadCommand(spoken, observation?.captured, showingAtSource)
   if (screenRead !== undefined) return try spokenCommand(post, { kind: "screen", read: screenRead, revision: screen?.context.revision }, sourceRoute)
   const existing = chat?.snapshot().media
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": pending spoken SMS reviews stay live during the turn for DECIDE_PENDING_REVIEW and are settled or withdrawn once the reply returns.
@@ -1375,24 +1400,11 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   })
   const active = { turn, stop: () => stopActive }
   memory.activeTurn = active
-  const observation = observed
   const current = conversation === undefined ? undefined : try conversation.get()
   const currentTurn = Voice.canSentence(try voice.get(), session, turn)
-  const sameScreen = told && current !== undefined && current.observing && !current.context.sensitive && current.context.revision === screen?.context.revision
-  const showing = current?.context.showing
-  const file = observation?.attachment
-  const entailsAttachment = sendsOpenDocument("Spoken", {
-    filesShowing: sameScreen && showing?.tag === "App" && showing.view === "Files",
-    readable: file?.mimeType === "text/plain",
-    sensitive: current?.context.sensitive ?? true,
-    currentTurn,
-  })
   if (!currentTurn) return undefined
-  const images = entailsAttachment && file !== undefined ? [{ data: file.data, mimeType: file.mimeType, name: file.name }] : []
-  const alreadyInFiles = showing?.tag === "App" && showing.view === "Files"
-  const selected = observation?.metadata?.observation?.selectedObject
-  const mayAskFiles = sameScreen && images.length === 0 && selected?.kind !== "document"
-  const review = sameScreen ? Option.getOrUndefined(try Effect.serviceOption(MediaReview)) : undefined
+  const { admittedScreen, alreadyInFiles, images, mayAskFiles } = spokenScreenAccess({ current, currentTurn, screen, observation, told })
+  const review = admittedScreen ? Option.getOrUndefined(try Effect.serviceOption(MediaReview)) : undefined
   const sharedMediaReview = review ?? smsReview
   const [sharedSession, files, origin, leaseOk] = try Effect.all([
     effect { return sharedMediaReview !== undefined && (review !== undefined || (try smsCurrent)) ? try sharedMediaReview.session() : undefined },
@@ -1403,7 +1415,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   ], { concurrency: "unbounded" })
   const smsSession = smsReview !== undefined && (try smsCurrent) ? sharedSession : undefined
   const enrolled = review !== undefined ? sharedSession : undefined
-  const selection = observed?.sms?.selection
+  const selection = observation?.sms?.selection
   const smsText = smsSession !== undefined && smsSession.capabilities.has("sms.send.v1") && (try smsCurrent)
     && room !== undefined && chatPage !== undefined && screen !== undefined
     ? { opened: smsSession, ...(selection === undefined ? {} : { selection }), room, conversation: chatPage.chosen, revision: screen.context.revision } : undefined
@@ -1420,6 +1432,9 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     return now.observing && !now.context.sensitive && (try currentRequest)
   }
   const atSource = effect { return (try stillTalking) && conversation !== undefined && (try conversation.get()).context.revision === screen?.context.revision }
+  const screenCurrent = effect {
+    return (observation?.current === undefined || (try observation.current)) && (try shell.get()).trail.at(-1) === sourceView
+  }
   const readyToSend = review !== undefined && (files !== undefined || origin !== undefined)
   const direct = enrolled !== undefined && readyToSend && (try atSource) ? enrolled : undefined
   const refused: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
@@ -1431,32 +1446,37 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/index.md, "When another conversation is shown, the last turn stays behind with its own"
   clearTurnBanner(chat)
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
-  const admittedScreen = direct === undefined ? sameScreen : try atSource
   const bridge = try VoiceBridge
   const beforeAction = effect { try finishActionCue(output.receipt, { session, sourceRoute, memory, voice, bridge, shell }) }
   const stored = try Deferred.make<SpokenActions | undefined>()
   const { speechStream, navigate, navigateReady, sayViewReply } = spokenViewDelivery({
-    views, admittedScreen, asked, session, turn, atSource, memory, voice, shell, conversation, beforeAction,
-    output, stored, lease, sourceRoute, chat, attached: observed?.attachment !== undefined,
+    views, admittedScreen, asked, session, turn, atSource, screenCurrent, memory, voice, shell, conversation, beforeAction,
+    output, stored, lease, sourceRoute, chat, attached: observation?.attachment !== undefined,
     pendingReview: pendingBeforeTurn.summaries.length > 0 || priorSpokenSms.length > 0,
   })
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
+  let redacted = false
   const sent = effect (directTurn: typeof direct) => {
-    output.beginAttempt(directTurn !== undefined)
     const headers = review === undefined ? undefined
       : directTurn !== undefined ? try review.turnHeaders(directTurn, files !== undefined)
       : enrolled !== undefined && (try atSource) ? try review.turnHeaders(enrolled, false) : undefined
+    if (files !== undefined && review !== undefined && !sameFiles(files, try review.filesContext())) return "Retired" as const
     const shown = admittedScreen && views !== undefined ? delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1") : undefined
-    const metadata = admittedScreen
+    const outgoing = observation?.atSend === undefined ? observation?.metadata : try observation.atSend
+    if (outgoing?.observation?.sensitive === false && !(try screenCurrent)) return "Retired" as const
+    if (told ? !admittedScreen || !(try atSource) : !(try currentRequest)) return "Retired" as const
+    redacted = observation?.atSend !== undefined && outgoing?.observation?.sensitive === true
+    output.beginAttempt(!redacted && directTurn !== undefined)
+    const metadata = redacted ? { ...outgoing } : admittedScreen
       ? {
-        ...(observation?.atSend === undefined ? observation?.metadata : try observation.atSend),
+        ...outgoing,
         ...shown,
         ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
       }
       : {}
     return tryPromise(() => controller.send({
-      text: spoken, channelType: "VOICE_DM", ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
-    }, { stream: speechStream, ...(headers === undefined ? {} : { headers }) })) catch effect (failure) => {
+      text: spoken, channelType: "VOICE_DM", ...(redacted || images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
+    }, { stream: redacted ? output.hooks : speechStream, ...(redacted || headers === undefined ? {} : { headers }) })) catch effect (failure) => {
       try noteTalkTurn("SendFailed", session, turn, failureName(failure))
       return undefined
     }
@@ -1467,7 +1487,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const navigation = try fork navigateReady
   const result = try Effect.ensuring(Effect.raceFirst(effect {
     const first = try sent(direct)
-    return resendWithoutMode(first, direct !== undefined) && (try lease.verified) && (try currentRequest) ? try sent(undefined) : first
+    return first !== "Retired" && resendWithoutMode(first, output.usedDirect) && (try lease.verified) && (try currentRequest) ? try sent(undefined) : first
   }, stopped), effect {
     if (memory.activeController === controller) memory.activeController = undefined
     if (memory.activeTurn === active) memory.activeTurn = undefined
@@ -1475,7 +1495,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     try Deferred.succeed(stored, undefined)
   })
   const early = try Fiber.join(navigation)
-  if (!(result?.kind === "ConversationLost" ? (try sameTurn) && controller.conversation === null : try currentRequest)) {
+  if (result === "Retired" || !(result?.kind === "ConversationLost" ? (try sameTurn) && controller.conversation === null : try currentRequest)) {
     if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
     return try refusedAt("ReplyStale")
   }
@@ -1490,6 +1510,10 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const directAction = ranDirect(replied)
   const decisions = result?.kind === "Replied" && result.reply.failureKind === undefined && streamed ? parsePendingReviewDecisions(replied) : []
   if (directAction || decisions.length > 0) try beforeAction
+  if (replied.length > 0 && early?.navigatedByTurn !== true && (redacted || (admittedScreen && (!(try screenCurrent) || !(try atSource))))) {
+    if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
+    return try refusedAt("ReplyStale")
+  }
   const { filesRan, filesReport } = try runSpokenFiles({
     usedDirect: output.usedDirect, awaitingFiles: output.awaitingFiles, direct, review, files, origin, streamed, result,
     conversation, screen, session, turn, atSource, stillTalking, memory, voice, shell,
