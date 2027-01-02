@@ -211,6 +211,14 @@ async function runCalendarPeople(editor: "calendar-new-event" | "calendar-edit-e
       expect.objectContaining({ role: "button", label: "Done adding people", id: expect.any(String) as unknown }) as unknown,
     ],
   });
+  await field.fill("abc");
+  const original = field.element();
+  const beforeEdit = suiteOffer()?.controls.find(({ label }) => label === "Name or email")?.id ?? "";
+  expect(beforeEdit).not.toBe("");
+  await field.fill("abcd");
+  expect(field.element()).toBe(original);
+  expect(suiteBridge()?.perform(beforeEdit, "obsolete@example.test")).toBe("refused");
+  await expect.element(field).toHaveValue("abcd");
   const query = "private-calendar-query@example.test";
   await actThin("Name or email", query);
   await expect.element(field).toHaveValue(query);
@@ -2304,8 +2312,14 @@ describe("Browser hit-test", () => {
     await expect.element(automationName).toBeEnabled();
     const beforeAutomationTyping = draftControl("Cancel");
     await automationName.fill("Temporary title");
+    await expect.element(automationName).toHaveValue("Temporary title");
     await automationName.fill("");
     expect(suiteBridge()?.perform(beforeAutomationTyping, undefined, true)).toBe("refused");
+    const beforeInstructions = draftControl("Name");
+    await instructions.fill("Temporary instructions");
+    await expect.element(instructions).toHaveValue("Temporary instructions");
+    await instructions.fill("");
+    expect(suiteBridge()?.perform(beforeInstructions, "Stale name", true)).toBe("refused");
     const beforeScheduleChange = draftControl("Name");
     await automation.getByRole("button", { name: "Weekdays", exact: true }).click();
     await automation.getByRole("button", { name: "Every day", exact: true }).click();
@@ -2332,6 +2346,21 @@ describe("Browser hit-test", () => {
     })));
     expect(offeredDraft?.reviewOffer).toBeUndefined();
     expect(JSON.stringify(offeredDraft)).not.toMatch(/06:23|Private morning|private fixture/u);
+    const staleDraftCancel = draftControl("Cancel");
+    await automation.getByRole("button", { name: "Review", exact: true }).click();
+    const automationReview = page.getByRole("alertdialog");
+    await expect.element(automationReview.getByRole("button", { name: "Save automation", exact: true })).toBeVisible();
+    expect(suiteBridge()?.perform(staleDraftCancel, undefined, true)).toBe("refused");
+    const reviewNotice = suiteBridge()?.read();
+    expect(reviewNotice?.offer).toMatchObject({ view: "workflows", layer: "workflows-automation-review", controls: [] });
+    expect(reviewNotice?.reviewOffer).toBeUndefined();
+    expect(JSON.stringify(reviewNotice)).not.toMatch(/06:23|Private morning|private fixture/u);
+    await automationReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(automationReview).not.toBeInTheDocument();
+    await expect.element(automationName).toHaveValue(privateName);
+    await expect.element(instructions).toHaveValue(privateInstructions);
+    expect(draftControl("Cancel")).not.toBe(staleDraftCancel);
+    expect(mutations).toEqual([]);
     await actThin("Instructions", "", true);
     await expect.element(instructions).toHaveValue("");
     await actThin("Cancel", undefined, true);
@@ -3062,9 +3091,11 @@ describe("Browser hit-test", () => {
     let heldListRead: Promise<void> | undefined;
     let heldRunRead: Promise<void> | undefined;
     let failListRead = false;
+    let failPrompt = false;
     let failedRunRead = true;
     const opened = await openOver(fakeWorld(workflows, { agent: async (request) => {
       const path = new URL(request.url).pathname;
+      if (failPrompt && path === "/api/triggers/desk-check" && request.method === "GET") return new Response(null, { status: 503 });
       if (/^\/api\/workflow\/executions\/[^/]+$/u.test(path) && request.method === "GET") {
         runReads.push(path);
         if (path === runPath) {
@@ -3177,19 +3208,70 @@ describe("Browser hit-test", () => {
     await expect.element(rows.getByText("Desk check", { exact: true })).toBeVisible();
     expect(rows.element()).toBe(appliedList);
     expect([listReads.length, runWrites.length]).toEqual(beforeDismiss);
-    await rows.getByText("Desk check", { exact: true }).click();
+    // spec/app/workflows/automations.md, "Story: See my automations"
+    const returnLabel = "Back to workflows";
+    const openAutomation = async (title: string) => {
+      await rows.getByText(title, { exact: true }).click();
+      await expect.poll(suiteOffer).toMatchObject({ layer: "workflows-detail", controls: [
+        { role: "button", label: returnLabel, id: expect.any(String) as unknown },
+      ] });
+      const detail = suiteOffer();
+      expect(JSON.stringify(detail)).not.toContain(title);
+      return detail?.controls[0]?.id ?? "";
+    };
+    await actThin("Search workflows", "Desk");
+    const beforeMenu = await openAutomation("Desk check");
+    const automationTitle = (layer: string) => expect.poll(() => suiteBridge()?.read()).toEqual({
+      offer: { protocol: "ai.alphacompute.screen.v1", view: "workflows", layer, revision: expect.any(Number) as unknown, controls: [] },
+    });
     await page.getByRole("button", { name: "More automation actions", exact: true }).click();
     const automationMenu = page.getByRole("menu", { name: "More automation actions", exact: true });
     await expect.element(automationMenu).toBeVisible();
     expectMenuAnswer("workflows", "More automation actions");
+    await automationTitle("workflows-automation-actions");
+    expect(suiteBridge()?.perform(beforeMenu)).toBe("refused");
     await userEvent.keyboard("{Escape}");
     await expect.element(automationMenu).not.toBeInTheDocument();
+    const beforeReview = suiteOffer()?.controls[0]?.id;
+    if (!beforeReview) throw new Error("Missing return from prompt");
+    await page.getByRole("button", { name: "Run now", exact: true }).click();
+    const runReview = page.getByRole("group", { name: "Review workflow action", exact: true });
+    await expect.element(runReview).toBeVisible();
+    expect(suiteBridge()?.perform(beforeReview)).toBe("refused");
+    expect(suiteOffer()?.controls.some(({ label }) => label === returnLabel)).not.toBe(true);
+    await runReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "More automation actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Edit prompt", exact: true }).click();
+    const instructions = page.getByRole("textbox", { name: "Instructions", exact: true });
+    await expect.element(instructions).toHaveValue("Check the desk");
+    await instructions.fill("Private changed instructions");
+    await automationTitle("workflows-automation-edit");
+    expect(suiteBridge()?.perform(beforeReview)).toBe("refused");
+    await expect.element(instructions).toHaveValue("Private changed instructions");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await actThin(returnLabel);
+    await expect.element(page.getByRole("searchbox", { name: "Search workflows", exact: true })).toHaveValue("Desk");
+    failPrompt = true;
+    await rows.getByText("Desk check", { exact: true }).click();
+    await automationTitle("workflows-automation-detail");
     await back.click();
+    failPrompt = false;
+    await actThin("Clear search");
     await actThin("Filter workflows");
     await expect.element(filters.getByRole("radio", { name: "Prompts", exact: true })).toBeChecked();
     await actThin("All types");
     await actThin("Done");
 
+    const previousReminder = await openAutomation("Check the draft");
+    await opened.alpha.back();
+    await openAutomation("Check the draft");
+    expect(suiteBridge()?.perform(previousReminder)).toBe("refused");
+    await actThin(returnLabel);
+    await openAutomation("Weekly review");
+    await actThin(returnLabel);
+    expect(workflows.workflows.taskActions).toEqual([]);
+    expect(workflows.workflows.promptEdits).toEqual([]);
+    expect(workflows.workflows.prompts.get("desk-check")?.enabled).toBe(true);
     await monthly.click();
     await page.getByRole("button", { name: "Workflow actions", exact: true }).click();
     const remove = page.getByRole("menuitem", { name: "Remove workflow", exact: true });
@@ -5981,6 +6063,7 @@ describe("Browser hit-test", () => {
     expect(messages.telephony.sent).toEqual([]);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Pages suite Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
     const messages = { ...scene(), phone: true, image: true };
     messages.telephony.threadPageLimit = 1;
@@ -5997,7 +6080,7 @@ describe("Browser hit-test", () => {
       const olderId = () => suiteOffer()?.controls.find(({ label }) => label === "Older conversations")?.id ?? "";
       const labels = () => suiteOffer()?.controls.map(({ label }) => label);
       await expect.element(older).toBeVisible();
-      await expect.poll(labels).toEqual(["Search messages", "New message", "Older conversations"]);
+      await expect.poll(labels).toEqual(["Search messages", "New message", "All", "Unread", "Older conversations"]);
       const stale = olderId();
       expect(stale).not.toBe("");
       await page.getByRole("button", { name: "Search messages", exact: true }).click();
@@ -6031,18 +6114,30 @@ describe("Browser hit-test", () => {
       expect(rows()).toHaveLength(3);
       expect(rows().slice(0, prefix.length)).toEqual(prefix);
       await expect.element(older).not.toBeInTheDocument();
-      expect(labels()).toEqual(["Search messages", "New message"]);
+      expect(labels()).toEqual(["Search messages", "New message", "All", "Unread"]);
       for (const privateWord of ["Maya", "Private older reply", "Another older reply", "+14155550123"]) {
         expect(JSON.stringify(suiteOffer())).not.toContain(privateWord);
       }
+      const filters = () => suiteOffer()?.controls.filter(({ role }) => role === "toggle");
+      expect(filters()).toEqual([{ role: "toggle", label: "All" }, { role: "toggle", label: "Unread", id: expect.any(String) as unknown }]);
+      const unread = await actThin("Unread");
+      expect(rows()).toHaveLength(1);
+      expect(suiteBridge()?.perform(unread)).toBe("refused");
+      expect(filters()).toEqual([{ role: "toggle", label: "All", id: expect.any(String) as unknown }, { role: "toggle", label: "Unread" }]);
+      expect(olderId()).toBe("");
+      await actThin("All");
+      await expect.element(older).toBeVisible();
+      expect(olderId()).not.toBe("");
       expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([before, []]);
     } finally {
       await close();
     }
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Retries suite Messages reads (spec/app/messages/index.md, "Story: See my conversations")', async () => {
     const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: messages.now, body: "Meet me at five", read: true });
     const unavailable = () => Promise.reject(new Error("Synthetic conversation read unavailable"));
     messages.telephony.beforeThreadPage = unavailable;
     const unchangedMessages = JSON.stringify(messages.telephony.texts);
@@ -6050,14 +6145,14 @@ describe("Browser hit-test", () => {
       world: messages, surface: { mode: "app", view: "Messages" },
     });
     try {
-      const retry = page.getByRole("button", { name: "Retry", exact: true });
-      const retryId = () => suiteOffer()?.controls.find(({ label }) => label === "Retry")?.id ?? "";
+      const actionId = (name: "Retry" | "All" | "Unread") => suiteOffer()?.controls.find(({ label }) => label === name)?.id ?? "";
       const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+      const ben = page.getByRole("button", { name: "Ben Ortiz", exact: true });
       const failure = page.getByText("Couldn’t load conversations", { exact: true });
-      const readAgain = async () => {
-        await expect.element(retry).toBeEnabled();
-        await expect.poll(retryId).not.toBe("");
-        const handle = retryId();
+      const readFrom = async (name: Parameters<typeof actionId>[0]) => {
+        await expect.element(page.getByRole("button", { name, exact: true })).toBeEnabled();
+        await expect.poll(() => actionId(name)).not.toBe("");
+        const handle = actionId(name);
         const reading = Promise.withResolvers<void>();
         const finish = Promise.withResolvers<void>();
         messages.telephony.beforeThreadPage = () => { reading.resolve(); return finish.promise; };
@@ -6074,15 +6169,54 @@ describe("Browser hit-test", () => {
         await expect.element(failure).not.toBeInTheDocument();
       };
       await expect.element(failure).toBeVisible();
-      await readAgain();
+      expect(suiteOffer()?.controls.filter(({ role }) => role === "toggle")).toEqual([]);
+      await readFrom("Retry");
       await expect.element(maya).toBeVisible();
+      await expect.element(ben).toBeVisible();
+      messages.telephony.beforeThreadPage = unavailable;
+      const failedFilter = actionId("Unread");
+      expect(suiteBridge()?.perform(failedFilter)).toBe("pending");
+      await expect.element(failure).toBeVisible();
+      await expect.poll(() => suiteBridge()?.status(failedFilter), { timeout: 6_000 }).toBe("uncertain");
+      expect(suiteOffer()?.controls.filter(({ role }) => role === "toggle")).toEqual([]);
+      await readFrom("Retry");
+      await expect.element(maya).toBeVisible();
+      await expect.element(ben).not.toBeInTheDocument();
+      await actThin("All");
+      await expect.element(ben).toBeVisible();
       await actThin("Search messages");
       const query = page.getByRole("searchbox", { name: "Search conversations", exact: true });
+      // spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+      const openSearch = page.getByRole("button", { name: "Search messages", exact: true });
+      const closeId = () => suiteOffer()?.controls.find(({ label }) => label === "Close search")?.id ?? "";
+      await expect.element(query).toHaveValue("");
+      let extraReads = 0;
+      messages.telephony.beforeThreadPage = () => { extraReads += 1; return undefined; };
+      const closed = await actThin("Close search");
+      await expect.element(query).not.toBeInTheDocument();
+      expect(suiteOffer()?.layer).toBe("messages-list");
+      await expect.element(ben).toBeVisible();
+      await openSearch.click();
+      await expect.element(query).toHaveValue("");
+      expect(suiteBridge()?.perform(closed)).toBe("refused");
+      const abandoned = closeId();
+      expect(abandoned).not.toBe("");
+      await page.getByRole("button", { name: "Back to messages", exact: true }).click();
+      await openSearch.click();
+      await expect.element(query).toHaveValue("");
+      expect(suiteBridge()?.perform(abandoned)).toBe("refused");
+      await later(alpha, typingPause);
+      expect(extraReads).toBe(0);
+      const beforeTyping = closeId();
+      expect(beforeTyping).not.toBe("");
       messages.telephony.beforeThreadPage = unavailable;
       await query.fill("prior private query");
+      expect(suiteBridge()?.perform(beforeTyping)).toBe("refused");
+      await expect.element(query).toHaveValue("prior private query");
       await later(alpha, typingPause);
       await expect.element(failure).toBeVisible();
-      const stale = retryId();
+      expect(closeId()).toBe("");
+      const stale = actionId("Retry");
       expect(stale).not.toBe("");
       await query.fill("five");
       await later(alpha, typingPause);
@@ -6092,10 +6226,28 @@ describe("Browser hit-test", () => {
       const search = suiteOffer();
       expect(search?.layer).toBe("messages-search");
       expect(JSON.stringify(search)).not.toMatch(/five|Maya|prior private query/u);
-      await readAgain();
+      await readFrom("Retry");
       expect(query.element()).toBe(field);
       await expect.element(query).toHaveValue("five");
       await expect.element(maya).toBeVisible();
+      await expect.element(ben).toBeVisible();
+      const oldFilter = actionId("Unread");
+      expect(oldFilter).not.toBe("");
+      await query.fill("another private query");
+      await later(alpha, typingPause);
+      await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+      await query.fill("five");
+      await later(alpha, typingPause);
+      await expect.element(ben).toBeVisible();
+      expect(suiteBridge()?.perform(oldFilter)).toBe("refused");
+      await readFrom("Unread");
+      await expect.element(maya).toBeVisible();
+      await expect.element(ben).not.toBeInTheDocument();
+      expect(JSON.stringify(suiteBridge()?.read())).not.toMatch(/five|Maya|Ben|415555|another private query/u);
+      await readFrom("All");
+      await expect.element(ben).toBeVisible();
+      expect(query.element()).toBe(field);
+      await expect.element(query).toHaveValue("five");
       expect([JSON.stringify(messages.telephony.texts), messages.telephony.sent]).toEqual([unchangedMessages, []]);
     } finally {
       delete messages.telephony.beforeThreadPage;
@@ -6388,6 +6540,10 @@ describe("Browser hit-test", () => {
     await later(alpha, typingPause);
     await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
     expect(JSON.stringify(suiteOffer())).not.toContain("unmatched private query");
+    await actThin("Unread");
+    await expect.element(query).toHaveValue("unmatched private query");
+    await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+    await actThin("All");
     const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
     await expect.element(clearSearch).toBeVisible();
     const clearId = () => suiteOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
@@ -7848,8 +8004,38 @@ describe("Browser hit-test", () => {
     expect(suiteOffer()).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([{ role: "button", label: "Steps", id: expect.any(String) as unknown }]) as unknown });
     expect(JSON.stringify(suiteOffer())).not.toMatch(/Head north|Turn left|Private lookout|43\.73/u);
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
-    await expect.element(page.getByRole("button", { name: "Back to place", exact: true })).toBeEnabled();
+    // spec/app/maps/index.md, "Story: Navigate"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const staleSteps = suiteOffer()?.controls.find(({ label }) => label === "Steps")?.id;
+    expect(staleSteps).toBeDefined();
+    const startNavigation = directions.getByRole("button", { name: "Start", exact: true });
+    await startNavigation.click();
+    const end = page.getByRole("button", { name: "End navigation", exact: true });
+    await expect.element(end).toBeEnabled();
+    expect(suiteBridge()?.perform(staleSteps ?? "")).toBe("refused");
+    const onlyGuidance = (layer: "maps-guidance" | "maps-arrived") => expect.poll(() => suiteBridge()?.read()).toEqual({
+      offer: { protocol: "ai.alphacompute.screen.v1", view: "maps", layer, revision: expect.any(Number) as unknown, controls: [] },
+    });
+    await onlyGuidance("maps-guidance");
+    await expect.poll(() => maps.maps.guidance.session).toBeDefined();
+    await end.click();
+    await expect.poll(() => maps.maps.guidance.session).toBeUndefined();
+    await expect.poll(() => suiteOffer()?.layer).toBe("maps-directions");
+    // spec/app/maps/index.md, "A fix goes to whoever holds the location"
+    await expect.poll(() => maps.maps.watches.size).toBe(0);
     const backToPlace = () => suiteOffer()?.controls.find(({ label }) => label === "Back to place")?.id;
+    await expect.poll(backToPlace).toBeDefined();
+    const previousBack = backToPlace() ?? "";
+    expect(previousBack).not.toBe("");
+    await startNavigation.click();
+    await expect.poll(() => maps.maps.guidance.session).toBeDefined();
+    await expect.poll(() => maps.maps.watches.size).toBe(1);
+    movePhone(maps.maps, destination.latitude, destination.longitude, 8, maps.now);
+    await expect.poll(() => [maps.maps.guidance.session, maps.maps.watches.size]).toEqual([undefined, 0]);
+    expect(suiteBridge()?.perform(previousBack)).toBe("refused");
+    await onlyGuidance("maps-arrived");
+    await end.click();
+    await expect.poll(() => suiteOffer()?.layer).toBe("maps-directions");
+    await expect.element(page.getByRole("button", { name: "Back to place", exact: true })).toBeEnabled();
     await expect.poll(backToPlace).toBeDefined();
     const backId = backToPlace() ?? "";
     await expectPlaceToSettle(backId);
@@ -8067,6 +8253,29 @@ describe("Browser hit-test", () => {
     await actThin("Back");
     expect(suiteOffer()?.layer).toBe("maps-browse");
     await expect.element(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
+    const browseField = mapsSearch.element();
+    const staleSearch = suiteOffer()?.controls.find(({ label }) => label === "Search Maps")?.id;
+    expect(staleSearch).toBeDefined();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.element(searchSheet).toBeVisible();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.element(searchSheet).not.toBeInTheDocument();
+    expect(suiteBridge()?.perform(staleSearch ?? "", "stale")).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("");
+    const previous = requests().length;
+    await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-browse", role: "searchbox" });
+    expect(mapsSearch.element()).toBe(browseField);
+    expect(suiteOffer()?.layer).toBe("maps-search");
+    await later(mapsView.alpha, 400);
+    await expect.element(searchSheet.getByRole("button", { name: renamed.name, exact: true })).toBeVisible();
+    expect(requests().slice(previous)).toMatchObject([{ body: { query: "harbour" } }]);
+    expect(JSON.stringify(suiteBridge()?.read())).not.toMatch(privateMapDetails);
+    await mapsView.alpha.back();
+    await expect.element(searchSheet).not.toBeInTheDocument();
+    await expect.element(mapsSearch).toHaveValue("");
+    await fillThin({ label: "Search Maps", value: "43.73, 7.42", layer: "maps-browse", role: "searchbox" });
+    await later(mapsView.alpha, 400);
+    expect(requests()).toHaveLength(previous + 1);
     await mapsView.close();
   }, 30_000);
 
@@ -8083,8 +8292,8 @@ describe("Browser hit-test", () => {
       await locationDisclosure.click();
     }
     expect(suiteOffer()?.controls.some(({ label }) => label === "Sign in" || label === "My location")).toBe(false);
-    await actThin("Search");
     const { mapsSearch, kinds } = mapSearchControls();
+    await fillThin({ label: "Search Maps", value: "offline query", layer: "maps-browse", role: "searchbox" });
     await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
     await actThin("Clear search");
     await expect.element(mapsSearch).toHaveValue("");
@@ -8228,7 +8437,8 @@ describe("Browser hit-test", () => {
       const activity = mapActivity();
       const applied = (step: string): unknown => expect.objectContaining({ outcome: "applied", operationId: `launcher-${step}` });
       const creditsReceipts = [applied("map-credits-close"), applied("map-credits-open")];
-      const resultReceipts = [...creditsReceipts, applied("map-current-result")];
+      const searchReceipts = [...creditsReceipts, applied("map-fill")];
+      const resultReceipts = [...searchReceipts, applied("map-current-result")];
       await request("launcher-map-credits-close");
       await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", layer: "maps-credits", text: "Map credits",
         controls: [{ role: "button", label: "Map credits" }] } });
@@ -8263,10 +8473,17 @@ describe("Browser hit-test", () => {
       // spec/app/maps/index.md, "A result opens its place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
       await credits.click();
       await expect.element(panel).not.toBeInTheDocument();
-      await page.getByRole("button", { name: "Search", exact: true }).click();
       const { mapsSearch, searchSheet } = mapSearchControls();
-      await mapsSearch.fill("harbour");
-      await userEvent.keyboard("{Enter}");
+      await ask.getByRole("button", { name: "Open conversation" }).click();
+      world.ask.nextReplyChunks = ["Searching the map."];
+      world.ask.nextActions = proposeDirect(world, review, "launcher-map-fill", { type: "screen_fill", label: "Search Maps", value: "harbour" });
+      await composer.fill("Fill Search Maps with harbour");
+      await ask.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toEqual(searchReceipts);
+      await expect.element(mapsSearch).toHaveValue("harbour");
+      await userEvent.keyboard("{Escape}");
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+      await later(alpha, 400);
       const row = searchSheet.getByRole("button", { name: gallery.name, exact: true });
       await expect.element(row).toBeVisible();
       const mounted = row.element();
@@ -8946,14 +9163,30 @@ describe("Browser hit-test", () => {
     let prompts = 0;
     world.camera.microphone = "prompt";
     world.camera.microphonePrompt = () => { prompts += 1; return reply.promise; };
+    world.camera.startGate = Promise.reject(new Error("The camera is busy"));
+    void world.camera.startGate.catch(() => undefined);
     const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
     const cameraRuntime = camera.runtime(alpha);
+    // spec/app/camera/index.md, "A preview that failed to start can be started again"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const notice = (layer: "camera-failed" | "camera-mic-off") => expect.poll(() => suiteBridge()?.read()).toEqual({
+      offer: { protocol: "ai.alphacompute.screen.v1", view: "camera", layer, revision: expect.any(Number) as unknown, controls: [] },
+    });
+    const failed = page.getByRole("alert", { name: "Can’t start camera", exact: true });
+    await expect.element(failed).toBeVisible();
+    await notice("camera-failed");
+    world.camera.startGate = Promise.resolve();
+    await failed.getByRole("button", { name: "Retry", exact: true }).click();
     await until(alpha, cameraRuntime, Camera, (state) => state.phase === "Ready");
     const before = await cameraRuntime.runPromise(Camera.use((machine) => machine.get()));
     const video = page.getByRole("radio", { name: "Video mode", exact: true });
     const alert = page.getByRole("alert", { name: "Mic off", exact: true });
+    const focus = () => suiteOffer()?.controls.find(({ label }) => label === "Focus at center")?.id;
+    await expect.poll(focus).toBeDefined();
+    const staleFocus = focus() ?? "";
     await video.click();
     await expect.element(alert).toBeVisible();
+    expect(suiteBridge()?.perform(staleFocus)).toBe("refused");
+    await notice("camera-mic-off");
     await alert.getByRole("button", { name: "Allow", exact: true }).click();
     await expect.poll(() => prompts).toBe(1);
     await expect.element(alert).toBeVisible();
@@ -11479,7 +11712,8 @@ describe("Browser hit-test", () => {
     expect([world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.approvals, world.calendar.writes]).toEqual([0, 0, [], []]);
   }, 30_000);
 
-  it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
     const { world: scene } = await setupCalendarScene();
     const world = { ...scene, signedIn: false };
     const { agent } = services(world);
@@ -11491,22 +11725,46 @@ describe("Browser hit-test", () => {
     await actThin("New event");
     const draft = page.getByRole("group", { name: "Calendar draft", exact: true });
     await draft.getByRole("button", { name: "Reminders", exact: true }).click();
-    const privateTitle = "Private Calendar reminder draft";
-    const title = draft.getByRole("textbox", { name: "Title", exact: true });
-    await title.fill(privateTitle);
+    const fields = [
+      { label: "Title", value: "Private Calendar reminder draft" },
+      { label: "Calendar date", value: "2026-11-26", invalid: "2026-02-30" },
+      { label: "Reminder time", value: "15:45", invalid: "24:60" },
+      { label: "Notes", value: "Bring the blue notebook" },
+    ];
+    await draft.getByRole("textbox", { name: "Title", exact: true }).fill("Owner draft");
+    for (const { label, value, invalid } of fields) {
+      const field = draft.getByLabelText(label, { exact: true });
+      field.element().scrollIntoView({ block: "nearest", behavior: "instant" });
+      await actThin(label, value);
+      if (invalid) {
+        const id = suiteOffer()?.controls.find((control) => control.label === label)?.id ?? "";
+        expect(id).not.toBe("");
+        expect(suiteBridge()?.perform(id, invalid)).toBe("refused");
+      }
+      await expect.element(field).toHaveValue(value);
+    }
+    await page.viewport(390, 1080);
     const discard = draft.getByRole("button", { name: "Discard calendar draft", exact: true });
     const dialog = page.getByRole("alertdialog", { name: "Discard calendar draft?", exact: true });
     await expect.element(discard).toBeEnabled();
     const sameDraft = draft.element();
+    const controls = fields.map(({ label }) => ({ role: "field", label, id: expect.any(String) as unknown }));
+    const before = suiteOffer();
+    expect(before).toMatchObject({ view: "calendar", layer: "calendar-new-reminder" });
+    expect(before?.controls).toEqual(controls);
+    const staleTitle = before?.controls.find(({ label }) => label === "Title")?.id ?? "";
+    expect(staleTitle).not.toBe("");
     await discard.click();
     const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
     await expect.element(cancel).toBeEnabled();
+    expect(suiteBridge()?.perform(staleTitle, "Stale replacement")).toBe("refused");
     const offer = suiteOffer();
     expect(offer).toMatchObject({ view: "calendar", layer: "calendar-reminder-discard", controls: [
       { role: "button", label: "Cancel", id: expect.any(String) as unknown },
     ] });
-    expect(JSON.stringify(offer)).not.toContain(privateTitle);
+    for (const { value } of fields) expect(JSON.stringify(offer)).not.toContain(value);
     const stale = offer?.controls[0]?.id ?? "";
+    expect(stale).not.toBe("");
     await cancel.click();
     await expect.element(dialog).not.toBeInTheDocument();
     await discard.click();
@@ -11515,8 +11773,16 @@ describe("Browser hit-test", () => {
     await actThin("Cancel");
     await expect.element(dialog).not.toBeInTheDocument();
     expect(draft.element()).toBe(sameDraft);
-    await expect.element(title).toHaveValue(privateTitle);
-    expect(suiteOffer()).toMatchObject({ view: "calendar", layer: "calendar-reminder-draft", controls: [] });
+    const restored = suiteBridge()?.read();
+    expect(restored?.offer).toMatchObject({ view: "calendar", layer: "calendar-new-reminder" });
+    expect(restored?.offer?.controls).toEqual(controls);
+    expect(restored?.reviewOffer).toBeUndefined();
+    const oldIds = new Set(before?.controls.map(({ id }) => id));
+    expect(restored?.offer?.controls.some(({ id }) => oldIds.has(id))).toBe(false);
+    for (const { label, value } of fields) {
+      await expect.element(draft.getByLabelText(label, { exact: true })).toHaveValue(value);
+      expect(JSON.stringify(restored)).not.toContain(value);
+    }
     expect([world.reminders.items, writes, world.calendar.phoneSaves, world.calendar.writes]).toEqual([[], [], 0, []]);
   }, 30_000);
 

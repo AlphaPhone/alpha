@@ -80,6 +80,7 @@ export interface AskScene {
   nextSteps?: readonly (readonly ShownStep[])[];
   /** The agent is older than any direct-request mode: a turn that states one is refused whole, as eliza's agent refuses an invalid voice view context. */
   knowsNoActionMode?: boolean;
+  beforeModeRefusal?: Promise<void>;
   /** The fake native store, which survives disposal of the WebView runtime. */
   readonly drafts: Map<string, string>;
   beforeDraftExchange?: () => Promise<void>;
@@ -369,7 +370,9 @@ export function askRoutes(scene: AskScene): Route[] {
         scene.metadata?.push(body.metadata);
         scene.spokenFiles?.push({ channel: body.channelType, images: body.images });
         if (body.text !== body.text.trim()) return Response.json({ error: "invalid_message" }, { status: 400 });
-        if (scene.knowsNoActionMode === true && JSON.stringify(body.metadata ?? {}).includes('"agentActionMode"')) return Response.json({ error: "VOICE_UI_CONTEXT_INVALID" }, { status: 400 });
+        if (scene.knowsNoActionMode === true && JSON.stringify(body.metadata ?? {}).includes('"agentActionMode"')) {
+          return Promise.resolve(scene.beforeModeRefusal).then(() => Response.json({ error: "VOICE_UI_CONTEXT_INVALID" }, { status: 400 }));
+        }
         if (found[2] === undefined && body.clientMessageId !== undefined && scene.nextLost === body.clientMessageId) {
           scene.nextLost = undefined;
           return Promise.reject(new TypeError("Failed to fetch"));

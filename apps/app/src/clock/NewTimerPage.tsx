@@ -3,11 +3,11 @@
 import { Button, Input, Label, Screen } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ChevronLeft, Minus, Plus } from "lucide-react";
-import { use, useRef, useState } from "react";
+import { type MouseEvent, use, useRef, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
-import { bindScreenControlVisit } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, recordScreenFieldEdit } from "../assistant/screen-dom.ts";
 import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
@@ -46,6 +46,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
   const bindDraft = (element: HTMLElement | null) => {
     if (element) return bindScreenControlVisit(element, saving ? false : draft);
   };
+  const bindField = standalone || saving ? bindDraft : undefined;
   const bindBack = (button: HTMLButtonElement | null) => {
     if (!standalone) return bindDraft(button);
     if (!button || saving) return;
@@ -111,7 +112,11 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
               "aria-label": `${delta > 0 ? "Increase" : "Decrease"} ${field.key}`,
               "data-alpha-suite-control": timerLayer,
               disabled: saving || next < 0 || next > field.max,
-              onClick: () => edit(field.key, String(next)),
+              onClick: ({ currentTarget }: MouseEvent<HTMLButtonElement>) => {
+                const input = currentTarget.parentElement?.querySelector<HTMLInputElement>(`#${id}`);
+                if (!standalone && input) recordScreenFieldEdit(input);
+                edit(field.key, String(next));
+              },
               ref: bindStep(id, value, String(next)),
             };
           };
@@ -123,7 +128,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
               </Button>
               <Input
                 id={id}
-                ref={standalone ? bindDraft : undefined}
+                ref={bindField}
                 aria-label={field.label}
                 data-alpha-suite-control=""
                 inputMode="numeric"
@@ -138,7 +143,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
           );
         })}
       </div>
-      <Input id="timer-label" ref={standalone ? bindDraft : undefined} aria-label="Timer label" data-alpha-suite-control="" placeholder="Label" maxLength={120} value={label} onChange={(e) => edit("label", e.target.value)} />
+      <Input id="timer-label" ref={bindField} aria-label="Timer label" data-alpha-suite-control="" placeholder="Label" maxLength={120} value={label} onChange={(e) => edit("label", e.target.value)} />
     </Screen>
   );
 }

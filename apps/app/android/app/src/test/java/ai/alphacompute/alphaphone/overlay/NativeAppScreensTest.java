@@ -485,6 +485,17 @@ public final class NativeAppScreensTest {
             assertEquals(shown.title(), screen(opened).getString("text"));
             assertEquals(shown.menu() ? shown.title() + " is open." : AlphaNativeScreen.MENU_UNAVAILABLE, opened.summary(openMenu, view));
         }
+        for (String layer : List.of("workflows-automation-actions", "workflows-automation-edit", "workflows-automation-detail")) {
+            var activity = new ComponentName("ai.alphacompute.workflows", AlphaSuitePolicy.SUITE_ACTIVITY);
+            var extras = new Bundle();
+            extras.putString(SuiteScreenObservation.OFFER, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"%s","revision":6,"controls":[]}
+                """.formatted(layer));
+            var carrier = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
+            var opened = AlphaNativeScreen.Offer.parse(activity, List.of(carrier), 6);
+            assertEquals(layer.endsWith("-actions") ? "More automation actions is open." : AlphaNativeScreen.MENU_UNAVAILABLE,
+                opened.summary(openMenu, "Workflows"));
+        }
         var attachments = parse("messages", "messages-attachments", button("Close attachments"));
         assertEquals("Attachments", screen(attachments).getString("text"));
         assertEquals(AlphaNativeScreen.MENU_UNAVAILABLE, attachments.summary(openMenu, "Messages"));

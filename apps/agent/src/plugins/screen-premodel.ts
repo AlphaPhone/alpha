@@ -981,6 +981,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["maps", new Map([
     ["maps-search", "Map search"],
     ["maps-credits", "Map credits"],
+    ["maps-guidance", "Navigation"],
     ["maps-place", "Place details"],
     ["maps-share", "Share"],
     ["maps-place-name", "Rename place"],
@@ -1070,6 +1071,10 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["workflows", new Map([
     ["workflows-automation-draft", "New automation"],
+    ["workflows-automation-review", "Review automation"],
+    ["workflows-automation-edit", "Edit prompt"],
+    ["workflows-automation-detail", "Agent automation"],
+    ["workflows-automation-actions", "More automation actions"],
     ["workflows-actions", "Workflow actions"],
     ["workflows-rename-draft", "Rename workflow"],
     ["workflows-rename-edited", "Rename workflow"],
@@ -1107,6 +1112,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-month", "Month picker"],
     ["calendar-reminder", "Reminder"],
     ["calendar-search", "Search events"],
+    ["calendar-new-reminder", "Calendar reminder draft"],
     ["calendar-reminder-draft", "Calendar reminder draft"],
     ["calendar-reminder-discard", "Discard calendar draft?"],
   ])],
@@ -1299,6 +1305,8 @@ function nativeSectionButton({ view, layer, tab }: ScreenDescription, { role, la
 
 const screenNotices: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
   ["calendar", new Map([["calendar-event-changed", "Event changed"]])],
+  ["camera", new Map([["camera-failed", "Can’t start camera"], ["camera-mic-off", "Mic off"]])],
+  ["maps", new Map([["maps-arrived", "Arrived"]])],
   ["inbox", new Map([
     ["inbox-copy-saving", "Saving to Gmail"],
     ["inbox-copy-saved", "Saved to Gmail"],
@@ -1334,7 +1342,7 @@ function screenTitles(screen: ScreenDescription) {
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
   "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions",
-  "Alarm options", "City options", "Clock options", "Sort and filter", "Event actions", "Mail folders", "Workflow actions",
+  "Alarm options", "City options", "Clock options", "Sort and filter", "Event actions", "Mail folders", "Workflow actions", "More automation actions",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {
@@ -1346,6 +1354,9 @@ function publicControlState(screen: ScreenDescription, panel: string | undefined
   if (screen.view === "reminders" && screen.layer === "reminders-list" && panel === "Reminders"
     && !disabled && (label === "Today" || label === "Tomorrow")) return value;
   if (disabled || consequence !== undefined) return undefined;
+  if (screen.view === "messages" && (label === "All" || label === "Unread")
+    && ((screen.layer === "messages-list" && panel === "Messages")
+      || (screen.layer === "messages-search" && panel === "Search conversations"))) return value;
   if (screen.view === "clock" && ((screen.layer === "clock-new-alarm" && panel === "New alarm")
     || (screen.layer === "clock-edit-alarm" && panel === "Edit alarm")) && nativeAlarmSwitch.test(label)) return value;
   return panel === "Clock alarms" && screen.layer === "workflows-clock-alarms" && clockRepeatDay.test(label) ? value : undefined;

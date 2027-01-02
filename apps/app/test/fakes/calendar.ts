@@ -80,6 +80,8 @@ export interface CalendarScene {
   /** While set, each `inspectDeletion` call waits for its release, kept here in the order the calls came. */
   holdInspectDeletion?: boolean;
   readonly heldInspectDeletion: Array<() => void>;
+  holdAgentSource?: boolean;
+  readonly heldAgentSources: Array<() => void>;
   approvalsAnswered?: number;
   /** Every write the agent took, as `<method> <id>`, and the idempotency keys it took them under. */
   readonly writes: string[];
@@ -157,7 +159,7 @@ export function calendarScene(): CalendarScene {
     calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], phoneSaves: 0, granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
     creations: new Map(), heldCreationReceipts: [], acknowledgedCreations: new Set(), lost: false, lostWithoutInsert: false, refusesCreate: false, acknowledgeFails: false, handedOff: 0, handoffs: [],
     reviewed: [], review: "applied",
-    control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [], heldInspectDeletion: [],
+    control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [], heldInspectDeletion: [], heldAgentSources: [],
   };
 }
 
@@ -577,7 +579,8 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return Promise.resolve({ status: "applied", result: { version: 1, kind: op.type, sourceId: target.sourceId, eventId: target.eventId, revision: target.revision, ...read } });
     },
     cancelAgent: () => Promise.resolve({ status: "cancelled" }),
-    prepareAgentSource: () => Promise.resolve(scene.granted ? { status: "ready", sourceId: idOf("local"), sourceRevision: "0".repeat(64) } : { status: "permission-required" }),
+    prepareAgentSource: () => Promise.resolve(heldWhile(scene.holdAgentSource, scene.heldAgentSources,
+      () => scene.granted ? { status: "ready", sourceId: idOf("local"), sourceRevision: "0".repeat(64) } : { status: "permission-required" })),
     requestWorkflowReadAccess() {
       scene.asked += 1;
       return Promise.resolve({ status: reads() ? "granted" : "denied" });

@@ -315,7 +315,7 @@ final class AlphaNativeScreen {
             }
             if (layers.containsKey(layer)) {
                 switch (layer) {
-                    case "photos-all", "photos-videos", "photos-albums", "photos-album",
+                    case "photos-all", "photos-videos", "photos-albums", "photos-album", "inbox-list", "inbox-search",
                         CONTACTS_LIST, CONTACTS_FAVORITES, "files-library", "files-filter", "files-selection",
                         "calendar-day", "calendar-agenda", "calendar-search", WORKFLOWS_LIST,
                         NATIVE_PHONE_CONTACTS, NATIVE_PHONE_RECENTS, NATIVE_MESSAGES_LIST,
@@ -885,6 +885,11 @@ final class AlphaNativeScreen {
             && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
     }
 
+    // spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"
+    private static boolean opensNativeEmail(App app, String layer, Control control) {
+        return NATIVE_INBOX.equals(app.activity()) && SuiteScreenObservation.isInboxEmailPosition(layer, control.role(), control.label());
+    }
+
     private static boolean requiresNativeReview(App app, String layer, Control control) {
         if (NATIVE_NOTES.equals(app.activity().getPackageName())) {
             return NATIVE_NOTES_FOLDER.equals(layer) || (NATIVE_NOTE_OPTIONS.equals(layer) && NOTE_PIN_ACTIONS.contains(control))
@@ -906,7 +911,8 @@ final class AlphaNativeScreen {
         }
         if (NATIVE_SLACK.equals(app.activity())) return SLACK_MESSAGE.equals(control);
         if (NATIVE_INBOX.equals(app.activity())) {
-            return INBOX_COMPOSE.equals(layer) || "Restore to Inbox".equals(control.label()) || "Undo".equals(control.label());
+            return INBOX_COMPOSE.equals(layer) || opensNativeEmail(app, layer, control)
+                || "Restore to Inbox".equals(control.label()) || "Undo".equals(control.label());
         }
         if (NATIVE_WORKFLOWS.equals(app.activity())) {
             return WORKFLOWS_EDITOR.equals(layer) && !"Review workflow".equals(control.label());
@@ -984,7 +990,7 @@ final class AlphaNativeScreen {
             NATIVE_NOTES_OPTIONS, NATIVE_NOTE_OPTIONS, "notes-options", "notes-editor-actions", "notes-detail-actions",
             "photos-tools", "photos-albums-tools", "photos-album-tools", "photos-selection-tools", "photos-viewer-actions",
             REMINDERS_FILTERS, "reminders-sort-filter", "slack-menu", "slack-options", "slack-conversation-options",
-            "telegram-menu", "telegram-options", "telegram-chat-options", "workflows-actions");
+            "telegram-menu", "telegram-options", "telegram-chat-options", "workflows-actions", "workflows-automation-actions");
 
         String text() {
             return title == null ? labels : title;
@@ -1233,8 +1239,9 @@ final class AlphaNativeScreen {
                 String state = toggle && "toggle-on".equals(role) ? "on"
                     : toggle && "toggle-off".equals(role) ? "off" : null;
                 if (quickDay && (state == null || ("on".equals(state) && !selectedGroups.add(REMINDER_QUICK_DAYS)))) return null;
-                Control control = Control.parse(state == null ? role : "button", label);
-                if (control == null || !seen.add(control)) return null;
+                boolean reviewedRow = AlphaIpcContract.REVIEWED_ROW_ROLE.equals(role);
+                Control control = Control.parse(state != null || reviewedRow ? "button" : role, label);
+                if (control == null || reviewedRow != opensNativeEmail(app, place, control) || !seen.add(control)) return null;
                 if (app == BROWSER && "browser-page".equals(place) &&
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
                     continue;
@@ -1259,7 +1266,7 @@ final class AlphaNativeScreen {
                     }
                 }
                 var recent = RecentPosition.parse(app, place, control);
-                boolean position = calendarDate || recent != null || opensNativeContactPosition(app, place, control)
+                boolean position = reviewedRow || calendarDate || recent != null || opensNativeContactPosition(app, place, control)
                     || targetsNativeRow(app, place, control);
                 if (position && BROWSER_ACTIVITY.equals(activity) && ++browserTargets >= AlphaIpcContract.MAX_RETAINED_BROWSER_PAGES) return null;
                 if (NATIVE_FILES.equals(activity) && ("files-library".equals(place) || "files-filter".equals(place))
@@ -1557,7 +1564,7 @@ final class AlphaNativeScreen {
                 return NATIVE_CAMERA.equals(app.activity()) || NATIVE_PHOTOS.equals(app.activity())
                     || (NATIVE_NOTES.equals(owner) && NOTE_PIN_ACTIONS.contains(control))
                     || (NATIVE_MAPS.equals(app.activity()) && MAPS_RECENTER.equals(control))
-                    || (NATIVE_INBOX.equals(app.activity()) && !INBOX_COMPOSE.equals(layer))
+                    || (NATIVE_INBOX.equals(app.activity()) && !INBOX_COMPOSE.equals(layer) && !opensNativeEmail(app, layer, control))
                     || (NATIVE_FILES.equals(app.activity()) && FILES_HANDOFF_REVIEWS.containsKey(control))
                     ? "outward" : "destructive";
             }

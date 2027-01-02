@@ -1,5 +1,6 @@
-import { type ComponentProps, type ReactNode, useId } from "react";
+import { type ComponentProps, type ReactNode, use, useId } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
+import { LayerCompanionContext } from "../../lib/layers.tsx";
 import { Banner } from "../Banner.tsx";
 import { Button } from "../Button.tsx";
 import { Input } from "../Input.tsx";
@@ -115,14 +116,19 @@ export function AttachMediaSheet({
 }: AttachMediaSheetProps) {
   const captionId = useId();
   const captionMaxLength = staged?.captionMaxLength ?? 1024;
-  const closing = !staged && !error && !context && screen !== "withheld" ? thinClose : undefined;
+  const companion = use(LayerCompanionContext);
+  const picking = !staged && !error && !context;
+  const withheld = screen === "withheld" || (menuRole && !picking);
+  const closing = picking && !withheld ? thinClose : undefined;
+  const menuDialog = menuRole && !withheld && !closing && companion !== undefined;
   const itemRole = menuRole ? "menuitem" : undefined;
   const { className: bodyClassName, ...restBodyProps } = bodyProps ?? {};
 
   const actionsContent = (
     <div
       role={menuRole ? "menu" : undefined}
-      data-alpha-menu-actions={menuRole && closing ? "" : undefined}
+      data-alpha-menu-actions={menuDialog || (menuRole && closing) ? "" : undefined}
+      data-screen-observe-only={menuRole && sheetDataAttr === "messages" ? "" : undefined}
       aria-label={menuRole ? (menuLabel ?? title) : undefined}
       className="flex flex-col gap-2.5"
     >
@@ -152,13 +158,15 @@ export function AttachMediaSheet({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
-        data-screen-withheld={screen === "withheld" ? "" : undefined}
+        data-screen-withheld={withheld ? "" : undefined}
+        data-alpha-menu-dialog={menuDialog ? sheetDataAttr : undefined}
+        withAskAlpha={menuDialog}
         data-alpha-suite-layer={closing?.layer}
         closeButtonProps={closing?.button}
         title={title}
         description={description}
         closeLabel={closeLabel}
-        className="bottom-0"
+        className={menuDialog ? undefined : "bottom-0"}
         onEscapeKeyDown={onEscapeKeyDown}
         onCloseAutoFocus={onCloseAutoFocus}
         actions={staged === undefined ? undefined : (

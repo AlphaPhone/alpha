@@ -73,6 +73,7 @@ class BrowserScreenFrame internal constructor(
 internal class BrowserScreenFrames(
     private val visibleRows: (BrowserSheet) -> Set<String> = { emptySet() },
     private val retainedPage: (BrowserTab) -> RetainedPage? = { null },
+    private val onCoverageChanged: (Boolean) -> Unit = {},
 ) {
     private val mounted = MutableStateFlow<BrowserScreenFrame?>(null)
     private var renderedState: BrowserUiState? = null
@@ -144,8 +145,10 @@ internal class BrowserScreenFrames(
     }
 
     fun coverChanged(token: Any, mounted: Boolean) {
+        val covered = covers.isNotEmpty()
         if (mounted) covers.add(token) else covers.remove(token)
         updateFrame()
+        if (covered != covers.isNotEmpty()) onCoverageChanged(covers.isNotEmpty())
     }
 
     fun current(frame: BrowserScreenFrame): Boolean = mounted.value === frame &&

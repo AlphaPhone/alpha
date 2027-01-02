@@ -26,7 +26,7 @@ import { From } from "../src/runtime/index.vibe";
 import { signalAvatarSrc } from "../src/signal/helpers.ts";
 import { SignalDesk } from "../src/signal/desk.vibe";
 import { SIGNAL_MAX_ATTACHMENT_BYTES } from "../src/signal/helpers.ts";
-import { button, choose, closeAll, drawn, fill, goHome, input, later, only, openOver, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, input, later, only, openOver, press, pressOnTop, screenReceipt, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { type Route, answering, readJsonBody } from "./fakes/routes.ts";
 import { scene, services } from "./fakes/scene.ts";
@@ -1050,13 +1050,8 @@ async function observeSignal(alpha: Awaited<ReturnType<typeof openSignalApp>>["a
     const { context, observing } = asking.runSync(conversation.get());
     return screenShown("signal", context.revision, context.sensitive, observing, false, words);
   };
-  const perform = async (operation: ScreenOperation, visit: ReturnType<typeof screenVisit>, reviewed = false) => {
-    const run = () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), reviewed, visit));
-    let receipt: ReturnType<typeof run> | undefined;
-    await drawn(() => { receipt = run(); });
-    await later(alpha, 150);
-    return receipt;
-  };
+  const perform = (operation: ScreenOperation, visit: ReturnType<typeof screenVisit>, reviewed = false) =>
+    screenReceipt(alpha, () => asking.runPromise(screenAction(operation, () => Promise.resolve(true), reviewed, visit)));
   const capture = (words: string) => screenVisit(shown(words), words);
   return {
     shown,

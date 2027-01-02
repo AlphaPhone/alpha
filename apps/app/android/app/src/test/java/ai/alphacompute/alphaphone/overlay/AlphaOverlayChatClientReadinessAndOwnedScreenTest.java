@@ -252,11 +252,25 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
-    // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
-    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    @Test
-    public void captureUnderlyingScreenWithSeeScreenOffDropsActiveContext() throws Exception {
-        Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
+    private record BrowserArticle(Object active, String snapshotJson, AlphaOverlayChatClient.NotesReader offer) {}
+
+    static Object browserContext(String route, String snapshotJson, boolean sensitive, long updatedAt, long expiresAt) throws Exception {
+        return ReflectionHelpers.callConstructor(
+            Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext"),
+            ReflectionHelpers.ClassParameter.from(String.class, AlphaIpcContract.NATIVE_BROWSER_PACKAGE),
+            ReflectionHelpers.ClassParameter.from(String.class, "browser"),
+            ReflectionHelpers.ClassParameter.from(String.class, route),
+            ReflectionHelpers.ClassParameter.from(String.class, snapshotJson),
+            ReflectionHelpers.ClassParameter.from(boolean.class, sensitive),
+            ReflectionHelpers.ClassParameter.from(long.class, updatedAt),
+            ReflectionHelpers.ClassParameter.from(long.class, expiresAt)
+        );
+    }
+
+    private BrowserArticle browserArticle() throws Exception {
+        var users = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
         String snapshotJson = new JSONObject()
             .put("screen", "page").put("focusedEntityId", "tab-1")
             .put("summary", "Example Article")
@@ -270,20 +284,28 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 .put("text", "Private article body"))
             .toString();
         long now = System.currentTimeMillis();
-        Object active = ReflectionHelpers.callConstructor(
-            recordClass,
-            ReflectionHelpers.ClassParameter.from(String.class, "ai.alphacompute.native.browser"),
-            ReflectionHelpers.ClassParameter.from(String.class, "browser"),
-            ReflectionHelpers.ClassParameter.from(String.class, "/browser/tab/1"),
-            ReflectionHelpers.ClassParameter.from(String.class, snapshotJson),
-            ReflectionHelpers.ClassParameter.from(boolean.class, false),
-            ReflectionHelpers.ClassParameter.from(long.class, now),
-            ReflectionHelpers.ClassParameter.from(long.class, now + 60_000L)
-        );
+        Object active = browserContext("/browser/tab/1", snapshotJson, false, now, now + 60_000L);
+        var metadata = new JSONObject("""
+            {"observation":{"view":"browser","revision":91,"sensitive":false},
+             "screen":{"view":"browser","layer":"browser-page","revision":91,
+                       "controls":[{"role":"button","label":"Edit address"}]}}
+            """);
+        return new BrowserArticle(active, snapshotJson, (current, reply) ->
+            reply.accept(new AlphaNativeScreen.Description(metadata, "Browser", current)));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void captureUnderlyingScreenWithSeeScreenOffDropsActiveContext() throws Exception {
+        var article = browserArticle();
+        var active = article.active();
+        var snapshotJson = article.snapshotJson();
         Object previous = ReflectionHelpers.getStaticField(AlphaContextRegistryService.class, "currentContext");
         ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", active);
         RecordingListener listener = new RecordingListener();
-        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+        var owner = new AlphaAgentService.Session(1L, "owner");
+        try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, () -> owner)) {
             AlphaOverlayChatClient.ScreenSnapshot hidden = client.captureUnderlyingScreen(false);
             assertEquals("", hidden.packageName);
             assertEquals("", hidden.summary);
@@ -302,17 +324,14 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             var channel = newTestChannel("Article summary", requests);
             assertTrue(channel.open(1L, "browser-token", Path.of("/tmp/browser.sock")));
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
-            var metadata = new JSONObject().put("screen", new JSONObject().put("view", "browser")
-                .put("layer", "browser-page").put("controls", new JSONArray().put(
-                    new JSONObject().put("role", "button").put("label", "Edit address"))));
-            AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
-                new AlphaNativeScreen.Description(metadata, "Browser", current));
+            var offer = article.offer();
             var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
                 turn -> turn.end(AlphaCoreScreenTurn.End.FAILED, ""), () -> null);
             client.sendPrompt("Summarize this page", shared, true, false, offer, access, () -> true, null);
             assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("Article summary"), listener.replies);
             assertEquals("Fresh article body", requests.get(0).getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
+            assertEquals("browser-page", requests.get(0).getJSONObject("metadata").getJSONObject("screen").getString("layer"));
 
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
             var stopped = new CountDownLatch(1);
@@ -371,6 +390,140 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertTrue(listener.errors.isEmpty());
         } finally {
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
+        }
+    }
+
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+    @Test
+    public void ordinaryBrowserChatsCarryTheFreshPageAlongsideControlsAndChosenImages() throws Exception {
+        var article = browserArticle();
+        var owner = new AlphaAgentService.Session(1L, "owner");
+        var listener = new RecordingListener();
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Article answer", requests);
+        assertTrue(channel.open(1L, "browser", Path.of("/tmp/browser-chat.sock")));
+        Object previous = ReflectionHelpers.getStaticField(AlphaContextRegistryService.class, "currentContext");
+        ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", article.active());
+        try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, () -> owner)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
+            client.toggleSpeakerMuted();
+            var shared = client.captureUnderlyingScreen(true);
+            var readings = new AtomicInteger();
+            client.setPageReaderForTest(source -> AlphaOverlayChatClient.mergeFreshBrowserPage(source,
+                article.snapshotJson().replace("Private article body", "Fresh paragraph " + readings.incrementAndGet())));
+            var image = new AlphaOverlayAttachments.AttachmentItem("chosen", "screenshot.jpg", "image/jpeg", "YWJj", true);
+            var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                turn -> { throw new AssertionError("Browser controls stay local"); }, () -> null);
+            record Chat(String prompt, boolean spoken, boolean attachment, boolean controls) {}
+            for (var chat : List.of(new Chat("Is it worth the trip?", false, false, true),
+                new Chat("Would you go in June?", true, false, true),
+                new Chat("Compare this page with my screenshot", false, true, true),
+                new Chat("What about July?", false, false, false))) {
+                int before = requests.size();
+                var done = new CountDownLatch(1);
+                listener.nextSettled.set(done);
+                client.sendPrompt(chat.prompt(), shared, true, chat.spoken(), chat.controls() ? article.offer() : null,
+                    chat.controls() ? access : null, chat.attachment() ? List.of(image) : List.of(), "", () -> true, null);
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertEquals(before + 1, requests.size());
+                var sent = requests.get(before);
+                assertEquals(chat.prompt(), sent.getString("text"));
+                assertFalse(sent.toString().contains("Private article body"));
+                assertEquals(chat.attachment(), sent.has("images"));
+                if (chat.attachment()) {
+                    assertEquals(1, sent.getJSONArray("images").length());
+                    assertEquals("YWJj", sent.getJSONArray("images").getJSONObject(0).getString("data"));
+                }
+                var context = sent.getJSONObject("metadata");
+                var page = context.getJSONObject("browserPage");
+                assertEquals("Fresh paragraph " + (before + 1), page.getString("text"));
+                var observation = context.getJSONObject("observation");
+                var selected = observation.getJSONObject("selectedObject");
+                assertEquals("tab-1", selected.getString("id"));
+                assertEquals("2", selected.getString("revision"));
+                assertEquals(chat.controls(), context.has("screen"));
+                if (chat.controls()) {
+                    assertEquals(91, observation.getInt("revision"));
+                    assertEquals(91, context.getJSONObject("screen").getInt("revision"));
+                    assertEquals("Edit address", context.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("label"));
+                }
+            }
+            assertTrue(listener.errors.isEmpty());
+        } finally {
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
+            channel.retire(1);
+        }
+    }
+
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+    @Test
+    public void aWithheldBrowserPageNeverTravelsWithAnOrdinaryChatOrItsAttachment() throws Exception {
+        var article = browserArticle();
+        var image = new AlphaOverlayAttachments.AttachmentItem("chosen", "screenshot.jpg", "image/jpeg", "YWJj", true);
+        var menu = new JSONObject("""
+            {"observation":{"view":"browser","revision":92,"sensitive":false},
+             "screen":{"view":"browser","layer":"browser-menu","revision":92,
+                       "controls":[{"role":"button","label":"Find in page"}]}}
+            """);
+        AlphaOverlayChatClient.NotesReader menuOffer = (current, reply) ->
+            reply.accept(new AlphaNativeScreen.Description(menu, "Browser menu", current));
+        for (String scenario : List.of("menu", "blocked", "unsupported", "withheld", "revoked", "owner")) {
+            var owner = new AtomicReference<>(new AlphaAgentService.Session(1L, "owner"));
+            var listener = new RecordingListener();
+            var requests = new CopyOnWriteArrayList<JSONObject>();
+            var channel = scenario.equals("unsupported")
+                ? newTestChannel("Chat", requests, null, null, new AgentStatus(200, "{}")) : newTestChannel("Chat", requests);
+            assertTrue(channel.open(1L, "browser", Path.of("/tmp/browser-no-page.sock")));
+            Object previous = ReflectionHelpers.getStaticField(AlphaContextRegistryService.class, "currentContext");
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", article.active());
+            try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, owner::get)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
+                var shared = client.captureUnderlyingScreen(true);
+                client.setPageReaderForTest(source -> switch (scenario) {
+                    case "withheld" -> null;
+                    case "revoked", "owner" -> AlphaOverlayChatClient.mergeFreshBrowserPage(source, article.snapshotJson());
+                    default -> throw new AssertionError("Read covered or disallowed page: " + scenario);
+                });
+                client.setAskBeforeActingSupplierForTest(() -> {
+                    if (scenario.equals("revoked")) ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", null);
+                    if (scenario.equals("owner")) owner.set(new AlphaAgentService.Session(1L, "other"));
+                    return true;
+                });
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("No remote actions"); }, () -> null,
+                    () -> scenario.equals("blocked") ? AlphaScreenContextActivity.Access.BLOCKED : AlphaScreenContextActivity.Access.GRANTED,
+                    "browser");
+                client.sendPrompt("Compare the prices", shared, true, false, scenario.equals("menu") ? menuOffer : article.offer(),
+                    access, List.of(image), "", () -> true, null);
+                assertTrue(scenario, listener.settled.await(5, TimeUnit.SECONDS));
+                if (scenario.equals("owner")) {
+                    assertTrue(requests.isEmpty());
+                    assertEquals(1, listener.errors.size());
+                    continue;
+                }
+                assertEquals(scenario, 1, requests.size());
+                var sent = requests.get(0);
+                assertEquals("Compare the prices", sent.getString("text"));
+                assertEquals("YWJj", sent.getJSONArray("images").getJSONObject(0).getString("data"));
+                var context = sent.getJSONObject("metadata");
+                assertFalse(scenario, context.has("browserPage"));
+                assertFalse(scenario, context.has("overlayContext"));
+                assertFalse(scenario, sent.toString().contains("Private article body"));
+                assertFalse(scenario, sent.toString().contains("example.com/article"));
+                switch (scenario) {
+                    case "menu" -> assertEquals("browser-menu", context.getJSONObject("screen").getString("layer"));
+                    case "withheld" -> {
+                        assertEquals("browser-page", context.getJSONObject("screen").getString("layer"));
+                        assertFalse(context.getJSONObject("observation").has("selectedObject"));
+                    }
+                    default -> assertFalse(scenario, context.has("screen"));
+                }
+            } finally {
+                ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
+                channel.retire(1);
+            }
         }
     }
 
@@ -1715,7 +1868,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         return newTestChannel(replyText, new ArrayList<>());
     }
 
-    private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests) {
+    static AgentChannel newTestChannel(String replyText, List<JSONObject> requests) {
         return newTestChannel(replyText, requests, null);
     }
 

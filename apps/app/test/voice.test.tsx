@@ -3833,6 +3833,25 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await speak("older-agent", "What time is it now?", 3, false);
     expect(world.ask.metadata.slice(posted).map((one) => (one as { voiceUi?: { agentActionMode?: string } } | undefined)?.voiceUi?.agentActionMode)).toEqual(["direct-files-only-v1", undefined]);
     expect(world.voice.spoken.filter((said) => said.text.includes("quarter past two"))).toHaveLength(2);
+
+    const refusal = Promise.withResolvers<void>();
+    world.ask.beforeModeRefusal = refusal.promise;
+    const before = world.ask.metadata.length;
+    const question = "Open result one in this list";
+    try {
+      speakUtterance(world, question);
+      await drawn(() => vi.waitFor(() => expect(world.ask.metadata).toHaveLength(before + 1)));
+      expect(world.ask.metadata.at(-1)).toMatchObject({ voiceUi: { agentActionMode: "direct-files-only-v1" } });
+      await press("Clear the filter");
+      await drawnUntil(alpha, files.runtime(alpha), Files, (state) => !state.search.searching);
+    } finally {
+      refusal.resolve();
+      delete world.ask.beforeModeRefusal;
+    }
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening" && s.mic === "On");
+    expect(world.ask.metadata).toHaveLength(before + 1);
+    expect(world.ask.said).not.toContain(question);
+    expect(review.receipts).toHaveLength(1);
     await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
@@ -3880,7 +3899,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     { text: "The shipment arrives on Wednesday", secret: false },
     { text: "Your verification code is 482913", secret: true },
   ])("attaches the open document's safe text to every spoken turn, whatever the words, and never its secret text ($secret)", async ({ text, secret }) => {
-    const world = { ...scene(), phone: true, signedIn: false };
+    const world = { ...scene(), phone: true, image: !secret, signedIn: false };
+    if (!secret) world.telephony.textReview = textReview(world.notes.owner, "document", { type: "files_open", shown: 1 });
     world.ask.metadata = [];
     world.ask.spokenFiles = [];
     world.files.texts["Documents/notes.txt"] = text;
@@ -3914,6 +3934,27 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.sent === 2 && state.phase === "Listening");
     expect(world.ask.spokenFiles?.at(-1)).toEqual(attached);
     expect(JSON.stringify(world.ask.metadata)).not.toContain(text);
+    if (!secret) {
+      const enrolling = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      Object.defineProperty(world.telephony, "contactStatusGate", {
+        configurable: true,
+        get() { enrolling.resolve(); return release.promise; },
+      });
+      const before = world.ask.spokenFiles.length;
+      try {
+        speakUtterance(world, "When is this shipment arriving?");
+        await drawn(() => enrolling.promise);
+        await press("Close");
+        await drawnUntil(alpha, storage, FilePreview, (state) => state.viewer === 0);
+      } finally {
+        delete world.telephony.contactStatusGate;
+        release.resolve();
+      }
+      await drawnUntil(alpha, area, Voice.Machine, (state) => state.sent === 3 && state.phase === "Listening" && state.mic === "On");
+      expect(world.ask.spokenFiles).toHaveLength(before);
+      expect(world.ask.metadata).toHaveLength(before);
+    }
     await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Idle");
   });
