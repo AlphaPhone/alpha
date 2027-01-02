@@ -748,7 +748,7 @@ public final class AlphaContextRegistryService extends Service {
 
     /** Signed visits manage the resting dock and prevent a duplicate editor. They grant no foreground observation. */
     private static boolean dockOnlyPackage(String owner) {
-        return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner)
+        return AlphaSuitePolicy.isStandaloneCamera(owner)
             || AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(owner)
             || AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(owner);
     }
@@ -763,7 +763,7 @@ public final class AlphaContextRegistryService extends Service {
     }
 
     public static boolean cameraOwnsRestingDock() {
-        return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(currentDockOwnerPackage());
+        return AlphaSuitePolicy.isStandaloneCamera(currentDockOwnerPackage());
     }
 
     /** Only a communications app can report an app bar for foreground view resolution. */

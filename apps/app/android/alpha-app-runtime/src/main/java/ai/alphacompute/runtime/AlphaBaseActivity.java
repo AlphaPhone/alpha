@@ -144,7 +144,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
-        if (AlphaSuitePolicy.defaults().ownsCommunicationsBar(getPackageName())) {
+        if (AlphaSuitePolicy.isStandaloneCamera(getPackageName())
+            || AlphaSuitePolicy.defaults().ownsCommunicationsBar(getPackageName())) {
             foregroundAppBar = new ForegroundAppBar(this);
         }
         registerPlugin(RemoteAgentPlugin.class);
