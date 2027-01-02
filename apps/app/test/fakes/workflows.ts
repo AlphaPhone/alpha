@@ -41,17 +41,6 @@ export function editableStatement(world: WorkflowsScene) {
   return spec;
 }
 
-/** The agent's manual and timed workflows, including Calendar when a device can read it. */
-const catalog = {
-  specVersion: 1, maximumSteps: 32, maximumSpecBytes: 65_536, catalogRevision: "fake-catalog-1", compilerRevision: "fake-compiler-1",
-  triggers: [{ kind: "manual", available: true }, { kind: "time", available: true }],
-  palette: [
-    { kind: "Read", operations: [{ id: "supplied_text", available: true }, { id: "calendar_range", available: true }] },
-    { kind: "If", operations: [{ id: "contains", available: true }] },
-    { kind: "Write", operations: [{ id: "compose_draft", available: true }, { id: "model_draft", available: true }] },
-  ],
-};
-
 async function digest(spec: unknown): Promise<string> {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(spec) ?? ""));
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -241,6 +230,7 @@ interface ScheduledTask {
 export interface WorkflowsScene {
   catalogGeneration?: 1;
   catalogManualOnly?: boolean;
+  catalogPhoneOutputs?: boolean;
   generatedDraft?: PhoneWorkflowSpec;
   readonly prompts: Map<string, Prompt>;
   readonly tasks: ScheduledTask[];
@@ -338,6 +328,22 @@ function review(world: WorkflowsScene) {
  * routes after it, such as Reminders'.
  */
 export function workflowRoutes(world: WorkflowsScene): Route[] {
+  const catalog = {
+    specVersion: 1, maximumSteps: 32, maximumSpecBytes: 65_536, catalogRevision: "fake-catalog-1", compilerRevision: "fake-compiler-1",
+    triggers: [{ kind: "manual", available: true }, { kind: "time", available: true }],
+    palette: [
+      { kind: "Read", operations: [{ id: "supplied_text", available: true }, { id: "calendar_range", available: true }] },
+      { kind: "If", operations: [{ id: "contains", available: true }] },
+      { kind: "Write", operations: [
+        { id: "compose_draft", available: true }, { id: "model_draft", available: true },
+        ...(world.catalogPhoneOutputs ? [{ id: "save_note", available: true }] : []),
+      ] },
+      ...(world.catalogPhoneOutputs ? [
+        { kind: "Notify", operations: [{ id: "app_notification", available: true, requiredDeviceProtocol: 2 }] },
+        { kind: "Speak", operations: [{ id: "read_aloud", available: true, requiredDeviceProtocol: 2 }] },
+      ] : []),
+    ],
+  };
   return [
     (request, url) => {
       if (request.method !== "GET") return;

@@ -1,6 +1,6 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Keep the draft on the phone"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, SELECTED_REMINDERS_WINDOW, type PhoneStep, type PhoneWorkflowCatalog, type PhoneWorkflowSaveExpectation, type PhoneWorkflowSpec, type PhoneWorkflowTrigger, type RemoteWorkflow, WorkflowHttpError, WorkflowTypedRejected, phoneStepUsesDevice, phoneWorkflowCivilMidnight, validatePhoneWorkflowSpec, workflowCalendarRangeFitsLocalDays, workflowSha, workflowUuid } from "@elizaos/plugin-workflow-client"
+import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, SELECTED_REMINDERS_WINDOW, type PhoneStep, type PhoneWorkflowCatalog, type PhoneWorkflowSaveExpectation, type PhoneWorkflowSpec, type PhoneWorkflowTrigger, type RemoteWorkflow, WorkflowHttpError, WorkflowTypedRejected, isPhoneWorkflowLocalDay, phoneStepUsesDevice, phoneWorkflowCivilMidnight, phoneWorkflowLocalDay, validatePhoneWorkflowSpec, workflowCalendarRangeFitsLocalDays, workflowSha, workflowUuid } from "@elizaos/plugin-workflow-client"
 import { projectNoteForModel } from "@elizaos/plugin-notes-client"
 import { MediaReview, type WorkflowPhone } from "../assistant/media-review.vibe"
 import { type Agent, NoteStore, PhoneCalendar, SystemSettings, importedSlot, forgetOwner, launchOwnerAt, launchOwnerOf, ownerAt, registered } from "../platform/index.vibe"
@@ -91,7 +91,7 @@ const words = Layer.sync(DraftWords, () => {
   }
 })
 
-const operations: Readonly<Record<PhoneStep["operation"], Operation>> = {
+export const operations: Readonly<Record<PhoneStep["operation"], Operation>> = {
   supplied_text: "SuppliedText", selected_notes: "SelectedNotes", selected_reminders: "SelectedReminders", calendar_range: "CalendarRange",
   contains: "Contains", compose_draft: "ComposeDraft", model_draft: "ModelDraft", save_note: "SaveNote",
   app_notification: "AppNotification", read_aloud: "ReadAloud",
@@ -860,6 +860,22 @@ export effect function renameDraft(name: string, current?: (state: Build.Builder
     && (!current || current(live, draft)) && box.replace(draft, { ...draft, name })))
 }
 
+function workflowMidnight(day: string, zone: string): string | undefined {
+  if (!isPhoneWorkflowLocalDay(day)) return undefined
+  const instant = phoneWorkflowCivilMidnight(day, zone)
+  return Number.isFinite(instant) && phoneWorkflowLocalDay(instant, zone) === day ? new Date(instant).toISOString() : undefined
+}
+
+function fixedDates(from: string, until: string, zone: string): { start: string; end: string } | undefined {
+  const start = workflowMidnight(from, zone)
+  const end = workflowMidnight(until, zone)
+  return start && end && workflowCalendarRangeFitsLocalDays(start, end, zone) ? { start, end } : undefined
+}
+
+export function acceptsWorkflowDates(from: string, until: string, zone: string): boolean {
+  return from && until ? fixedDates(from, until, zone) !== undefined : workflowMidnight(from || until, zone) !== undefined
+}
+
 export effect function appendDraft(op: DraftOperation, source: number, text: string, ending: string, selected: readonly string[], runDays?: number): boolean!!(DraftWords | Build.Machine) {
   const machine = try Build.Machine
   const state = try machine.get()
@@ -884,12 +900,9 @@ export effect function appendDraft(op: DraftOperation, source: number, text: str
       if (!state.catalog.runDay || !Number.isInteger(runDays) || runDays < 1 || runDays > 7) return false
       step = { id, kind: "Read", operation: op, range: { calendarIds: picked.map(({ id }) => id), days: runDays, timeZone: draft.zone, maximumEvents: 100 } }
     } else {
-      const before = phoneWorkflowCivilMidnight(text, draft.zone)
-      const after = phoneWorkflowCivilMidnight(ending, draft.zone)
-      if (!Number.isFinite(before) || !Number.isFinite(after)) return false
-      const [start, end] = [new Date(before).toISOString(), new Date(after).toISOString()]
-      if (!workflowCalendarRangeFitsLocalDays(start, end, draft.zone)) return false
-      step = { id, kind: "Read", operation: op, range: { calendarIds: picked.map(({ id }) => id), start, end, timeZone: draft.zone, maximumEvents: 100 } }
+      const dates = fixedDates(text, ending, draft.zone)
+      if (!dates) return false
+      step = { id, kind: "Read", operation: op, range: { calendarIds: picked.map(({ id }) => id), ...dates, timeZone: draft.zone, maximumEvents: 100 } }
     }
   } else {
     step = op === "supplied_text" ? { id, kind: "Read", operation: op, text }

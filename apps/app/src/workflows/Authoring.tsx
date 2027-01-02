@@ -15,10 +15,11 @@ import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vi
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
-import { bindScreenControlVisit, bindScreenFill, claimScreenPress, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { maxText, textLimit } from "../../gen/app__workflows__steps.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, prepareHtmlScreenFill, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { suiteScreenConfirmation, suiteScreenDestination, suiteScreenReview } from "../assistant/suite-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, editable, generatedDraftReview, removeDraftStep, renameDraft, resolveDraft, reviewedSchedule, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, acceptsWorkflowDates, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, editable, generatedDraftReview, operations, removeDraftStep, renameDraft, resolveDraft, reviewedSchedule, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
 import type { DefinitionWords } from "./lifecycle.vibe";
 import { weekdayNames, workflowTimeEdit } from "./when.ts";
 
@@ -45,7 +46,14 @@ const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
 const saveReviewLayer = "workflows-save-review";
 const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
-const launcherOperations = new Set<DraftOperation>([...defaultOperations, "calendar_range"]);
+const calendarOperations = new Set<DraftOperation>([...defaultOperations, "calendar_range"]);
+const stepFields: Partial<Record<DraftOperation, string>> = {
+  contains: "Text",
+  model_draft: "Instructions",
+  save_note: "Note title",
+  app_notification: "Notification title",
+};
+const calendarDays = /^[1-7]$/u;
 
 const draftScope = (state: Builder) => [state.owner, state.workflow, state.version, state.offer.ticket].join("/");
 const draftStamp = (state: Builder) => `${draftScope(state)}/${state.draft.base}/${state.draft.edits}`;
@@ -88,11 +96,16 @@ interface StepPicker {
   readonly held: PickerChoice | undefined;
 }
 
-function usePickerReadback(screen: StepScreen | undefined, revision: number, { permitsPicker, standalone }: {
-  permitsPicker: boolean; standalone: boolean;
+interface StepVisit {
+  readonly draft: string | undefined;
+  readonly revision: number;
+}
+
+function usePickerReadback(screen: StepScreen | undefined, visit: StepVisit, { nextVisit, permitsPicker, standalone }: {
+  nextVisit: StepVisit; permitsPicker: boolean; standalone: boolean;
 }) {
-  const draft = screen?.draft;
-  const pickerVisit = useMemo(() => draft === undefined ? undefined : { draft, revision }, [draft, revision]);
+  const { revision } = visit;
+  const pickerVisit = screen ? visit : undefined;
   const stepFormRef = useRef<HTMLFormElement>(null);
   const choiceShown = (picker: StepPicker, form: HTMLFormElement, button: HTMLButtonElement, label: string, edit: number, open: boolean) =>
     stepFormRef.current === form && picker.trigger.current === button && form.contains(button)
@@ -100,7 +113,7 @@ function usePickerReadback(screen: StepScreen | undefined, revision: number, { p
     && button.getAttribute("aria-expanded") === String(open) && button.textContent?.trim() === label;
   const pickerOpener = (picker: StepPicker, button: HTMLButtonElement) => {
     const { held } = picker;
-    if (!permitsPicker || !pickerVisit || !held) return undefined;
+    if (!pickerVisit || !held || (picker.layer === operationChoicesLayer && !permitsPicker)) return undefined;
     return () => {
       const form = stepFormRef.current;
       if (!form || !choiceShown(picker, form, button, held.label, revision, false)) return undefined;
@@ -136,8 +149,8 @@ function usePickerReadback(screen: StepScreen | undefined, revision: number, { p
       ref: (element: HTMLButtonElement | null) => {
         if (!element) return;
         if (!standalone) return bindScreenControlVisit(element, pickerVisit);
-        const visit = JSON.stringify([pickerVisit.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
-        return suiteScreenDestination(element, () => capture(element), visit, "local-draft");
+        const identity = JSON.stringify([pickerVisit.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
+        return suiteScreenDestination(element, () => capture(element), identity, "local-draft");
       },
       onClick: (event: MouseEvent<HTMLButtonElement>) => {
         const option = event.currentTarget;
@@ -152,7 +165,40 @@ function usePickerReadback(screen: StepScreen | undefined, revision: number, { p
       },
     };
   };
-  return { stepFormRef, choiceShown, pickerOpener, pickerOption };
+  const ownedPicker = (picker: StepPicker, change: (value: string) => void, {
+    active, offered, allowed,
+  }: { active: boolean; offered: boolean; allowed: (choice: PickerChoice) => boolean }) => {
+    const { trigger, held, layer } = picker;
+    const ref = (button: HTMLButtonElement | null) => {
+      if (!button || !active || !held || !pickerVisit) return;
+      trigger.current = button;
+      const unbind = bindScreenControlVisit(button, pickerVisit);
+      const release = offered ? bindScreenFill(button, (value) => {
+        const form = stepFormRef.current;
+        const choice = picker.choices.find((item) => item.label === value);
+        if (!form || !choice || !allowed(choice) || (layer === inputChoicesLayer && choice === held)
+          || !choiceShown(picker, form, button, held.label, revision, false)) return undefined;
+        const changed = choice !== held;
+        return {
+          nextVisit: changed ? nextVisit : pickerVisit,
+          apply: () => { if (changed) change(choice.value); },
+          waitForReadback: true,
+          confirmed: () => choiceShown(picker, form, button, choice.label, changed ? nextVisit.revision : revision, false),
+        };
+      }, pickerOpener(picker, button)) : undefined;
+      return () => {
+        release?.();
+        unbind();
+        if (trigger.current === button) trigger.current = null;
+      };
+    };
+    return {
+      trigger: { ref, "data-alpha-suite-control": offered ? "" : undefined, "data-screen-observe-only": offered ? undefined : "" },
+      layer: active ? layer : undefined,
+      option: (choice: PickerChoice) => pickerOption(picker, choice, active && allowed(choice)),
+    };
+  };
+  return { stepFormRef, ownedPicker };
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -181,12 +227,16 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const [rejected, setRejected] = useState(false);
   const [relative, setRelative] = useState(false);
   const [days, setDays] = useState("1");
-  const [revision, setRevision] = useState(0);
-  const permitsPicker = !standalone && !loading && !relative && days === "1";
-  const { stepFormRef, choiceShown, pickerOpener, pickerOption } = usePickerReadback(screen, revision, { permitsPicker, standalone });
+  const [visit, setVisit] = useState<StepVisit>({ draft: screen?.draft, revision: 0 });
+  const { revision } = visit;
+  const nextVisit = { draft: screen?.draft, revision: revision + 1 };
+  const revised = () => setVisit((current) => current === visit ? nextVisit : { draft: current.draft, revision: current.revision + 1 });
+  if (visit.draft !== screen?.draft) revised();
+  const permitsPicker = !loading && !relative && days === "1";
+  const { stepFormRef, ownedPicker } = usePickerReadback(screen, visit, { nextVisit, permitsPicker, standalone });
   const sourceTriggerRef = useRef<HTMLButtonElement>(null);
   const operationTriggerRef = useRef<HTMLButtonElement>(null);
-  const revised = () => setRevision((current) => current + 1);
+  const dateTriggerRef = useRef<HTMLButtonElement>(null);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
   const from = prior.find((step) => step.id === source) ?? prior.at(-1);
@@ -197,7 +247,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const calendar = selected === "calendar_range";
   const rows = calendar ? calendars : notes;
   const useRunDay = calendar && runDay && relative;
-  const dayCount = /^[1-7]$/.test(days) ? Number(days) : undefined;
+  const dayCount = calendarDays.test(days) ? Number(days) : undefined;
   const missing = resources ? choices.length === 0 || (calendar && (useRunDay ? dayCount === undefined : !text || !suffix || suffix <= text))
     : !asksForNoText && text.trim() === "" && selected !== "compose_draft";
   const submit = async () => {
@@ -212,18 +262,49 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     return added;
   };
   const suppliedText = selected === "supplied_text";
+  const stepField = stepFields[selected];
+  const dateReady = calendarAccess && calendars !== undefined && !loading && !failed;
+  const draftField = (ready: boolean, change: (value: string) => void, accepts?: (value: string) => boolean) => ({
+    "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"',
+    "data-quint": "screenStepAllowed",
+    "data-alpha-suite-control": screen && ready ? "" : undefined,
+    "data-screen-value-withheld": "",
+    "data-screen-fully-visible": "",
+    ref: (field: HTMLInputElement | HTMLTextAreaElement | null) => {
+      if (!field) return;
+      if (!screen || !ready) return bindScreenControlVisit(field, false);
+      const release = bindScreenControlVisit(field, visit);
+      if (standalone && field instanceof HTMLTextAreaElement) return release;
+      const unbind = bindScreenFill(field, (value) => {
+        const form = stepFormRef.current;
+        const current = (edit: number) => form !== null && form === stepFormRef.current && form.contains(field)
+          && form.dataset.alphaDraftRevision === String(edit) && screen.current();
+        if (!current(revision) || !prepareHtmlScreenFill(field, value) || (accepts && !accepts(value))) return undefined;
+        return {
+          nextVisit,
+          apply: () => { change(value); revised(); },
+          waitForReadback: true,
+          confirmed: () => current(nextVisit.revision) && field.value === value,
+        };
+      });
+      return () => { unbind(); release(); };
+    },
+  });
   const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
   const sourceChoices = first ? [] : prior.map(({ id }, index) => ({ value: String(id), label: `Step ${index + 1}` }));
   const sourceValue = String(from?.id ?? "");
-  const offersInput = compose !== undefined;
+  const offersInput = screen !== undefined && !first && from !== undefined;
   const offersSource = offersInput && sourceChoices.length > 1;
   const heldSource = sourceChoices.find(({ value }) => value === sourceValue);
   const operationChoices = options.map((value) => ({ value, label: titles[value] }));
   const sourcePicker = { layer: inputChoicesLayer, trigger: sourceTriggerRef, choices: sourceChoices, held: heldSource };
   const operationPicker = { layer: operationChoicesLayer, trigger: operationTriggerRef, choices: operationChoices,
     held: operationChoices.find(({ value }) => value === selected) };
+  const datePicker = { layer: "workflows-step-date-options", trigger: dateTriggerRef, choices: dateRanges, held: dateRanges[useRunDay ? 1 : 0] };
+  const offersDate = screen !== undefined && calendar && runDay && dateReady;
+  const chooseRange = (value: string) => { setRelative(value === "relative"); revised(); };
   const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
-  const stepOperations = permitsPicker ? launcherOperations : defaultOperations;
+  const stepOperations = permitsPicker ? calendarOperations : defaultOperations;
   const offersStep = screen !== undefined && stepOperations.has(selected)
     && options.some((item) => item !== selected && stepOperations.has(item))
     && text === "" && suffix === "" && choices.length === 0;
@@ -247,45 +328,6 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     const chosen = options.find((item) => item === value);
     if (chosen !== undefined && chosen !== selected) resetStep(chosen);
   };
-  const bindStep = (button: HTMLButtonElement | null) => {
-    if (!button || !screen || !offersStep) return;
-    operationTriggerRef.current = button;
-    const release = bindScreenFill(button, (value) => {
-      const form = stepFormRef.current;
-      const chosen = options.find((item) => stepOperations.has(item) && titles[item] === value);
-      if (chosen === undefined || !form || !choiceShown(operationPicker, form, button, titles[selected], revision, false)) return undefined;
-      return {
-        apply: () => chooseStep(chosen),
-        waitForReadback: true,
-        confirmed: () => choiceShown(operationPicker, form, button, value, revision + (chosen === selected ? 0 : 1), false),
-      };
-    }, pickerOpener(operationPicker, button));
-    return () => {
-      release();
-      if (operationTriggerRef.current === button) operationTriggerRef.current = null;
-    };
-  };
-  const bindSource = (button: HTMLButtonElement | null) => {
-    if (!button || !offersInput) return;
-    sourceTriggerRef.current = button;
-    const release = offersSource ? bindScreenFill(button, (value) => {
-      const form = stepFormRef.current;
-      const chosen = sourceChoices.find((choice) => choice.label === value);
-      if (!form || !heldSource || !chosen || chosen === heldSource || !choiceShown(sourcePicker, form, button, heldSource.label, revision, false)) return undefined;
-      return {
-        apply: () => chooseSource(chosen.value),
-        waitForReadback: true,
-        confirmed: () => choiceShown(sourcePicker, form, button, chosen.label, revision + 1, false),
-      };
-    }, pickerOpener(sourcePicker, button)) : undefined;
-    return () => {
-      release?.();
-      if (sourceTriggerRef.current === button) sourceTriggerRef.current = null;
-    };
-  };
-  const trigger = (ref: typeof bindStep, offered: boolean) => ({
-    ref, "data-alpha-suite-control": offered ? "" : undefined, "data-screen-observe-only": offered ? undefined : "",
-  });
   return (
     <form ref={stepFormRef} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
@@ -294,20 +336,15 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       <label className="grid gap-1 text-sm">Step
         <ChoiceSelect label="Step" value={selected} choices={operationChoices} onValueChange={chooseStep}
           data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-          owned={{
-            trigger: trigger(bindStep, offersStep),
-            layer: screen ? operationChoicesLayer : undefined,
-            option: (choice) => pickerOption(operationPicker, choice, offersStep && options.some((op) => op === choice.value && stepOperations.has(op))),
-          }} />
+          owned={ownedPicker(operationPicker, chooseStep, {
+            active: screen !== undefined, offered: offersStep,
+            allowed: (choice) => offersStep && options.some((op) => op === choice.value && stepOperations.has(op)),
+          })} />
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
         <ChoiceSelect label="Input from" value={sourceValue} choices={sourceChoices} onValueChange={chooseSource}
           data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-          owned={{
-            trigger: trigger(bindSource, offersSource),
-            layer: offersInput ? inputChoicesLayer : undefined,
-            option: (choice) => pickerOption(sourcePicker, choice, offersInput),
-          }} />
+          owned={ownedPicker(sourcePicker, chooseSource, { active: offersInput, offered: offersSource, allowed: () => true })} />
       </label>}
       {resources ? (
         <fieldset className="flex flex-col gap-2">
@@ -329,7 +366,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
                     aria-label={labelText}
                     checked={choices.includes(id)}
                     disabled={choices.length >= 16 && !choices.includes(id)}
-                    onCheckedChange={(checked) => setChoices(checked === true ? [...choices, id] : choices.filter((one) => one !== id))}
+                    onCheckedChange={(checked) => { setChoices(checked === true ? [...choices, id] : choices.filter((one) => one !== id)); revised(); }}
                   />
                   {labelText}
                 </label>
@@ -339,28 +376,34 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
           {calendar && rows && (
             <div className="grid grid-cols-2 gap-2">
               {runDay && <label className="col-span-2 grid gap-1 text-sm">Date range
-                <ChoiceSelect label="Date range" choices={dateRanges} value={useRunDay ? "relative" : "fixed"}
-                  onValueChange={(value) => setRelative(value === "relative")} />
+                <ChoiceSelect label="Date range" choices={dateRanges} value={datePicker.held.value} onValueChange={chooseRange}
+                  data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+                  owned={ownedPicker(datePicker, chooseRange, { active: offersDate, offered: offersDate, allowed: () => true })} />
               </label>}
               {useRunDay ? <label className="col-span-2 grid gap-1 text-sm">Days
-                <Input type="number" min={1} max={7} step={1} value={days} onChange={(event) => setDays(event.currentTarget.value)} />
+                <Input type="number" min={1} max={7} step={1} value={days} {...draftField(dateReady, setDays, (value) => calendarDays.test(value))}
+                  onChange={(event) => { setDays(event.currentTarget.value); revised(); }} />
               </label> : <>
-                <label className="grid gap-1 text-sm">From<Input type="date" value={text} onChange={(event) => setText(event.currentTarget.value)} /></label>
-                <label className="grid gap-1 text-sm">Until<Input type="date" value={suffix} onChange={(event) => setSuffix(event.currentTarget.value)} /></label>
+                <label className="grid gap-1 text-sm">From<Input type="date" value={text}
+                  {...draftField(dateReady, setText, (value) => value === "" || acceptsWorkflowDates(value, suffix, zone))}
+                  onChange={(event) => { setText(event.currentTarget.value); revised(); }} /></label>
+                <label className="grid gap-1 text-sm">Until<Input type="date" value={suffix}
+                  {...draftField(dateReady, setSuffix, (value) => value === "" || acceptsWorkflowDates(text, value, zone))}
+                  onChange={(event) => { setSuffix(event.currentTarget.value); revised(); }} /></label>
               </>}
               <p className="col-span-2 text-caption text-muted-foreground">Max 7 days · {zone}</p>
             </div>
           )}
         </fieldset>
       ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
-        : <label className="grid gap-1 text-sm">{selected === "compose_draft" ? "Prefix" : selected === "model_draft" ? "Instructions" : selected === "save_note" ? "Note title" : selected === "app_notification" ? "Notification title" : "Text"}
-          <Textarea data-alpha-suite-control={suppliedText || compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
-            value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000}
+        : <label className="grid gap-1 text-sm">{stepField ?? (suppliedText ? "Text" : "Prefix")}
+          <Textarea {...draftField(suppliedText || from !== undefined, setText)}
+            value={text} maxLength={textLimit(operations[selected])}
             onChange={(event) => { setText(event.currentTarget.value); revised(); }} />
         </label>}
       {selected === "compose_draft" && <label className="grid gap-1 text-sm">Suffix
-        <Input data-alpha-suite-control={compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
-          value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => { setSuffix(event.currentTarget.value); revised(); }} />
+        <Input {...draftField(compose !== undefined, setSuffix)}
+          value={suffix} maxLength={Math.max(0, maxText - text.length)} onChange={(event) => { setSuffix(event.currentTarget.value); revised(); }} />
       </label>}
       {rejected && <Alert variant="warn" role="status">{calendar
         ? "Pick calendars · max 7 days"

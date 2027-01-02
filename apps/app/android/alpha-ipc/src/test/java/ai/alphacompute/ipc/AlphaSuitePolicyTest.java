@@ -913,6 +913,26 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("workflows-step-draft", "workflows-add")));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("\"role\":\"field\"", "\"role\":\"button\"")));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("\"id\"", "\"value\"")));
+
+        String layer = "workflows-step-draft";
+        String paired = offered.replace("]}", ",{\"role\":\"button\",\"label\":\"Input from\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}]}");
+        Map.of("Input from", "Step 2", "Step", "Calendar", "Date range", "From the run day").forEach((label, value) -> {
+            String draft = paired.replace("Input from", label);
+            assertNotNull(SuiteScreenObservation.offer(workflows, draft));
+            assertNull(SuiteScreenObservation.offer(wrongCarrier, draft));
+            assertNull(SuiteScreenObservation.offer(notes, draft.replace("\"view\":\"workflows\"", "\"view\":\"notes\"")));
+            assertNull(SuiteScreenObservation.offer(workflows, draft.replace(layer, "workflows-add")));
+            assertNull(SuiteScreenObservation.offer(workflows, draft.replaceFirst(label, "Text")));
+            assertNull(SuiteScreenObservation.offer(workflows, draft.replaceFirst("\"id\"", "\"value\"")));
+            assertNull(SuiteScreenObservation.offer(workflows, draft.replace("b63c2", "b63c1")));
+            assertTrue(SuiteScreenObservation.acceptsInput(workflows, layer, "field", label, value));
+            assertFalse(SuiteScreenObservation.acceptsInput(wrongCarrier, layer, "field", label, value));
+            assertFalse(SuiteScreenObservation.acceptsInput(workflows, layer, "button", label, value));
+            assertFalse(SuiteScreenObservation.acceptsInput(workflows, layer, "field", label, value + " "));
+        });
+        assertFalse(SuiteScreenObservation.acceptsInput(workflows, layer, "field", "Step", "Save a note"));
+        assertFalse(SuiteScreenObservation.acceptsInput(workflows, layer, "field", "Input from", "Step 33"));
+        assertFalse(SuiteScreenObservation.acceptsInput(workflows, layer, "field", "Date range", "fixed"));
     }
 
     @Test public void admitsOnlyTheVisibleSignedWorkflowStepOrdinals() {
@@ -937,6 +957,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("Step 32", "Private title")));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("\"role\":\"option\"", "\"role\":\"button\"")));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("\"id\"", "\"value\"")));
+
+        String dates = offered.replace("workflows-step-input-options", "workflows-step-date-options")
+            .replace("Step 2", "Fixed dates").replace("Step 32", "From the run day");
+        var dateOffer = SuiteScreenObservation.offer(workflows, dates);
+        assertNotNull(dateOffer);
+        assertEquals("Date range", dateOffer.publicTitle());
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, dates));
+        assertNull(SuiteScreenObservation.offer(files, dates.replace("\"view\":\"workflows\"", "\"view\":\"files\"")));
+        assertNull(SuiteScreenObservation.offer(workflows, dates.replace("workflows-step-date-options", "workflows-step-draft")));
+        assertNull(SuiteScreenObservation.offer(workflows, dates.replace("Fixed dates", "Fixed Dates")));
+        assertNull(SuiteScreenObservation.offer(workflows, dates.replace("Fixed dates", "From the run day")));
+        assertNull(SuiteScreenObservation.offer(workflows, dates.replace("\"option\"", "\"button\"")));
+        assertNull(SuiteScreenObservation.offer(workflows, dates.replace("\"id\":", "\"disabled\":true,\"id\":")));
+        assertNull(SuiteScreenObservation.offer(workflows, dates.replace("\"id\"", "\"value\"")));
     }
 
     @Test public void readsSignedWorkflowStepChoicesAndRunsOnlyStagedDefaultChoices() {
@@ -958,6 +992,7 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(SuiteScreenObservation.offer(workflows, offered.replace(",\"id\":\"" + held + "\"", "")));
         assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("workflows-step-operation-options", "workflows-step-draft")));
+        assertNotNull(SuiteScreenObservation.offer(workflows, offered.replace("Compose text", "Calendar")));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("Compose text", "Save a note")));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("Compose text", "Private note")));
         assertNull(SuiteScreenObservation.offer(workflows, offered.replace("\"role\":\"option\"", "\"role\":\"button\"")));

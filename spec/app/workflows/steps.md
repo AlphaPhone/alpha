@@ -70,17 +70,29 @@ pure def readsEarlier(s: Step): bool =
 
 ### Each operation keeps its own limits
 
-Supplied text, a match, an instruction and a title are 1 to 4000
-characters; a prefix and a suffix together at most 4000. Up to 16 notes or
+Supplied text and instructions each take 1 to 4000 characters. Check for
+text takes 1 to 1000 characters. A note title takes 1 to 256 characters
+and a notification title 1 to 200. A prefix and a suffix together take
+at most 4000 characters. Up to 16 notes or
 calendars are chosen, at least one note; up to 50 reminders are read. A
 calendar range covers 1 to 7 days, from fixed dates or from the day the
 workflow runs. Reading aloud and composing take no text of their own
 beyond these.
 
 ```quint
+pure val maxMatch = 1000
+pure val maxNoteTitle = 256
+pure val maxNotificationTitle = 200
+
+pure def textLimit(op: Operation): int =
+  if (op == Contains) maxMatch
+  else if (op == SaveNote) maxNoteTitle
+  else if (op == AppNotification) maxNotificationTitle
+  else maxText
+
 pure def withinLimits(s: Step): bool =
   if (s.op == SuppliedText or s.op == Contains or s.op == ModelDraft or s.op == SaveNote or s.op == AppNotification)
-    1 <= s.text and s.text <= maxText and s.items == 0
+    1 <= s.text and s.text <= textLimit(s.op) and s.items == 0
   else if (s.op == ComposeDraft) 0 <= s.text and s.text <= maxText and s.items == 0
   else if (s.op == SelectedNotes) s.text == 0 and 1 <= s.items and s.items <= maxItems
   else if (s.op == SelectedReminders) s.text == 0 and 1 <= s.items and s.items <= maxReminders

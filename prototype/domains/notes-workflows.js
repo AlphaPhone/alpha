@@ -25,6 +25,13 @@ const STEP_OPS = [
   "Check for text", "Compose text", "Draft with Alpha",
   "Save a note", "Notify me", "Read aloud",
 ];
+const stepFields = new Map([
+  ["Check for text", { label: "Text", limit: 1000 }],
+  ["Draft with Alpha", { label: "Instructions", limit: 4000 }],
+  ["Save a note", { label: "Note title", limit: 256 }],
+  ["Notify me", { label: "Notification title", limit: 200 }],
+]);
+const rangeModes = ["Fixed dates", "From the run day"];
 
 let folderVisit = 0;
 function initialNotesState() {
@@ -1120,7 +1127,8 @@ function openBuilder(wf, item) {
   if (kept && kept.target?.id !== item?.id) {
     wf.builder = { blocked: true, target: item && { id: item.id } };
   } else {
-    wf.builder = kept || {
+    wf.builder = kept ? { ...kept, revision: ++workflowRevision } : {
+      revision: ++workflowRevision,
       target: item && { id: item.id, version: item.version },
       name: item?.name || "", steps: item?.steps.slice() || [], newOp: "Supplied text", newText: "",
       schedule: "Manual", time: "08:00", days: [], ...item?.timing,
@@ -1141,7 +1149,7 @@ function updateBuilder(S, changes) {
   const wf = S.wf;
   const b = wf.builder;
   if (wf.screen !== "Builder" || !b || b.blocked || builderProblem(S, b.target)) return;
-  wf.builder = { ...b, ...changes, discarding: false };
+  wf.builder = { ...b, ...changes, discarding: false, revision: ++workflowRevision };
   if (changes.steps && !READ_OPS.includes(b.newOp) && !changes.steps.includes(b.input ?? b.steps.at(-1))) {
     delete wf.builder.input;
     wf.builder.newText = "";
@@ -1152,7 +1160,16 @@ function updateBuilder(S, changes) {
 
 function builderInput(S, el) {
   const field = el.dataset.field;
-  if (["name", "newText", "time"].includes(field) && S.wf.builder?.[field] !== el.value) {
+  const b = S.wf.builder;
+  if (!b || (el.dataset.nativeVisit && el.dataset.nativeVisit !== String(b.revision))) return;
+  if (b.range && ["calendar", "from", "until", "count"].includes(field)) {
+    if (field !== "calendar" && !el.validity.valid) return;
+    if (field === "count" && el.value !== "" && !/^[1-7]$/.test(el.value)) return;
+    if ((field === "from" || field === "until") && el.value && !P.acceptWorkflowFill(workflowDateLabel, el.value)) return;
+    updateBuilder(S, { range: { ...b.range, [field]: el.value } });
+  } else if (["name", "newText", "time"].includes(field) && b[field] !== el.value) {
+    const spec = stepFields.get(b.newOp);
+    if (field === "newText" && spec && el.value.length > spec.limit) return;
     updateBuilder(S, { [field]: el.value });
   }
 }
@@ -1160,13 +1177,16 @@ function builderInput(S, el) {
 function builderChoices(b) {
   const options = b.steps.length ? STEP_OPS : READ_OPS;
   const editable = ["Supplied text", "Calendar", "Compose text"];
-  const allowed = !b.newText && editable.includes(b.newOp) ? editable : [];
+  const active = b.range && (b.range.calendar || b.range.from || b.range.until || b.range.mode !== rangeModes[0] || b.range.count !== "1");
+  const allowed = !active && !b.newText && editable.includes(b.newOp) ? editable : [];
   const fields = [{ id: "wf-bld-op", title: "Step", value: b.newOp, options, allowed }];
-  if (!READ_OPS.includes(b.newOp)) {
+  if (b.range) {
+    fields.push({ id: "wf-bld-range", title: "Date range", value: b.range.mode, options: rangeModes, allowed: rangeModes });
+  } else if (!READ_OPS.includes(b.newOp)) {
     const sources = b.steps.map((_, index) => `Step ${index + 1}`);
     fields.push({
       id: "wf-bld-source", title: "Input from", value: sources[b.steps.indexOf(b.input)] ?? sources.at(-1),
-      options: sources, allowed: b.newOp === "Compose text" ? sources : [],
+      options: sources, allowed: sources,
     });
   }
   return fields;
@@ -1180,8 +1200,10 @@ function chooseBuilderOption(S, el) {
   const choice = field?.options.find(label => label.toLowerCase() === el.value.trim().toLowerCase());
   if (!choice || (!wf.builderPicker && !field.allowed.includes(choice))) return;
   wf.builderPicker = null;
-  if (choice !== field.value) updateBuilder(S, field.id === "wf-bld-op"
-    ? { newOp: choice, input: undefined, newText: "" } : { input: b.steps[field.options.indexOf(choice)] });
+  if (choice === field.value) return;
+  if (field.id === "wf-bld-range") updateBuilder(S, { range: { ...b.range, mode: choice } });
+  else if (field.id === "wf-bld-op") updateBuilder(S, { newOp: choice, input: undefined, newText: "", range: undefined });
+  else updateBuilder(S, { input: b.steps[field.options.indexOf(choice)] });
 }
 
 function renderBuilderChoice({ id, title, value, allowed }, picker) {
@@ -1207,6 +1229,53 @@ function renderBuilderPicker({ id, title, value, options, allowed }) {
       })).join("")}
     </div>`,
   });
+}
+
+function stepDetail(S, b) {
+  if (b.newOp === "Calendar") {
+    const r = b.range;
+    if (!r || S.cal.accessDenied || S.cal.loadFailed || !S.cal.calendars.some(c => c.id === r.calendar)) return;
+    if (r.mode === rangeModes[1]) return /^[1-7]$/.test(r.count) ? `${r.count} ${r.count === "1" ? "day" : "days"} from run day` : undefined;
+    const days = (Date.parse(r.until) - Date.parse(r.from)) / 86400000;
+    return days >= 1 && days <= 7 ? `${r.from} – ${r.until}` : undefined;
+  }
+  const field = stepFields.get(b.newOp);
+  if (field && (!b.steps.length || !b.newText.trim() || b.newText.length > field.limit)) return;
+  return b.newText.trim() || `Run ${b.newOp}`;
+}
+
+function renderStepInput(S, b) {
+  const attrs = label => `aria-label="${label}" data-native-control="${label}" data-native-visit="${b.revision}" data-input="wf-bld"
+    data-story="${esc(screenStep["data-story"])}" data-quint="${screenStep["data-quint"]}"`;
+  const field = stepFields.get(b.newOp);
+  if (field) return `<label class="prod-field-group"><span class="prod-field-label">${field.label}</span>
+    <textarea class="field" rows="2" maxlength="${field.limit}" ${attrs(field.label)} data-field="newText"
+      data-proto-id="wf-bld-step-text">\n${esc(b.newText)}</textarea></label>`;
+  if (b.newOp !== "Calendar") return `<input class="field" placeholder="Step details or prompt" value="${esc(b.newText)}" data-input="wf-bld" data-field="newText" data-enter="wf-bld-add-step" data-proto-id="wf-bld-step-text" aria-label="Step details">`;
+  if (S.cal.accessDenied || S.cal.loadFailed) return ui.alert({ variant: "warn", text: "Calendars unavailable", id: "wf-bld-unavailable" });
+  const r = b.range;
+  if (!r) return ui.button({ label: "Show calendars", act: "wf-bld-calendars", variant: "secondary", id: "wf-bld-calendars",
+    attrs: { "data-screen-observe-only": true } });
+  const date = (label, key, other) => {
+    const start = key === "from";
+    const min = Date.parse(start ? "0001-01-01" : "0001-01-02");
+    const max = Date.parse(start ? "9999-12-30" : "9999-12-31");
+    const bound = (fallback, offset) => new Date(other
+      ? Math.max(min, Math.min(max, Date.parse(other) + offset * 86400000)) : fallback).toISOString().slice(0, 10);
+    const limits = `min="${bound(min, start ? -7 : 1)}" max="${bound(max, start ? -1 : 7)}"`;
+    return `<div class="prod-row"><label class="prod-field-group"><span class="prod-field-label">${label}</span>
+      <input class="field" type="date" ${limits} ${attrs(label)} data-field="${key}" value="${esc(r[key])}" data-proto-id="wf-bld-${key}"></label>
+      ${r[key] ? ui.iconBtn({ icon: "x", ariaLabel: "Clear " + label, act: "wf-bld-clear", id: "wf-bld-clear-" + key,
+        attrs: { ...screenStep, ...ui.native("Clear " + label, true), "data-field": key, "data-native-visit": b.revision } }) : ""}</div>`;
+  };
+  return `<label class="prod-field-group"><span class="prod-field-label">Calendar</span>
+    <select class="field" data-input="wf-bld" data-field="calendar" data-screen-withheld data-proto-id="wf-bld-calendar">
+      <option value="">Choose calendar</option>
+      ${S.cal.calendars.map(c => `<option value="${esc(c.id)}"${c.id === r.calendar ? " selected" : ""}>${esc(c.name)}</option>`).join("")}
+    </select></label>
+    ${r.mode === rangeModes[1] ? `<label class="prod-field-group"><span class="prod-field-label">Days</span>
+      <input class="field" type="number" min="1" max="7" step="1" ${attrs("Days")} data-field="count" value="${esc(r.count)}" data-proto-id="wf-bld-count"></label>`
+    : date("From", "from", r.until) + date("Until", "until", r.from)}`;
 }
 
 function canReviewBuilder(S, b) {
@@ -1253,7 +1322,7 @@ function renderWorkflowBuilder(S) {
               <span class="wf-step-num">${idx + 1}</span>
               <div>
                 <div style="font-size:var(--text-sm);font-weight:var(--weight-semibold)">${esc(st.op)}</div>
-                <div class="prod-meta">${esc(st.detail)}</div>
+                <div class="prod-meta" data-screen-withheld>${esc(st.detail)}</div>
               </div>
             </div>`).join("")}
           </div>
@@ -1263,8 +1332,8 @@ function renderWorkflowBuilder(S) {
           <div class="prod-field-group">
             ${choices.map(field => renderBuilderChoice(field, wf.builderPicker)).join("")}
           </div>
-          <input class="field" placeholder="Step details or prompt" value="${esc(b.newText)}" data-input="wf-bld" data-field="newText" data-enter="wf-bld-add-step" data-proto-id="wf-bld-step-text" aria-label="Step details">
-          ${ui.button({ label: "Add step", size: "sm", variant: "secondary", icon: "plus", act: "wf-bld-add-step", disabled: b.steps.length >= 32, id: "wf-bld-add-step-btn" })}
+          ${renderStepInput(S, b)}
+          ${ui.button({ label: "Add step", size: "sm", variant: "secondary", icon: "plus", act: "wf-bld-add-step", disabled: b.steps.length >= 32 || !stepDetail(S, b), id: "wf-bld-add-step-btn" })}
         </div>
 
         <div class="prod-field-group">
@@ -1465,7 +1534,7 @@ function renderWorkflowDetail(S, item) {
               <span class="wf-step-num">${i + 1}</span>
               <div>
                 <div style="font-size:var(--text-sm);font-weight:var(--weight-semibold)">${esc(s.op)}</div>
-                <div class="prod-meta">${esc(s.detail)}</div>
+                <div class="prod-meta" data-screen-withheld>${esc(s.detail)}</div>
               </div>
             </div>`).join("")}
           </div>
@@ -2436,13 +2505,27 @@ P.registerDomain("notes-workflows", {
       wf.keptDraft = null;
       leaveBuilder(wf);
     },
+    "wf-bld-calendars": (S) => {
+      const b = S.wf.builder;
+      if (b?.newOp === "Calendar" && !b.range && !S.cal.accessDenied && !S.cal.loadFailed) {
+        updateBuilder(S, { range: { mode: rangeModes[0], count: "1", from: "", until: "", calendar: "" } });
+      }
+    },
+    "wf-bld-clear": (S, el) => {
+      const b = S.wf.builder;
+      const key = el.dataset.field;
+      if (b?.range?.mode === rangeModes[0] && el.dataset.nativeVisit === String(b.revision) && ["from", "until"].includes(key)) {
+        updateBuilder(S, { range: { ...b.range, [key]: "" } });
+      }
+    },
     "wf-bld-add-step": (S) => {
       const b = S.wf.builder;
       if (!b?.steps || b.steps.length >= 32 || !STEP_OPS.includes(b.newOp)) return;
-      const [, input] = builderChoices(b);
-      const detail = b.newText.trim() || `Run ${b.newOp}`;
+      const detail = stepDetail(S, b);
+      if (!detail) return;
+      const input = builderChoices(b).find(field => field.id === "wf-bld-source");
       const step = { op: b.newOp, detail: input ? `${input.value} · ${detail}` : detail };
-      updateBuilder(S, { steps: [...b.steps, step], newText: "" });
+      updateBuilder(S, { steps: [...b.steps, step], newText: "", range: undefined });
     },
     "wf-bld-rm-step": (S) => {
       if (S.wf.builder?.steps?.length) updateBuilder(S, { steps: S.wf.builder.steps.slice(0, -1) });

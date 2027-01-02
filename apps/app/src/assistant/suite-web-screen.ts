@@ -1,12 +1,12 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
-import { choiceOptionReadback, closedChoice } from "@repo/ui";
+import { choiceOptionReadback } from "@repo/ui";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
 import { onImageCheck } from "../shell/index.vibe";
-import { bindScreenControlVisit, bindScreenFill, cameraSettingOf, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, sameScreenRoot, scanPageMoveOf, screenControlVisit, screenFieldEdit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, cameraSettingOf, closedScreenChoice, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, sameScreenRoot, scanPageMoveOf, screenControlVisit, screenFieldEdit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -32,14 +32,14 @@ type Destination = {
   readonly alternateLayer?: string;
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
-  | { readonly kind: "openChoice"; readonly choice: NonNullable<ReturnType<typeof closedChoice>> }
+  | { readonly kind: "openChoice"; readonly choice: NonNullable<ReturnType<typeof closedScreenChoice>> }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object; readonly edit: symbol } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation }
   | { readonly kind: "cameraCapture"; readonly binding: CameraCaptureBinding }
   | { readonly kind: "cameraReturn"; readonly binding: CameraReturnBinding };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
-type SuiteControl = SeenControl & { readonly choice?: ReturnType<typeof closedChoice> };
+type SuiteControl = SeenControl & { readonly choice?: ReturnType<typeof closedScreenChoice> };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SuiteControl[] };
 type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root" | "panel"> };
 type Readback = {
@@ -288,11 +288,13 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
     const share = visible.findIndex(({ control }) => control.label === "Share");
     if (share >= 0) visible.splice(share, 1);
   }
-  const controls = layer !== "clock-alarm-draft" || seen.partial ? visible : visible.flatMap((field): SuiteControl[] => {
+  const stepDraft = layer === "workflows-step-draft";
+  const controls = (layer !== "clock-alarm-draft" && !stepDraft) || seen.partial ? visible : visible.flatMap((field): SuiteControl[] => {
     const { control, element } = field;
     if (control.role !== "field" || control.disabled || control.consequence !== undefined || field.sharedLabel !== undefined
       || screenObserveOnly(element) || screenControlVisit(element) === false) return [field];
-    const choice = closedChoice(element);
+    if (stepDraft && control.label !== "Step" && control.label !== "Input from" && control.label !== "Date range") return [field];
+    const choice = closedScreenChoice(element);
     if (!choice || seen.controls.some((other) => other !== field && (other.sharedLabel ?? other.control.label) === control.label)) return [field];
     return [field, { ...field, choice, control: { role: "button", label: control.label } }];
   });

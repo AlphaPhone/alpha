@@ -2221,8 +2221,12 @@ describe("Browser hit-test", () => {
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"
   it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Keep the draft on the phone")', async () => {
     await page.viewport(390, 844);
-    const world = { ...scene(), phone: true };
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.textReview = textReview(world.notes.owner, "workflow-titles", { type: "screen_fill", label: "Note title", value: "Private note" });
+    world.telephony.textReview.acceptsWorkflowRegistration = true;
+    world.calendar.granted = true;
     world.workflows.catalogGeneration = 1;
+    world.workflows.catalogPhoneOutputs = true;
     const mutations: string[] = [];
     const workflowRequests: string[] = [];
     const savedRequests: unknown[] = [];
@@ -2562,8 +2566,86 @@ describe("Browser hit-test", () => {
     await expect.element(step).toHaveTextContent("Supplied text");
     step.element().scrollIntoView({ block: "center" });
     const beforeCompose = [...workflowRequests];
-    await step.click();
     const stepOptions = page.getByRole("listbox", { name: "Step", exact: true });
+    const accessRequests = world.calendar.asked;
+    await actThin("Step");
+    await expect.element(stepOptions).toBeVisible();
+    await actThin("Calendar");
+    await expect.element(step).toHaveTextContent("Calendar");
+    expect(world.calendar.asked).toBe(accessRequests);
+    await page.getByRole("button", { name: "Allow calendar access", exact: true }).click();
+    await page.getByRole("button", { name: "Show calendars", exact: true }).click();
+    const range = page.getByRole("combobox", { name: "Date range", exact: true });
+    await expect.element(range).toHaveTextContent("Fixed dates");
+    range.element().scrollIntoView({ block: "center" });
+    await actThin("Date range");
+    expect(suiteOffer()?.layer).toBe("workflows-step-date-options");
+    const staleFixed = suiteOffer()?.controls.find(({ label }) => label === "Fixed dates")?.id ?? "";
+    expect(staleFixed).not.toBe("");
+    await actThin("From the run day");
+    await expect.element(range).toHaveTextContent("From the run day");
+    const days = page.getByRole("spinbutton", { name: "Days", exact: true });
+    const oldDays = suiteOffer()?.controls.find(({ label }) => label === "Days")?.id ?? "";
+    expect(oldDays).not.toBe("");
+    expect(suiteBridge()?.perform(oldDays, "8")).toBe("refused");
+    await expect.element(days).toHaveValue(1);
+    await actThin("Days", "4");
+    await expect.element(days).toHaveValue(4);
+    await actThin("Date range");
+    expect(suiteBridge()?.perform(staleFixed)).toBe("refused");
+    await actThin("Fixed dates");
+    await actThin("Date range", "From the run day");
+    await expect.element(days).toHaveValue(4);
+    expect(suiteBridge()?.perform(oldDays, "3")).toBe("refused");
+    await actThin("Days", "1");
+    await actThin("Date range", "Fixed dates");
+    await actThin("Until", "2027-03-17");
+    await actThin("From", "2027-03-10");
+    await expect.element(page.getByLabelText("From", { exact: true })).toHaveValue("2027-03-10");
+    expect(JSON.stringify(suiteBridge()?.read())).not.toContain("2027-03");
+    await actThin("From", "");
+    await actThin("Until", "");
+    step.element().scrollIntoView({ block: "center" });
+    await actThin("Step", "Supplied text");
+    await expect.element(step).toHaveTextContent("Supplied text");
+    expect(world.calendar.eventReads).toEqual([]);
+    expect(mutations).toEqual([]);
+    for (const [operation, label, literal, limit] of [
+      ["Check for text", "Text", "Private matching phrase", 1_000],
+      ["Draft with Alpha", "Instructions", "Private instruction\nKeep the original wording", 4_000],
+      ["Save a note", "Note title", "Private note".padEnd(256, "n"), 256],
+      ["Notify me", "Notification title", "Private notification".padEnd(200, "n"), 200],
+    ] as const) {
+      await step.click();
+      const option = stepOptions.getByRole("option", { name: operation, exact: true });
+      await expect.element(option).toBeVisible();
+      option.element().scrollIntoView({ block: "nearest" });
+      await expect.poll(() => suiteOffer()?.controls.find((control) => control.label === operation)).toEqual({ role: "option", label: operation });
+      await option.click();
+      await expect.element(step).toHaveTextContent(operation);
+      const field = page.getByRole("textbox", { name: label, exact: true });
+      field.element().scrollIntoView({ block: "center" });
+      const offer = () => suiteOffer()?.controls.find((control) => control.label === label && control.role === "field")?.id;
+      await expect.poll(offer).toBeDefined();
+      expect(suiteBridge()?.perform(offer() ?? "", "a".repeat(limit + 1))).toBe("refused");
+      await expect.element(field).toHaveValue("");
+      const stale = offer() ?? "";
+      expect(stale).not.toBe("");
+      await field.fill("Owner edit");
+      await field.fill("");
+      expect(suiteBridge()?.perform(stale, "Expired")).toBe("refused");
+      await actThin(label, literal);
+      await expect.element(field).toHaveValue(literal);
+      expect(JSON.stringify(suiteBridge()?.read())).not.toContain("Private");
+      expect(suiteOffer()?.controls.some((control) => control.label === "Add step" && control.id)).toBe(false);
+      await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
+      await field.fill("");
+      step.element().scrollIntoView({ block: "center" });
+    }
+    await step.click();
+    await stepOptions.getByRole("option", { name: "Supplied text", exact: true }).click();
+    await expect.element(step).toHaveTextContent("Supplied text");
+    await step.click();
     const composeStep = stepOptions.getByRole("option", { name: "Compose text", exact: true });
     await expect.element(composeStep).toBeVisible();
     await expect.element(stepOptions.getByRole("option", { name: "Check for text", exact: true })).toBeVisible();
@@ -2629,6 +2711,25 @@ describe("Browser hit-test", () => {
     await expect.element(inputFrom).toHaveTextContent("Step 2");
     inputFrom.element().scrollIntoView({ block: "center" });
     await expect.element(inputFrom).toBeEnabled();
+    await step.click();
+    await stepOptions.getByRole("option", { name: "Check for text", exact: true }).click();
+    await expect.element(step).toHaveTextContent("Check for text");
+    inputFrom.element().scrollIntoView({ block: "center" });
+    await actThin("Input from", "Step 1");
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
+    await actThin("Input from");
+    await actThin("Step 2");
+    await expect.element(inputFrom).toHaveTextContent("Step 2");
+    await step.click();
+    await stepOptions.getByRole("option", { name: "Read aloud", exact: true }).click();
+    await expect.element(step).toHaveTextContent("Read aloud");
+    inputFrom.element().scrollIntoView({ block: "center" });
+    await actThin("Input from", "Step 1");
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
+    expect(suiteOffer()?.controls.some((control) => control.label === "Add step" && control.id)).toBe(false);
+    await step.click();
+    await composeStep.click();
+    await expect.element(step).toHaveTextContent("Compose text");
     const getSource = () => suiteOffer()?.controls.find(({ label }) => label === "Input from");
     expect(getSource()).toMatchObject({ role: "field", label: "Input from", id: expect.any(String) as unknown });
     expect(suiteBridge()?.perform(getSource()?.id ?? "", "Step 99")).toBe("refused");
