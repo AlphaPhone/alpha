@@ -1,10 +1,12 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.ipc.AlphaIpcContract.MAX_RETAINED_BROWSER_PAGES
 import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
@@ -160,10 +162,12 @@ internal class BrowserScreenFrames(
         val active = state.activeTab?.takeIf { it.canAskAlpha } ?: return emptyList()
         val source = retainedPage(active) ?: return emptyList()
         val placed = visibleRows(BrowserSheet.TABS)
-        return state.tabs.take(8).mapIndexedNotNull { index, tab ->
-            if (tab.id == active.id || tab.id !in placed || !tab.canAskAlpha) null
-            else retainedPage(tab)?.let { TabCard(index + 1, tab, it, source) }
-        }
+        if (placed.isEmpty()) return emptyList()
+        return state.tabs.asSequence().mapIndexedNotNull { index, tab ->
+            val position = index + 1
+            if (position !in screenRowPositions || tab.id == active.id || tab.id !in placed || !tab.canAskAlpha) null
+            else retainedPage(tab)?.let { TabCard(position, tab, it, source) }
+        }.take(MAX_RETAINED_BROWSER_PAGES - 1).toList()
     }
 
     suspend fun confirm(

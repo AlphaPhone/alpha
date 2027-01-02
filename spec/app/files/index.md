@@ -404,12 +404,14 @@ folder.
 
 In the native Files app this includes the filtered storage listing and
 both grid and list layouts. Only fully visible child folders and
-[PDF and image previews](./preview.md) are eligible, at any settled
+[PDF, image and plain text previews](./preview.md) are eligible, at any settled
 scroll position. The row number counts every entry, including types
 that cannot open in the built-in viewer. A cached row outside the visible list
 cannot be named or pressed, even when the app retains its last drawing.
-The offer carries at most 16 controls, keeping
-the visible toolbar and filter controls first. Names and paths stay private.
+The offer carries at most 80 controls. Visible toolbar, filter and
+breadcrumb controls come first, then fully visible rows in listing order.
+When choosing items, the selection controls likewise come before the
+visible rows. Names and paths stay private.
 
 In the options menu of an ordinary settled nested folder, Browse storage
 returns to the start page in one press. Ask Alpha confirms when the same

@@ -103,11 +103,12 @@ settled blank or a retained secure page. A saved page waiting to load
 can look blank but cannot be picked this way. Private tabs are excluded.
 
 In the signed native Browser, Ask Alpha can pick a fully visible card
-in positions 1 through 8 only between two retained, secure pages the
-owner still allows it to see. These positions count from the start of
-the full list, even after scrolling. The owner can still choose a later
-tab or a blank tab directly. While a private tab is open, the owner
-alone can open and use the switcher.
+at any position in the tab list. The number counts from the start of
+the full list, even after scrolling. Browser keeps up to eight pages
+live, including the current page. Both the current and chosen pages
+must still be live, secure and shared by the owner. The owner alone can
+pick a blank tab or a tab whose page is no longer live. While a private
+tab is open, the owner alone can open and use the switcher.
 
 Browser checks the same switcher, tab order and both tab visits
 before picking. A change of address in either tab retires the offer

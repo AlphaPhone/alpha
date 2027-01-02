@@ -1124,6 +1124,34 @@ function renderContactEditor(S) {
   </div>`;
 }
 
+function contactDirectory(C, q) {
+  const directory = P.nativeSuite && C.favoritesOnly ? C.contactsList.filter(c => c.favorite) : C.contactsList;
+  return directory.filter(c => !q || c.name.toLowerCase().includes(q) || c.phones.some(p => p.number.toLowerCase().includes(q)) ||
+    c.emails.some(e => e.address.toLowerCase().includes(q)));
+}
+
+P.captureContact = (S, el, visible) => {
+  const C = S.comms;
+  const { contactsList, contactsFilter, favoritesOnly } = C;
+  const { id, nativeControl } = el.dataset;
+  const index = Number(nativeControl.match(/^Open contact in position (\d+)$/)?.[1]) - 1;
+  let contact;
+  const live = () => P.nativeSuite && S.view === "Contacts" && S.comms === C && C.contactsAccess === "granted" &&
+    !C.contactsEditor && !C.contactsConfirmDelete && C.contactsList === contactsList && C.contactsFilter === contactsFilter &&
+    C.favoritesOnly === favoritesOnly && contact?.id === id && contactsList.find(c => c.id === id) === contact;
+  return {
+    current() {
+      if (!visible() || el.dataset.id !== id || C.contactsOpenId ||
+          el.closest('[data-proto-id="ct-list"]')?.querySelectorAll('[data-act="ct-open"]')[index] !== el) return false;
+      const row = contactDirectory(C, contactsFilter.trim().toLowerCase())[index];
+      contact ??= row;
+      return !!row && row === contact && live();
+    },
+    arrived: after => live() && !el.isConnected && C.contactsOpenId === id && after?.title === "Contact details" &&
+      after.controls.some(c => !c.disabled && c.el.dataset.act === "ct-edit-open" && c.el.dataset.id === id),
+  };
+};
+
 function renderContacts(S) {
   const C = S.comms;
   const isEmpty = S.scenario === "empty";
@@ -1187,8 +1215,7 @@ function renderContacts(S) {
 
   const q = C.contactsFilter.trim().toLowerCase();
   const showFilters = C.favoritesOnly || !isEmpty && !isLoading && !isOffline && C.contactsList.some(c => c.favorite);
-  const directory = P.nativeSuite && C.favoritesOnly ? C.contactsList.filter(c => c.favorite) : C.contactsList;
-  const list = isEmpty ? [] : directory.filter((c) => !q || c.name.toLowerCase().includes(q) || c.phones.some((p) => p.number.toLowerCase().includes(q)) || c.emails.some((e) => e.address.toLowerCase().includes(q)));
+  const list = isEmpty ? [] : contactDirectory(C, q);
   const addAction = ui.iconBtn({ icon: "plus", ariaLabel: "New contact", act: "ct-new-open", attrs: C.contactsAccess === "granted" && ui.native("New contact"), id: "ct-add-btn" });
   const headerHtml = C.contactsFromPhone
     ? renderPhoneTabs(S, "Contacts", addAction)

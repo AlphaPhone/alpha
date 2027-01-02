@@ -593,20 +593,23 @@ class ContactsLogicTest {
         assertEquals("contacts-favorites", offer().layer)
         assertEquals("Sam Patel", provider.readContacts()?.single()?.displayName)
 
-        records += (1..72).map { ContactRecord(id = "sys-${it + 100}", displayName = "Taylor $it") }
+        records += (1..139).map { ContactRecord(id = "sys-${it + 100}", displayName = "Taylor $it") }
         store.refreshFromSystemProvider()
         frame = draw()
         assertEquals(true, press(ContactsFilter.ALL.label))
         assertEquals(setOf(ContactsFilter.ALL.label), selectedLabels())
         val previous = offer().targets.single { it.label == "Open contact in position 1" }
-        directoryRows = (61..73).mapTo(mutableSetOf()) { ContactsPlacement.Row(store.uiState.value.contacts[it - 1].id, it) }
+        val contacts = store.uiState.value.contacts
+        directoryRows = (140 downTo 61).mapTo(mutableSetOf()) { ContactsPlacement.Row(contacts[it - 1].id, it) }
         frame = draw()
         assertEquals(false, actions.perform(caller, frame, previous.id, ScreenInput.Press))
-        assertEquals(11, offer().targets.count { it.label.startsWith("Open contact") })
-        val expectedId = store.uiState.value.contacts[60].id
-        assertEquals(true, press("Open contact in position 61"))
-        assertEquals(expectedId, store.uiState.value.selectedContactId)
-        assertEquals(true, press(CLOSE_CONTACT_LABEL))
+        val anchors = listOf(CONTACTS_SEARCH_LABEL, ContactsFilter.ALL.label, ContactsFilter.FAVORITES.label, NEW_CONTACT_LABEL)
+        assertEquals(anchors + (61..136).map { "Open contact in position $it" }, offer().targets.map { it.label })
+        for (position in listOf(61, 136)) {
+            assertEquals(true, press("Open contact in position $position"))
+            assertEquals(contacts[position - 1].id, store.uiState.value.selectedContactId)
+            assertEquals(true, press(CLOSE_CONTACT_LABEL))
+        }
 
         directoryRows = emptySet()
         assertEquals(true, press(ContactsFilter.FAVORITES.label))

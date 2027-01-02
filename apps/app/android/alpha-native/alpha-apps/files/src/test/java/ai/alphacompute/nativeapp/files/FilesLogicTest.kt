@@ -556,6 +556,10 @@ class FilesLogicTest {
         }
     }
 
+    private fun dayFolders(parent: String) = (1..80).map { n ->
+        sampleEntries.first().copy(id = "dir:$n", name = "Day $n", path = "$parent/Day $n", lastModifiedMs = 100L - n)
+    }
+
     private fun FilesStore.screenHandlers(
         read: (FileEntry) -> FileEntry? = { it },
         readText: (FileEntry) -> TextPreviewLoaded? = { null },
@@ -734,6 +738,18 @@ class FilesLogicTest {
             assertEquals(true, act(first))
             assertEquals(sampleEntries.toSet() - entry, store.uiState.value.selection)
             assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL))
+            val folders = dayFolders(folder.currentDirectoryPath)
+            store.replaceEntries(folders)
+            store.setMenu(FilesMenu.LIBRARY)
+            visibleRows = (80 downTo 1).mapTo(mutableSetOf()) { "Toggle item in position $it" }
+            assertEquals(true, act(FILES_SELECT_LABEL))
+            assertEquals(toolbar + (1..78).map { "Toggle item in position $it" }, labels())
+            assertEquals(true, act(third))
+            assertEquals(toolbar + FILES_DETAILS_LABEL + (1..77).map { "Toggle item in position $it" }, labels())
+            assertEquals(true, act("Toggle item in position 77"))
+            assertEquals(setOf(folders[2], folders[76]), store.uiState.value.selection)
+            assertEquals(true, act(FILES_CANCEL_SELECTION_LABEL))
+            store.replaceEntries(sampleEntries)
             store.setMenu(FilesMenu.LIBRARY)
             replaceBeforeDraw = true
             assertNull(act(FILES_SELECT_LABEL))
@@ -1120,19 +1136,26 @@ class FilesLogicTest {
         store.openInfo(entry)
         store.openRenameDialog(entry)
         assertFalse(store.dismissNameDraft(submitted))
-        val folders = (1..80).map { n ->
-            sampleEntries.first().copy(id = "dir:$n", name = "Day $n", path = "$documents/Day $n", lastModifiedMs = 100L - n)
-        }
-        store.replaceEntries(folders)
+        store.replaceEntries(dayFolders(documents))
         assertNull(actions.offer(caller, frame()))
         store.dismissNameDraft(requireNotNull(store.uiState.value.nameDraft))
-        val scrolled = frame((80 downTo 61).mapTo(mutableSetOf()) { "Open folder in position $it" })
-        val visible = requireNotNull(actions.offer(caller, scrolled)).targets
-        assertEquals(16, visible.size)
-        val day = visible.single { it.label == "Open folder in position 61" }
-        assertEquals(true, actions.perform(caller, scrolled, day.id, ScreenInput.Press))
-        assertEquals("$documents/Day 61", store.uiState.value.currentDirectoryPath)
-        assertEquals(true, act(FILES_UP_FOLDER_LABEL))
+        suspend fun openVisibleFolders() {
+            val anchors = listOf(FILES_UP_FOLDER_LABEL, FILES_INTERNAL_LABEL)
+            val rows = (1..80).map { "Open folder in position $it" }
+            val full = frame(rows.reversed().toSet() + anchors)
+            assertEquals(anchors + rows.take(78), requireNotNull(actions.offer(caller, full)).targets.map { it.label })
+            val tail = rows.takeLast(20)
+            for (position in listOf(61, 80)) {
+                val scrolled = frame(tail.reversed().toSet())
+                val visible = requireNotNull(actions.offer(caller, scrolled)).targets
+                assertEquals(tail, visible.map { it.label })
+                val day = visible.single { it.label == "Open folder in position $position" }
+                assertEquals(true, actions.perform(caller, scrolled, day.id, ScreenInput.Press))
+                assertEquals("$documents/Day $position", store.uiState.value.currentDirectoryPath)
+                assertEquals(true, act(FILES_UP_FOLDER_LABEL))
+            }
+        }
+        openVisibleFolders()
         val pdfId = FilesEntryIdentity(1, 7, sampleEntries[1].sizeBytes, 5, 2, 5, 2)
         val text = FileEntry("file:$documents/private.txt", "private.txt", "$documents/private.txt", null,
             false, 10L, 5000L, "text/plain", previewIdentity = pdfId.copy(inode = 9, size = 10L))

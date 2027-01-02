@@ -133,6 +133,7 @@ public final class AlphaIpcContract {
     public static final int MAX_STREAM_CHUNK_BYTES = 32_768;
     public static final int MAX_CONTEXT_SNAPSHOT_BYTES = 32_768;
     public static final int MAX_SCREEN_CONTROLS = 80;
+    public static final int MAX_RETAINED_BROWSER_PAGES = 8;
     public static final String REVIEWED_ROW_ROLE = "reviewed-row";
     public static final int MAX_INTENT_PAYLOAD_BYTES = 32_768;
     public static final int MAX_PFD_BODY_BYTES = 16 * 1024 * 1024;

@@ -1154,9 +1154,12 @@ function nativeFilesReady(F) {
   return nativeFilesAvailable(F) && !F.renameDialog && !F.newFolderDialog;
 }
 
+function localFilePath(item) {
+  return [...item.path, item.name].every(part => part && part !== "." && part !== ".." && !part.includes("/"));
+}
+
 function localFileKind(item) {
-  if (item.errorState ||
-      [...item.path, item.name].some(part => !part || part === "." || part === ".." || part.includes("/"))) return "";
+  if (item.errorState || !localFilePath(item)) return "";
   if (item.textLines) return !item.remembered && item.textLines.length && /\.txt$/i.test(item.name) &&
     item.bytes > 0 && item.bytes <= 256 * 1024 ? "text" : "";
   return item.kind === "Folder" ? "folder"
@@ -1173,10 +1176,107 @@ function previewRenameVisit(F) {
   if ((kind === "PDF" && pv.entry.pdfPages[pv.pdfPage] !== undefined) || kind === "image") return `${pv.visit}/${pv.pdfPage}`;
 }
 
-function canBrowseStorage(F) {
-  return nativeFilesReady(F) && F.toolsOpen && F.location.kind === "Folder" && F.location.path.length > 1 &&
-    !F.preview && !F.detailsId && !F.selecting && !F.filterOpen && !F.activeFilter.text.trim() && !F.activeFilter.kind;
+function nativeFolderListing(F) {
+  return nativeFilesReady(F) && F.location.kind === "Folder" && !F.preview &&
+    !F.filterOpen && !F.activeFilter.text.trim() && !F.activeFilter.kind;
 }
+
+function canBrowseStorage(F) {
+  return nativeFolderListing(F) && F.toolsOpen && F.location.path.length > 1 && !F.detailsId && !F.selecting;
+}
+
+function selectedFile(F, listed = listedFilesFor(F)) {
+  if (!F.selecting || F.selectedIds.length !== 1) return;
+  return listed.find(item => item.id === F.selectedIds[0] && !item.remembered && localFilePath(item));
+}
+
+function selectedVisit(F, item) {
+  const { location, items, sortBy, sortDesc, viewMode, selectedIds, filterOpen } = F;
+  const { text, kind } = F.activeFilter;
+  const { name } = item;
+  const current = () => nativeFilesAvailable(F) && !F.preview && !F.toolsOpen && F.filterOpen === filterOpen &&
+    F.activeFilter.text === text && F.activeFilter.kind === kind && F.location === location && F.items === items &&
+    F.sortBy === sortBy && F.sortDesc === sortDesc && F.viewMode === viewMode && F.selectedIds === selectedIds &&
+    item.name === name && selectedFile(F) === item;
+  return { visit: ++mediaVisit, current };
+}
+
+P.captureFileAction = (S, el, visible) => {
+  const F = S.files;
+  const { location, items, sortBy, sortDesc, viewMode, selectedIds, toolsVisit, filterOpen, activeFilter, detailsVisit } = F;
+  const { text, kind } = activeFilter;
+  const { act, id, nativeControl } = el.dataset;
+  if (act === "fl-rename-cancel") {
+    const dialog = F.renameDialog;
+    if (!dialog) return;
+    const { draft, visit, previewVisit } = dialog;
+    const sameTarget = () => S.view === "Files" && S.files === F && !F.detailsId &&
+      (previewVisit ? F.preview?.id === dialog.id && previewRenameVisit(F) === previewVisit : dialog.current?.());
+    return {
+      current: () => visible() && F.renameDialog === dialog && dialog.draft === draft && el.dataset.nativeVisit === String(visit) &&
+        el.closest('[role="dialog"]')?.querySelector('[data-input="fl-rename-input"]')?.value === draft && sameTarget(),
+      arrived: after => !el.isConnected && !F.renameDialog && sameTarget() &&
+        (previewVisit ? after?.title === "File preview" : after?.page.dataset.protoId === "view-files" && F.selectedIds === selectedIds),
+    };
+  }
+  const start = act === "fl-start-select";
+  const toggle = act === "fl-toggle-select";
+  const folder = act === "fl-open-folder";
+  const opening = folder || act === "fl-open-preview";
+  const details = !!F.detailsId;
+  const index = Number(nativeControl.match(/ in position (\d+)$/)?.[1]) - 1;
+  const ready = () => S.view === "Files" && S.files === F && F.items === items &&
+    F.sortBy === sortBy && F.sortDesc === sortDesc && F.viewMode === viewMode && F.toolsVisit === toolsVisit;
+  let rows;
+  let entry;
+  const sameListing = () => {
+    if (!ready() || F.location !== location || location.kind !== "Folder" || !nativeFilesReady(F) || F.preview ||
+        F.filterOpen !== filterOpen || F.activeFilter.text !== text || F.activeFilter.kind !== kind || (!opening && !nativeFolderListing(F))) return false;
+    const live = listedFilesFor(F);
+    rows ??= live;
+    return live.length > 0 && live.length === rows.length && rows.every((item, index) => live[index] === item);
+  };
+  return {
+    current() {
+      if (!visible() || el.dataset.id !== id || !sameListing() || F.selectedIds !== selectedIds || F.toolsOpen !== start) return false;
+      if (details) {
+        entry = selectedFile(F, rows);
+        return entry?.id === id && F.detailsId === id && F.detailsVisit === detailsVisit && detailsVisit?.current() &&
+          el.dataset.nativeVisit === String(detailsVisit.visit);
+      }
+      if (F.detailsId || F.selecting !== (!start && !opening)) return false;
+      if (!opening && !toggle) return true;
+      entry = rows[index];
+      if (!entry || entry.id !== id || items.find(item => item.id === id) !== entry) return false;
+      const selector = toggle ? '[data-act="fl-toggle-select"]' : '[data-act="fl-open-folder"],[data-act="fl-open-preview"]';
+      return nativeControl === `${toggle ? "Toggle item" : "Open " + localFileKind(entry)} in position ${index + 1}` &&
+        el.closest('[data-proto-id="files-grid-view"],[data-proto-id="files-list-view"]')?.querySelectorAll(selector)[index] === el;
+    },
+    arrived(after) {
+      if (!after || el.isConnected || !ready() || F.toolsOpen) return false;
+      const enabled = label => after.controls.some(c => c.label === label && !c.disabled);
+      if (act === "fl-sel-rename") return F.renameDialog?.id === id && F.renameDialog.current?.() &&
+        after.title === "Rename" && enabled("Name") && enabled("Cancel");
+      if (opening) {
+        if (!nativeFilesReady(F) || F.selecting || F.detailsId || items.find(item => item.id === id) !== entry) return false;
+        if (folder) return after.title === "Files" && enabled("Files options") && !F.preview && !F.filterOpen &&
+          !F.activeFilter.text && !F.activeFilter.kind && F.location.kind === "Folder" &&
+          F.location.path.join("/") === [...entry.path, entry.name].join("/");
+        return after.title === "File preview" && enabled("Close preview") && F.location === location &&
+          F.preview?.entry === entry && F.preview.entries === items && F.preview.folder === location && F.preview.pdfPage === 0;
+      }
+      if (!sameListing()) return false;
+      if (act === "fl-sel-details") return after.title === "File details" && F.detailsId === selectedIds[0] && F.selectedIds === selectedIds;
+      if (act === "fl-cancel-select") return !F.selecting && !F.selectedIds.length && after.controls.some(c => c.label === "Files options");
+      if (after.title !== "File selection" || !F.selecting) return false;
+      if (start) return !F.selectedIds.length;
+      if (toggle) return F.selectedIds.includes(id) !== selectedIds.includes(id) && after.controls.some(c => c.label === nativeControl);
+      return F.selectedIds.length === rows.length && rows.every((item, index) => F.selectedIds[index] === item.id);
+    },
+  };
+};
+
+const changeFileSelection = change => (S, el) => change(S.files, el.dataset.id);
 
 function clearFilesFilter(F) {
   F.activeFilter = { text: "", kind: "" };
@@ -1468,8 +1568,15 @@ function renderFiles(S, ctx) {
   const main = native && !F.toolsOpen;
   const tools = native && F.toolsOpen;
   const filter = main && F.filterOpen;
+  const selectable = nativeFolderListing(F) && listed.length > 0;
+  const selection = selectable && F.selecting && !F.toolsOpen;
+  const choosing = selection && !F.detailsId;
+  const nested = choosing && loc.path.length > 1;
+  const selectedItem = selection && selectedFile(F, listed);
   const rowStory = 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"';
+  const selectionTarget = label => label ? { ...ui.native(label), "data-story": rowStory, "data-quint": "screenStepAllowed" } : {};
   const rowLabel = (item, index) => {
+    if (nested && !item.remembered && localFilePath(item)) return `Toggle item in position ${index + 1}`;
     if (!main || loc.kind !== "Folder") return "";
     const kind = localFileKind(item);
     return kind ? `Open ${kind} in position ${index + 1}` : "";
@@ -1622,7 +1729,7 @@ function renderFiles(S, ctx) {
     const kindChoices = [["", "Any kind"], ["Image", "Images"], ["Video", "Videos"], ["Audio", "Audio"], ["Document", "Documents"], ["Pdf", "PDFs"]];
 
     bodyHtml = `
-      ${loc.kind === "Folder" ? `<nav class="mw-breadcrumbs" aria-label="Folder path" data-keep-scroll data-proto-id="files-breadcrumbs">
+      ${loc.kind === "Folder" && !(P.nativeSuite && F.selecting) ? `<nav class="mw-breadcrumbs" aria-label="Folder path" data-keep-scroll data-proto-id="files-breadcrumbs">
         ${loc.path.map((seg, i) => `
           ${i > 0 ? `<span aria-hidden="true">›</span>` : ""}
           ${i === loc.path.length - 1
@@ -1690,7 +1797,7 @@ function renderFiles(S, ctx) {
                       : `<span class="list-row-icon">${icon(fileIconName(item), "ico-sm")}</span>`,
                     trailing: F.selecting ? "" : icon("chevronRight", "ico-sm"),
                     act: F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview"),
-                    attrs: { "data-id": item.id, ...ui.native(label), ...(label && { "data-story": rowStory, "data-quint": "screenStepAllowed" }) },
+                    attrs: { "data-id": item.id, ...selectionTarget(label) },
                     selected: sel,
                     id: `fl-row-${item.id}`,
                   });
@@ -1709,7 +1816,7 @@ function renderFiles(S, ctx) {
       <button type="button" class="mw-selection-tool" data-act="fl-sel-move"${n === 0 ? " disabled" : ""} data-proto-id="fl-sel-move">${icon("forward", "ico-sm")}<span>Move</span></button>
       <button type="button" class="mw-selection-tool" data-act="fl-sel-copy"${n === 0 ? " disabled" : ""} data-proto-id="fl-sel-copy">${icon("copy", "ico-sm")}<span>Copy</span></button>
       <button type="button" class="mw-selection-tool" data-act="fl-sel-rename"${n !== 1 ? " disabled" : ""} data-proto-id="fl-sel-rename">${icon("pencil", "ico-sm")}<span>Rename</span></button>
-      <button type="button" class="mw-selection-tool" data-act="fl-sel-details"${n !== 1 ? " disabled" : ""} data-proto-id="fl-sel-details">${icon("info", "ico-sm")}<span>Details</span></button>
+      <button type="button" class="mw-selection-tool" data-act="fl-sel-details"${n !== 1 ? " disabled" : ""} data-proto-id="fl-sel-details"${ui.attrStr(selectionTarget(choosing && selectedItem && "Details"))}>${icon("info", "ico-sm")}<span>Details</span></button>
       <button type="button" class="mw-selection-tool destructive" data-act="fl-sel-delete"${n === 0 ? " disabled" : ""} data-proto-id="fl-sel-delete">${icon("trash", "ico-sm")}<span>Delete</span></button>
     </div>`;
   } else if (F.trashSelecting) {
@@ -1737,7 +1844,7 @@ function renderFiles(S, ctx) {
         <button type="button" class="mw-menu-item" data-act="fl-open-remember" data-proto-id="fl-tool-remember">${icon("fileText", "ico-sm")} Open and remember a file</button>
         ${loc.kind === "Folder" || (tools && loc.kind === "Home") ? `<button type="button" class="mw-menu-item" data-act="fl-new-folder-open" data-proto-id="fl-tool-new-folder"${tools ? ` data-native-control="New folder" data-native-review="true" data-native-visit="${F.toolsVisit}"` : ""}>${icon("folderPlus", "ico-sm")} New folder</button>` : ""}
         ${isBrowse ? `<button type="button" class="mw-menu-item" data-act="fl-toggle-view-mode" data-proto-id="fl-tool-viewmode"${tools ? ` data-native-control="${F.viewMode === "grid" ? "List view" : "Grid view"}"` : ""}>${icon(F.viewMode === "grid" ? "list" : "grid", "ico-sm")} ${F.viewMode === "grid" ? "List view" : "Grid view"}</button>
-          <button type="button" class="mw-menu-item" data-act="fl-start-select" data-proto-id="fl-tool-select">${icon("clipboardCheck", "ico-sm")} Select</button>
+          <button type="button" class="mw-menu-item" data-act="fl-start-select" data-proto-id="fl-tool-select"${ui.attrStr(selectionTarget(tools && selectable && "Select"))}>${icon("clipboardCheck", "ico-sm")} Select</button>
           ` : ""}
         ${isBrowse || tools ? `<button type="button" class="mw-menu-item" data-act="fl-filter-open" data-proto-id="fl-tool-filter"${tools ? ' data-native-control="Filter files"' : ""}>${icon("filter", "ico-sm")} Filter files</button>` : ""}
         <button type="button" class="mw-menu-item" data-act="fl-refresh" data-proto-id="fl-tool-refresh">${icon("refresh", "ico-sm")} Refresh</button>
@@ -1751,8 +1858,11 @@ function renderFiles(S, ctx) {
   if (F.detailsId) {
     const it = F.items.find((x) => x.id === F.detailsId);
     if (it) {
-      const info = nativeFilesReady(F) && !F.toolsOpen && !it.errorState;
-      const rename = info && previewRenameVisit(F);
+      const selected = F.selecting && selectedItem === it && F.detailsVisit?.current();
+      const info = F.selecting ? selected : nativeFilesReady(F) && !F.toolsOpen && !it.errorState;
+      const preview = selected && ["PDF", "image", "text"].includes(localFileKind(it));
+      const rename = selected ? F.detailsVisit.visit : info && previewRenameVisit(F);
+      const source = selected ? { "data-id": it.id, "data-native-visit": F.detailsVisit.visit } : {};
       subOverlay += ui.dialog({
         id: "files-details-card",
         title: it.name,
@@ -1767,15 +1877,18 @@ function renderFiles(S, ctx) {
           ],
         }),
         actions: ui.button({ label: "Close", variant: "secondary", act: "fl-close-details", attrs: info ? { ...ui.native("Close"), "data-native-title": "File details" } : {}, id: "fl-det-close" })
-          + (rename ? ui.button({ label: "Rename", act: "fl-pv-title-edit", id: "fl-det-rename",
-            attrs: { ...ui.native("Rename", true), "data-native-visit": rename, "data-story": rowStory, "data-quint": "screenStepAllowed" } }) : ""),
+          + (preview ? ui.button({ label: "Preview", act: "fl-open-preview", id: "fl-det-preview",
+            attrs: { ...source, ...selectionTarget("Preview") } }) : "")
+          + (rename ? ui.button({ label: "Rename", act: selected ? "fl-sel-rename" : "fl-pv-title-edit", id: "fl-det-rename",
+            attrs: { ...source, ...ui.native("Rename", true), "data-native-visit": rename, "data-story": rowStory, "data-quint": "screenStepAllowed" } }) : ""),
       });
     }
   }
 
   const nameDraft = F.renameDialog || F.newFolderDialog;
   const naming = nameDraft?.visit && nativeFilesAvailable(F) && !F.detailsId && !F.toolsOpen &&
-    (nameDraft.previewVisit ? nameDraft.id === F.preview?.id && nameDraft.previewVisit === previewRenameVisit(F) : !F.preview);
+    (nameDraft.previewVisit ? nameDraft.id === F.preview?.id && nameDraft.previewVisit === previewRenameVisit(F)
+      : F.renameDialog ? nameDraft.current?.() : !F.preview);
   const cancelName = naming ? { ...ui.native("Cancel", true), "data-native-visit": nameDraft.visit } : {};
   const nameField = label => naming ? `data-native-title="${F.renameDialog ? "Rename" : "New folder"}" data-native-control="${label}" data-native-visit="${nameDraft.visit}" maxlength="255"` : "";
   if (F.renameDialog) {
@@ -1863,7 +1976,9 @@ function renderFiles(S, ctx) {
   if (F.preview && (!P.nativeSuite || (!F.detailsId && !F.renameDialog))) subOverlay += renderFilesPreview(S, ctx);
   if (F.scanner) subOverlay += renderFilesScanner(S, ctx);
 
-  return `<div class="view-layer" data-alpha-view="Files" data-proto-id="view-files"${main ? ` data-native-title="${filter ? "Filter files" : "Files"}"` : ""}>
+  const nativeTitle = choosing ? "File selection" : filter ? "Filter files" : main ? "Files" : undefined;
+  const selectAll = !P.nativeSuite || (choosing && F.selectedIds.length < listed.length);
+  return `<div class="view-layer" data-alpha-view="Files" data-proto-id="view-files"${nativeTitle ? ` data-native-title="${nativeTitle}"` : ""}>
     ${ui.header({
       title: headerTitle,
       view: "Files",
@@ -1873,8 +1988,10 @@ function renderFiles(S, ctx) {
       backAttrs: ui.native(main && "Parent folder"),
       id: "files-header",
       actions: F.selecting
-        ? `${ui.button({ label: "Select all", variant: "ghost", size: "sm", act: "fl-select-all", id: "fl-sel-all-btn" })}
-           ${ui.button({ label: "Cancel", variant: "secondary", size: "sm", act: "fl-cancel-select", id: "fl-sel-cancel-btn" })}`
+        ? `${selectAll ? ui.button({ label: "Select all", variant: "ghost", size: "sm", act: "fl-select-all", id: "fl-sel-all-btn",
+            attrs: selectionTarget(nested && "Select all") }) : ""}
+           ${ui.button({ label: "Cancel", variant: "secondary", size: "sm", act: "fl-cancel-select", id: "fl-sel-cancel-btn",
+            attrs: selectionTarget(choosing && "Cancel selection") })}`
         : (main && isHome && !filter ? ui.iconBtn({ icon: "search", ariaLabel: "Search files", act: "fl-filter-open",
             attrs: ui.native("Search files"), id: "fl-search-trigger" }) : "") +
           ui.iconBtn({ icon: "ellipsis", ariaLabel: P.nativeSuite && !isHome ? "Files options" : "Files tools",
@@ -2608,17 +2725,15 @@ P.registerDomain("camera-photos-files", {
       S.files.activeFilter = { text: "", kind: "" };
       S.files.filterDraft = { text: "", kind: "" };
     },
-    "fl-start-select": (S) => { S.files.selecting = true; S.files.selectedIds = []; S.files.toolsOpen = false; },
-    "fl-cancel-select": (S) => { S.files.selecting = false; S.files.selectedIds = []; },
-    "fl-toggle-select": (S, el) => {
-      const id = el.dataset.id;
-      const has = S.files.selectedIds.includes(id);
-      S.files.selectedIds = has ? S.files.selectedIds.filter((x) => x !== id) : [...S.files.selectedIds, id];
-    },
-    "fl-select-all": (S) => {
-      const ids = listedFilesFor(S.files).map((i) => i.id);
-      S.files.selectedIds = S.files.selectedIds.length === ids.length ? [] : ids;
-    },
+    "fl-start-select": changeFileSelection(F => { F.selecting = true; F.selectedIds = []; F.toolsOpen = false; }),
+    "fl-cancel-select": changeFileSelection(F => { F.selecting = false; F.selectedIds = []; }),
+    "fl-toggle-select": changeFileSelection((F, id) => {
+      F.selectedIds = F.selectedIds.includes(id) ? F.selectedIds.filter(x => x !== id) : [...F.selectedIds, id];
+    }),
+    "fl-select-all": changeFileSelection(F => {
+      const ids = listedFilesFor(F).map(i => i.id);
+      F.selectedIds = F.selectedIds.length === ids.length ? [] : ids;
+    }),
     "fl-sel-share": (S, _el, ctx) => {
       ctx.openShare({
         title: "Share files",
@@ -2630,16 +2745,20 @@ P.registerDomain("camera-photos-files", {
         ],
       });
     },
-    "fl-sel-details": (S) => { S.files.detailsId = S.files.selectedIds[0] || null; },
+    "fl-sel-details": changeFileSelection(F => {
+      F.detailsId = F.selectedIds[0] || null;
+      const item = P.nativeSuite && selectedFile(F);
+      F.detailsVisit = item ? selectedVisit(F, item) : null;
+    }),
     "fl-close-details": (S) => { S.files.detailsId = null; },
-    "fl-sel-rename": (S) => {
-      const it = S.files.items.find((x) => x.id === S.files.selectedIds[0]);
-      if (it) S.files.renameDialog = { id: it.id, draft: it.name, visit: S.files.preview ? null : ++mediaVisit };
+    "fl-sel-rename": (S, el) => {
+      const F = S.files;
+      const it = F.items.find(x => x.id === F.selectedIds[0]);
+      if (!it || (F.detailsId && (F.detailsId !== el.dataset.id || !F.detailsVisit?.current()))) return;
+      F.detailsId = null;
+      F.renameDialog = { id: it.id, draft: it.name, ...(P.nativeSuite && selectedFile(F) === it ? selectedVisit(F, it) : {}) };
     },
-    "fl-rename-cancel": (S) => {
-      S.files.renameDialog = null;
-      if (P.nativeSuite) { S.files.selecting = false; S.files.selectedIds = []; }
-    },
+    "fl-rename-cancel": (S) => { S.files.renameDialog = null; },
     "fl-rename-save": (S, _el, ctx) => {
       const d = S.files.renameDialog;
       if (!d || !d.draft.trim()) return;
@@ -2791,6 +2910,12 @@ P.registerDomain("camera-photos-files", {
     "fl-open-preview": (S, el) => {
       const it = S.files.items.find((x) => x.id === el.dataset.id);
       if (!it) return;
+      if (P.nativeSuite && S.files.detailsId) {
+        if (it.id !== S.files.detailsId || !S.files.detailsVisit?.current()) return;
+        S.files.detailsId = null;
+        S.files.selecting = false;
+        S.files.selectedIds = [];
+      }
       S.files.preview = { id: it.id, editingTitle: false, titleDraft: it.name, menuOpen: false, pdfPage: 0, mediaPlaying: false, mediaPos: 0 };
       if (P.nativeSuite) Object.assign(S.files.preview, { visit: ++mediaVisit, entry: it, entries: S.files.items, folder: S.files.location });
     },
