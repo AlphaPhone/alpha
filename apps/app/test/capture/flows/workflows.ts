@@ -11,6 +11,13 @@ const listed = (page: Page) => page.getByRole("list", { name: "Workflows" });
 const row = (page: Page, name: string) => listed(page).getByRole("button", { name: new RegExp(`^${name}`) });
 const actions = (page: Page, label = "Workflow actions") => page.getByRole("button", { name: label, exact: true });
 const review = (page: Page) => page.getByRole("group", { name: "Review workflow change" });
+const describeSheet = (page: Page) => page.getByRole("dialog", { name: "Describe a workflow", exact: true });
+const workflowPrompt = (page: Page) => describeSheet(page).getByRole("textbox", { name: "What should it do?", exact: true });
+const draftRefused = (page: Page) => describeSheet(page).getByRole("status").filter({ hasText: /^Couldn’t draft$/u });
+const scheduleTime = (page: Page, zoneLabel: string | RegExp = /^Time in \S+$/u) =>
+  page.getByRole("group", { name: "When", exact: true })
+    .filter({ has: page.getByText(zoneLabel, { exact: true }) })
+    .getByLabel(/^Time(?: in \S+)?$/u);
 
 /** Opens Workflows from Home and waits for its list. */
 async function workflowsList({ page, open }: Capture) {
@@ -1240,12 +1247,13 @@ export const workflows: AreaFlows = {
         await page.getByRole("button", { name: "Custom", exact: true }).click();
         await page.getByRole("button", { name: "Wednesday" }).click();
         await page.getByRole("button", { name: "Friday" }).click();
-        await page.getByLabel(/^Time in/).fill("07:45");
+        await scheduleTime(page).fill("07:45");
         await shot("custom days and a time");
         await page.getByRole("button", { name: "Weekends", exact: true }).click();
         await page.getByRole("textbox", { name: "Name" }).fill("Morning brief");
         await page.getByRole("textbox", { name: "Instructions" }).fill("Tell me the weather, my first meeting and anything urgent in my inbox.");
         await page.getByRole("button", { name: "Review", exact: true }).click();
+        await page.getByRole("alertdialog").getByText(/Weekends · 07:45 in \S+/u).waitFor();
         await shot("the new automation reviewed");
         await page.getByRole("button", { name: "Save automation" }).click();
         await page.getByRole("button", { name: "Save automation" }).waitFor({ state: "detached" });
@@ -1296,7 +1304,7 @@ export const workflows: AreaFlows = {
         await page.getByRole("combobox", { name: "Step" }).click();
         await shot("the steps offered after a read");
         await page.getByRole("option", { name: "Check for text", exact: true }).click();
-        await page.getByRole("textbox").last().fill("fern");
+        await page.getByRole("textbox", { name: "Text", exact: true }).fill("fern");
         await page.getByRole("button", { name: "Add step" }).click();
         await step(page, "Compose text", "Today: ");
         await shot("three steps");
@@ -1304,11 +1312,12 @@ export const workflows: AreaFlows = {
         await shot("the last step removed");
         await page.getByRole("button", { name: "Custom", exact: true }).click();
         await page.getByRole("button", { name: "Saturday" }).click();
-        await page.getByLabel(/^Time in/).fill("08:30");
+        await scheduleTime(page).fill("08:30");
         await shot("custom days at a time");
         await page.getByRole("button", { name: "Review workflow" }).click();
         await page.getByRole("button", { name: "Save workflow" }).waitFor();
-        await shot("the save of a Monday and Saturday workflow reviewed: the time, no days");
+        await page.getByRole("alertdialog").getByText(/Monday, Saturday at 08:30 in \S+/u).waitFor();
+        await shot("the save of a Monday and Saturday workflow reviewed with its time and zone");
         await page.getByRole("button", { name: "Cancel" }).click();
         await page.getByRole("button", { name: "Every day", exact: true }).click();
         await page.getByRole("button", { name: "Review workflow" }).click();
@@ -1428,9 +1437,9 @@ export const workflows: AreaFlows = {
         await startBuilderDraft(capture, "Daily digest", "Today.");
         await page.getByRole("button", { name: "Describe to Alpha" }).click();
         await shot("the prompt to describe a workflow");
-        await page.getByRole("dialog").getByRole("textbox").fill("Summarise my calendar and open reminders each day and keep it as a note.");
+        await workflowPrompt(page).fill("Summarise my calendar and open reminders each day and keep it as a note.");
         await page.getByRole("button", { name: "Draft workflow" }).click();
-        await page.getByText("The agent couldn’t draft that workflow.").waitFor();
+        await draftRefused(page).waitFor();
         await shot("the agent couldn't draft it");
         failing = false;
         await page.getByRole("button", { name: "Draft workflow" }).click();
@@ -2075,7 +2084,7 @@ export const workflows: AreaFlows = {
         });
         const describe = async () => {
           await page.getByRole("button", { name: "Describe to Alpha" }).click();
-          await page.getByRole("dialog").getByRole("textbox").fill("Summarise my calendar and open reminders each day.");
+          await workflowPrompt(page).fill("Summarise my calendar and open reminders each day.");
           await page.getByRole("button", { name: "Draft workflow" }).click();
         };
         await workflowsList(capture);
@@ -2093,7 +2102,7 @@ export const workflows: AreaFlows = {
         await shot("the late draft did not land");
         holding = false;
         await describe();
-        await page.getByText("The agent couldn’t draft that workflow.").waitFor();
+        await draftRefused(page).waitFor();
         await shot("the agent's model wrote a step it does not offer: the agent refused the draft, nothing to use");
         await page.keyboard.press("Escape");
         await page.getByRole("dialog").waitFor({ state: "detached" });
@@ -2947,7 +2956,7 @@ export const workflows: AreaFlows = {
         await agent(page, "POST", /^\/api\/workflow\/phone\/generate$/, () => generated());
         await startBuilderDraft(capture, "Daily digest", "Today.");
         await page.getByRole("button", { name: "Describe to Alpha" }).click();
-        await page.getByRole("dialog").getByRole("textbox").fill("Summarise my calendar each day.");
+        await workflowPrompt(page).fill("Summarise my calendar each day.");
         await page.getByRole("button", { name: "Draft workflow" }).click();
         await page.getByRole("button", { name: "Use draft" }).waitFor();
         await shot("drafted: the sheet covers the builder, so nothing behind it can be changed meanwhile");
@@ -2965,6 +2974,7 @@ export const workflows: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         const session = await page.context().newCDPSession(page);
+        await session.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
         await workflowsList(capture);
         await builder(page);
         await page.getByLabel("Name", { exact: true }).fill("Morning brief");
@@ -2980,27 +2990,31 @@ export const workflows: AreaFlows = {
           await page.getByRole("button", { name: preset, exact: true }).click();
           await shot(preset);
         }
-        await page.getByLabel(/^Time in/).fill("23:59");
+        await scheduleTime(page, "Time in UTC").fill("23:59");
         await page.waitForTimeout(800);
         await shot("every day at a minute to midnight, in the phone's zone");
         await session.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" });
         await restarted(capture);
         await builder(page);
         await page.getByRole("listitem").filter({ hasText: "Supplied text" }).waitFor();
-        await page.getByLabel(/^Time in/).scrollIntoViewIfNeeded();
+        const restoredTime = scheduleTime(page, "Time in UTC");
+        await restoredTime.scrollIntoViewIfNeeded();
+        if ((await restoredTime.inputValue()) !== "23:59") throw new Error("The saved time changed after moving to Tokyo");
         await shot("the phone is in Tokyo now: the zone reviewed is kept, and no note says the phone is elsewhere");
         await page.getByRole("button", { name: "Review workflow" }).click();
         await page.getByRole("button", { name: "Save workflow" }).waitFor();
+        await page.getByRole("alertdialog").getByText(/at 23:59 in UTC\./u).waitFor();
         await shot("the review names the zone, with no note that the phone is elsewhere");
         await page.getByRole("button", { name: "Cancel" }).click();
         await page.getByRole("button", { name: "Discard draft" }).click();
         await page.getByRole("button", { name: "Confirm discard" }).click();
         await page.getByRole("button", { name: "Every day", exact: true }).click();
-        await page.getByLabel(/^Time in/).scrollIntoViewIfNeeded();
+        await scheduleTime(page).scrollIntoViewIfNeeded();
         await shot("a schedule begun in Tokyo: no zone can be picked");
         await capture.press("back");
         await page.getByRole("button", { name: /^Automation/ }).click();
         await page.getByRole("textbox", { name: "Name" }).waitFor();
+        await scheduleTime(page, "Time in Asia/Tokyo").waitFor();
         await shot("an automation begun in Tokyo: its zone named, none to pick");
         await page.getByRole("button", { name: "Cancel", exact: true }).click();
         await capture.press("back");
@@ -3010,6 +3024,7 @@ export const workflows: AreaFlows = {
         await page.getByRole("textbox", { name: "Instructions" }).fill("Check the desk and the window");
         await page.getByRole("button", { name: "Review", exact: true }).click();
         await page.getByRole("button", { name: "Save changes" }).waitFor();
+        await page.getByRole("alertdialog").getByText(/Every day · 09:00 in UTC$/u).waitFor();
         await shot("an edit reviewed in Tokyo: its schedule in UTC, with no note that the phone is elsewhere");
       },
     },

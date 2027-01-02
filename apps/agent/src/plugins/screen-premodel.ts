@@ -1107,6 +1107,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-month", "Month picker"],
     ["calendar-reminder", "Reminder"],
     ["calendar-search", "Search events"],
+    ["calendar-new-reminder", "Calendar reminder draft"],
     ["calendar-reminder-draft", "Calendar reminder draft"],
     ["calendar-reminder-discard", "Discard calendar draft?"],
   ])],

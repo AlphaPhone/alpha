@@ -8149,6 +8149,23 @@ describe("Browser hit-test", () => {
     await actThin("Back");
     expect(suiteOffer()?.layer).toBe("maps-browse");
     await expect.element(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
+    const browseField = mapsSearch.element();
+    const staleSearch = suiteOffer()?.controls.find(({ label }) => label === "Search Maps")?.id;
+    expect(staleSearch).toBeDefined();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect.element(searchSheet).toBeVisible();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.element(searchSheet).not.toBeInTheDocument();
+    expect(suiteBridge()?.perform(staleSearch ?? "", "stale")).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("");
+    const previous = requests().length;
+    await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-browse", role: "searchbox" });
+    expect(mapsSearch.element()).toBe(browseField);
+    expect(suiteOffer()?.layer).toBe("maps-search");
+    await later(mapsView.alpha, 400);
+    await expect.element(searchSheet.getByRole("button", { name: renamed.name, exact: true })).toBeVisible();
+    expect(requests().slice(previous)).toMatchObject([{ body: { query: "harbour" } }]);
+    expect(JSON.stringify(suiteBridge()?.read())).not.toMatch(privateMapDetails);
     await mapsView.close();
   }, 30_000);
 
@@ -8165,8 +8182,8 @@ describe("Browser hit-test", () => {
       await locationDisclosure.click();
     }
     expect(suiteOffer()?.controls.some(({ label }) => label === "Sign in" || label === "My location")).toBe(false);
-    await actThin("Search");
     const { mapsSearch, kinds } = mapSearchControls();
+    await fillThin({ label: "Search Maps", value: "offline query", layer: "maps-browse", role: "searchbox" });
     await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
     await actThin("Clear search");
     await expect.element(mapsSearch).toHaveValue("");
@@ -8310,7 +8327,8 @@ describe("Browser hit-test", () => {
       const activity = mapActivity();
       const applied = (step: string): unknown => expect.objectContaining({ outcome: "applied", operationId: `launcher-${step}` });
       const creditsReceipts = [applied("map-credits-close"), applied("map-credits-open")];
-      const resultReceipts = [...creditsReceipts, applied("map-current-result")];
+      const searchReceipts = [...creditsReceipts, applied("map-fill")];
+      const resultReceipts = [...searchReceipts, applied("map-current-result")];
       await request("launcher-map-credits-close");
       await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", layer: "maps-credits", text: "Map credits",
         controls: [{ role: "button", label: "Map credits" }] } });
@@ -8345,10 +8363,17 @@ describe("Browser hit-test", () => {
       // spec/app/maps/index.md, "A result opens its place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
       await credits.click();
       await expect.element(panel).not.toBeInTheDocument();
-      await page.getByRole("button", { name: "Search", exact: true }).click();
       const { mapsSearch, searchSheet } = mapSearchControls();
-      await mapsSearch.fill("harbour");
-      await userEvent.keyboard("{Enter}");
+      await ask.getByRole("button", { name: "Open conversation" }).click();
+      world.ask.nextReplyChunks = ["Searching the map."];
+      world.ask.nextActions = proposeDirect(world, review, "launcher-map-fill", { type: "screen_fill", label: "Search Maps", value: "harbour" });
+      await composer.fill("Fill Search Maps with harbour");
+      await ask.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toEqual(searchReceipts);
+      await expect.element(mapsSearch).toHaveValue("harbour");
+      await userEvent.keyboard("{Escape}");
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+      await later(alpha, 400);
       const row = searchSheet.getByRole("button", { name: gallery.name, exact: true });
       await expect.element(row).toBeVisible();
       const mounted = row.element();
@@ -11561,7 +11586,7 @@ describe("Browser hit-test", () => {
     expect([world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.approvals, world.calendar.writes]).toEqual([0, 0, [], []]);
   }, 30_000);
 
-  it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
+  it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Write an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const { world: scene } = await setupCalendarScene();
     const world = { ...scene, signedIn: false };
     const { agent } = services(world);
@@ -11573,22 +11598,46 @@ describe("Browser hit-test", () => {
     await actThin("New event");
     const draft = page.getByRole("group", { name: "Calendar draft", exact: true });
     await draft.getByRole("button", { name: "Reminders", exact: true }).click();
-    const privateTitle = "Private Calendar reminder draft";
-    const title = draft.getByRole("textbox", { name: "Title", exact: true });
-    await title.fill(privateTitle);
+    const fields = [
+      { label: "Title", value: "Private Calendar reminder draft" },
+      { label: "Calendar date", value: "2026-11-26", invalid: "2026-02-30" },
+      { label: "Reminder time", value: "15:45", invalid: "24:60" },
+      { label: "Notes", value: "Bring the blue notebook" },
+    ];
+    await draft.getByRole("textbox", { name: "Title", exact: true }).fill("Owner draft");
+    for (const { label, value, invalid } of fields) {
+      const field = draft.getByLabelText(label, { exact: true });
+      field.element().scrollIntoView({ block: "nearest", behavior: "instant" });
+      await actThin(label, value);
+      if (invalid) {
+        const id = suiteOffer()?.controls.find((control) => control.label === label)?.id ?? "";
+        expect(id).not.toBe("");
+        expect(suiteBridge()?.perform(id, invalid)).toBe("refused");
+      }
+      await expect.element(field).toHaveValue(value);
+    }
+    await page.viewport(390, 1080);
     const discard = draft.getByRole("button", { name: "Discard calendar draft", exact: true });
     const dialog = page.getByRole("alertdialog", { name: "Discard calendar draft?", exact: true });
     await expect.element(discard).toBeEnabled();
     const sameDraft = draft.element();
+    const controls = fields.map(({ label }) => ({ role: "field", label, id: expect.any(String) as unknown }));
+    const before = suiteOffer();
+    expect(before).toMatchObject({ view: "calendar", layer: "calendar-new-reminder" });
+    expect(before?.controls).toEqual(controls);
+    const staleTitle = before?.controls.find(({ label }) => label === "Title")?.id ?? "";
+    expect(staleTitle).not.toBe("");
     await discard.click();
     const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
     await expect.element(cancel).toBeEnabled();
+    expect(suiteBridge()?.perform(staleTitle, "Stale replacement")).toBe("refused");
     const offer = suiteOffer();
     expect(offer).toMatchObject({ view: "calendar", layer: "calendar-reminder-discard", controls: [
       { role: "button", label: "Cancel", id: expect.any(String) as unknown },
     ] });
-    expect(JSON.stringify(offer)).not.toContain(privateTitle);
+    for (const { value } of fields) expect(JSON.stringify(offer)).not.toContain(value);
     const stale = offer?.controls[0]?.id ?? "";
+    expect(stale).not.toBe("");
     await cancel.click();
     await expect.element(dialog).not.toBeInTheDocument();
     await discard.click();
@@ -11597,8 +11646,16 @@ describe("Browser hit-test", () => {
     await actThin("Cancel");
     await expect.element(dialog).not.toBeInTheDocument();
     expect(draft.element()).toBe(sameDraft);
-    await expect.element(title).toHaveValue(privateTitle);
-    expect(suiteOffer()).toMatchObject({ view: "calendar", layer: "calendar-reminder-draft", controls: [] });
+    const restored = suiteBridge()?.read();
+    expect(restored?.offer).toMatchObject({ view: "calendar", layer: "calendar-new-reminder" });
+    expect(restored?.offer?.controls).toEqual(controls);
+    expect(restored?.reviewOffer).toBeUndefined();
+    const oldIds = new Set(before?.controls.map(({ id }) => id));
+    expect(restored?.offer?.controls.some(({ id }) => oldIds.has(id))).toBe(false);
+    for (const { label, value } of fields) {
+      await expect.element(draft.getByLabelText(label, { exact: true })).toHaveValue(value);
+      expect(JSON.stringify(restored)).not.toContain(value);
+    }
     expect([world.reminders.items, writes, world.calendar.phoneSaves, world.calendar.writes]).toEqual([[], [], 0, []]);
   }, 30_000);
 

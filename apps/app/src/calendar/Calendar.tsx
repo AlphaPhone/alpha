@@ -1719,7 +1719,7 @@ function dayChips(startDay: number, move: ReturnType<typeof moveToDay>, today: n
   });
 }
 
-const toDay = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? civilDay(new Date(`${value}T12:00`).getTime()) : NaN);
+const toDay = (value: string) => (/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value) ? civilDay(new Date(`${value}T12:00`).getTime()) : NaN);
 
 const newEventLayer = "calendar-new-event";
 const editEventLayer = "calendar-edit-event";
@@ -2009,7 +2009,6 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const discard = reminder && e.form === "NewEvent" && (e.confirming === "ConfirmDiscard" || editor.can({ type: "askDiscard" }));
   const ownDraft = standalone && view.state?.front === true && e.owner === viewOwner && !e.unreadable;
   const reminderDraft = ownDraft && discard;
-  const statusLayer = calendarEditLayer(e, reminder, ownDraft, reminderDraft);
   const save = reminder ? { type: "saveReminder" } as const : { type: "save" } as const;
   const blank = fields.title.trim() === "";
   const plain: Editor.Event = { type: "editTitle", blank };
@@ -2029,6 +2028,11 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const editorLayer = thinEdit ? editEventLayer : thinNew ? newEventLayer : undefined;
   const peopleScope = editorLayer === undefined ? undefined : { layer: editorLayer, ready: editorReady(e) };
   const thinDraft = peopleScope !== undefined && picking === undefined;
+  const thinNewReminder = reminderDraft && canEdit && e.draft.carried === 0 && !e.extras && !e.unknownCreate
+    && fields.reminderId === undefined && fields.noteOrigin === undefined && !wallError && picking === undefined
+    && view.state?.form === "NewFormShown" && !view.state.covered && !view.state.review && !view.state.writing;
+  const thinFields = thinDraft || thinNewReminder;
+  const draftLayer = thinNewReminder ? newReminderLayer : calendarEditLayer(e, reminder, ownDraft, reminderDraft);
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
   const timing = (begin: number, end: number): TimingEdit => ({ type: "setTiming", start: begin, end });
   const retime = (begin: number, end: number) => {
@@ -2168,8 +2172,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   };
   return (
     <CalendarFormPage ref={bindForm} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
-      data-alpha-suite-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : statusLayer}
-      data-alpha-suite-ready={peopleScope?.ready} data-alpha-suite-describe={statusLayer === undefined ? undefined : ""}
+      data-alpha-suite-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : draftLayer}
+      data-alpha-suite-ready={thinNewReminder ? editorReady(e) : peopleScope?.ready} data-alpha-suite-describe={draftLayer === undefined ? undefined : ""}
       backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
@@ -2192,16 +2196,16 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
           onDiscard={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
       </> : null}
       <FormBanners e={e} editor={editor} onKeep={onKeep} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
-      <CalendarFormTitle value={fields.title} data-alpha-suite-control={thinDraft ? "" : undefined} disabled={!editor.can({ type: "editTitle", blank: false })}
+      <CalendarFormTitle value={fields.title} data-alpha-suite-control={thinFields ? "" : undefined} disabled={!editor.can({ type: "editTitle", blank: false })}
         onChange={(input) => change({ ...fields, title: input.target.value }, { type: "editTitle", blank: input.target.value.trim() === "" })} />
       {reminder && e.form === "NewEvent" ? <div aria-label="Selected event date" aria-live="polite" className="px-6 pt-2 text-sm text-muted-foreground">{fullDate.format(dateOf(startDay))}</div> : null}
-      <CalendarFormDate label="Date" aria-label="Calendar date" data-alpha-suite-control={thinDraft ? "" : undefined} value={dateValue(fields.begin)} disabled={locked || !canEdit}
+      <CalendarFormDate label="Date" aria-label="Calendar date" data-alpha-suite-control={thinFields ? "" : undefined} value={dateValue(fields.begin)} disabled={locked || !canEdit}
         onChange={(input) => moveStartTo(toDay(input.target.value))} />
       <CalendarDayChips days={chips} />
       {locked && editingRow ? <CalendarNotice className="mx-6">{`${interval(editingRow)} · Time locked (DST)`}</CalendarNotice> : null}
       <div className="flex flex-col gap-2.5 px-5 pt-3">
         {locked ? null : (
-          <FormTimingCard fields={fields} reminder={reminder} canEdit={canEdit} thin={thinDraft} startDay={startDay} endDay={endDay} inclusiveEndDay={inclusiveEndDay}
+          <FormTimingCard fields={fields} reminder={reminder} canEdit={canEdit} thin={thinFields} startDay={startDay} endDay={endDay} inclusiveEndDay={inclusiveEndDay}
             length={length} lengthMinutes={lengthMinutes} setWall={setWall} setWallError={setWallError} retime={retime} startAt={startAt} lasting={lasting} />
         )}
         {!reminder ? <>
@@ -2237,13 +2241,14 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
             <CalendarIcon aria-hidden className="size-4.5" />Calendar<ChevronRight aria-hidden className="size-4 text-muted-foreground" />
           </button>
         ) : null}
-        <CalendarNotesField icon={<TextAlignStart />} aria-label="Notes" data-alpha-suite-control={thinDraft ? "" : undefined} placeholder="Notes" value={fields.notes} disabled={!canEdit}
+        <CalendarNotesField icon={<TextAlignStart />} aria-label="Notes" data-alpha-suite-control={thinFields ? "" : undefined} placeholder="Notes" value={fields.notes} disabled={!canEdit}
           onChange={(input) => change({ ...fields, notes: input.target.value }, plain)} />
       </div>
     </CalendarFormPage>
   );
 }
 
+const newReminderLayer = "calendar-new-reminder";
 const reminderDraftLayer = "calendar-reminder-draft";
 const reminderDiscardLayer = "calendar-reminder-discard";
 const discardReminderTitle = "Discard calendar draft?";
@@ -2272,7 +2277,7 @@ function DiscardReminderDraft({ runtime, state, formRef, thin, onDiscard, onCanc
       return (anchor) => anchor === form && formRef.current === form
         && (dialogRef.current === null || dialogRef.current === dialog) && seeScreen(form.ownerDocument)?.root !== dialog
         && JSON.stringify(readEditor()) === expected && JSON.stringify(readDraft()) === retained;
-    }, editorReady(state), "local-draft");
+    }, editorReady(state), "local-draft", newReminderLayer);
   };
   return <ConfirmDialog {...(open && thin ? { screenReview: { layer: reminderDiscardLayer, title: discardReminderTitle,
     ref: dialogRef, cancel: { layer: reminderDraftLayer, ref: bindCancel } } } : { screen: "asks" as const })}

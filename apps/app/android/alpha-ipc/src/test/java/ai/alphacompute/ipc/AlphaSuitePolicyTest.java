@@ -4233,6 +4233,63 @@ public final class AlphaSuitePolicyTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void onlyTheSignedCalendarCanOfferValueFreeFieldsForANewReminder() {
+        var app = AlphaSuitePolicy.defaults().ruleForView("Calendar");
+        var calendar = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION);
+        var wrongPackage = new SuiteScreenObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.other", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), false), calendar.carrier());
+        var other = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Reminders"), calendar.carrier());
+        String layer = "calendar-new-reminder";
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"%s","revision":5,"controls":[%s]}
+            """;
+        String field = """
+            {"role":"field","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c%s"}
+            """;
+        String notes = field.formatted("Notes", 4);
+        String single = draft.formatted(layer, notes);
+        String displayed = draft.formatted(layer, String.join(",", field.formatted("Title", 1), field.formatted("Calendar date", 2),
+            field.formatted("Reminder time", 3), notes));
+        var offer = SuiteScreenObservation.offer(calendar, displayed);
+        assertNotNull(offer);
+        assertEquals("Calendar reminder draft", offer.publicTitle());
+        assertEquals(List.of("Title", "Calendar date", "Reminder time", "Notes"), offer.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        assertEquals(List.of(offer.controls().get(3)), SuiteScreenObservation.offer(calendar, single).controls());
+        assertTrue(SuiteScreenObservation.offer(calendar, draft.formatted(layer, "")).controls().isEmpty());
+        assertNull(SuiteScreenObservation.offer(other, single.replace("\"calendar\"", "\"reminders\"")));
+        for (var profile : List.of(wrongPackage, new SuiteScreenObservation.Profile(app, SuiteScreenObservation.ACTION),
+                new SuiteScreenObservation.Profile(app, calendar.carrier(), true))) {
+            assertNull(SuiteScreenObservation.offer(profile, displayed));
+            assertFalse(SuiteScreenObservation.acceptsInput(profile, layer, "field", "Title", "Call Sam"));
+        }
+        for (String invalid : List.of(single.replace(layer, "calendar-reminder-draft"), single.replace(layer, "calendar-reminder-discard"),
+                single.replace("\"revision\"", "\"title\":\"private\",\"revision\""), single.replace("\"field\"", "\"button\""),
+                single.replace("Notes", "Location"), single.replace("Notes", "Save"), single.replace("Notes", "Back"),
+                single.replace("c54c40df", "C54C40DF"), single.replace("c54c40df", "bad"),
+                displayed.replace("Notes", "Title"), displayed.replace("6095294b63c4", "6095294b63c1"))) {
+            assertNull(SuiteScreenObservation.offer(calendar, invalid));
+        }
+        for (String extra : List.of("\"disabled\":false", "\"value\":\"private\"", "\"consequence\":\"outward\"", "\"extra\":true")) {
+            assertNull(SuiteScreenObservation.offer(calendar, single.replace("\"id\"", extra + ",\"id\"")));
+        }
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Title", "Call Sam"));
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Calendar date", "2028-02-29"));
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Reminder time", "23:59"));
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Notes", "One\n\tTwo"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "button", "Title", "Call Sam"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Location", "Home"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Title", "One\nTwo"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Notes", "One\u2028Two"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Notes", "a".repeat(4_001)));
+        for (String date : List.of("2027-02-29", "2020-04-31", "2028-3-01", "0000-01-01", "0099-01-01", "0999-01-01")) {
+            assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Calendar date", date));
+        }
+        for (String time : List.of("24:00", "07:60", "7:00", "09:30:00")) {
+            assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Reminder time", time));
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void calendarConflictReportsOnlyTheFixedStatusOnTheAppSurface() {
         var app = AlphaSuitePolicy.defaults().ruleForView("Calendar");
         var calendar = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION);
@@ -4520,6 +4577,27 @@ public final class AlphaSuitePolicyTest {
         var policy = AlphaSuitePolicy.defaults();
         var maps = new SuiteScreenObservation.Profile(policy.ruleForView("Maps"), SuiteScreenObservation.APP_ACTION);
         var otherCarrier = new SuiteScreenObservation.Profile(maps.app(), SuiteScreenObservation.ACTION);
+        String browse = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-browse","revision":1,
+             "controls":[{"role":"button","label":"Search","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+                         {"role":"field","label":"Search Maps","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var start = SuiteScreenObservation.offer(maps, browse);
+        assertNotNull(start);
+        assertEquals(List.of("Search", "Search Maps"), start.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        assertTrue(SuiteScreenObservation.waitsForMapsSheet(maps, start.layer(), "field", "Search Maps"));
+        assertFalse(SuiteScreenObservation.waitsForMapsSheet(maps, "maps-search", "field", "Search Maps"));
+        assertNull(SuiteScreenObservation.offer(otherCarrier, browse));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace("\"Search\"", "\"Map credits\"")));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace("\"field\"", "\"button\"")));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace("Search Maps\"", "Search Maps\",\"value\":\"private query\"")));
+        assertTrue(SuiteScreenObservation.acceptsInput(maps, start.layer(), "field", "Search Maps", "harbour"));
+        assertFalse(SuiteScreenObservation.acceptsInput(otherCarrier, start.layer(), "field", "Search Maps", "harbour"));
+        assertFalse(SuiteScreenObservation.acceptsInput(maps, "maps-place", "field", "Search Maps", "harbour"));
+        for (String invalid : List.of("a".repeat(301), "harbour\nstation", "harbour\tstation", "a\u2028b")) {
+            assertFalse(SuiteScreenObservation.acceptsInput(maps, start.layer(), "field", "Search Maps", invalid));
+        }
         String displayed = """
             {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-search","revision":2,
              "controls":[{"role":"field","label":"Search Maps","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},

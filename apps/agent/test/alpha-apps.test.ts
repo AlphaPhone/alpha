@@ -3978,6 +3978,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } } }],
         });
         await expectUnavailable("Press Thu 26", draftDays);
+        const reminderDraft = {
+          view: "calendar", reading: { layer: "calendar-new-reminder", text: "Calendar reminder draft" },
+          displayed: [{ role: "field", label: "Reminder time" }],
+        } as const;
+        expect(await ask("What do you see?", reminderDraft)).toMatchObject({
+          text: "[answer] Calendar reminder draft is open in Calendar. I can see Reminder time.", toolCalls: [],
+        });
+        expect(await ask("What do you see?", { ...reminderDraft, reading: { ...reminderDraft.reading, text: "Private title" } })).toMatchObject({
+          text: "[answer] In Calendar, I can see Reminder time.", toolCalls: [],
+        });
+        expect(await ask("Fill the Reminder time field with 09:30", reminderDraft))
+          .toMatchObject(proposal({ type: "screen_fill", label: "Reminder time", value: "09:30" }));
+        await expectUnavailable("Press Save", reminderDraft);
         const dates = { hosted: true, displayed: [{ role: "button", label: "Choose date" }] } as const;
         const absent = await ask("Press Today", dates);
         expect(absent).toMatchObject({ toolChoice: "none", tools: [], messages: [{}] });
