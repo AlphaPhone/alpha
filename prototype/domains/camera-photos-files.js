@@ -1185,41 +1185,72 @@ function canBrowseStorage(F) {
   return nativeFolderListing(F) && F.toolsOpen && F.location.path.length > 1 && !F.detailsId && !F.selecting;
 }
 
-const fileSelectionPresses = new WeakMap();
-P.captureFileSelection = (S, el, visible) => {
+function selectedFile(F, listed = listedFilesFor(F)) {
+  if (!F.selecting || F.selectedIds.length !== 1) return;
+  return listed.find(item => item.id === F.selectedIds[0] && !item.remembered && localFilePath(item));
+}
+
+function selectedVisit(F, item) {
+  const { location, items, sortBy, sortDesc, viewMode, selectedIds } = F;
+  const { name } = item;
+  const current = () => nativeFilesAvailable(F) && !F.preview && !F.toolsOpen && !F.filterOpen &&
+    !F.activeFilter.text.trim() && !F.activeFilter.kind && F.location === location && F.items === items &&
+    F.sortBy === sortBy && F.sortDesc === sortDesc && F.viewMode === viewMode && F.selectedIds === selectedIds &&
+    item.name === name && selectedFile(F) === item;
+  return { visit: ++mediaVisit, current };
+}
+
+P.captureFileAction = (S, el, visible) => {
   const F = S.files;
-  const { location, items, sortBy, sortDesc, viewMode, selectedIds, toolsVisit } = F;
+  const { location, items, sortBy, sortDesc, viewMode, selectedIds, toolsVisit, filterOpen, activeFilter, detailsVisit } = F;
   const { act, id, nativeControl } = el.dataset;
   const start = act === "fl-start-select";
   const toggle = act === "fl-toggle-select";
+  const folder = act === "fl-open-folder";
+  const opening = folder || act === "fl-open-preview";
+  const details = !!F.detailsId;
+  const index = Number(nativeControl.match(/ in position (\d+)$/)?.[1]) - 1;
+  const ready = () => S.view === "Files" && S.files === F && F.items === items &&
+    F.sortBy === sortBy && F.sortDesc === sortDesc && F.viewMode === viewMode && F.toolsVisit === toolsVisit;
   let rows;
+  let entry;
   const sameListing = () => {
-    if (S.view !== "Files" || S.files !== F || F.location !== location || F.items !== items ||
-        F.sortBy !== sortBy || F.sortDesc !== sortDesc || F.viewMode !== viewMode || F.toolsVisit !== toolsVisit ||
-        !nativeFolderListing(F)) return false;
+    if (!ready() || F.location !== location || location.kind !== "Folder" || !nativeFilesReady(F) || F.preview ||
+        F.filterOpen !== filterOpen || F.activeFilter !== activeFilter || (!opening && !nativeFolderListing(F))) return false;
     const live = listedFilesFor(F);
     rows ??= live;
     return live.length > 0 && live.length === rows.length && rows.every((item, index) => live[index] === item);
   };
-  const ready = () => {
-    if (!el.isConnected || el.disabled || !visible() || el.dataset.act !== act || el.dataset.id !== id ||
-        el.dataset.nativeControl !== nativeControl || !S.sys.privacy.seeScreen || S.confirmDialog || S.sharePanel ||
-        S.shadeOpen || S.drawerOpen || !sameListing() || F.detailsId ||
-        F.selectedIds !== selectedIds || F.selecting === start || F.toolsOpen !== start) return false;
-    if (!toggle) return true;
-    const index = rows.findIndex(item => item.id === id);
-    return index >= 0 && nativeControl === `Toggle item in position ${index + 1}` &&
-      el.closest(".screen-scroll")?.querySelectorAll('[data-act="fl-toggle-select"]')[index] === el;
-  };
   return {
     current() {
-      if (!ready()) return false;
-      fileSelectionPresses.set(el, ready);
-      return true;
+      if (!visible() || el.dataset.id !== id || !sameListing() || F.selectedIds !== selectedIds || F.toolsOpen !== start) return false;
+      if (details) {
+        entry = selectedFile(F, rows);
+        return entry?.id === id && F.detailsId === id && F.detailsVisit === detailsVisit && detailsVisit?.current() &&
+          el.dataset.nativeVisit === String(detailsVisit.visit);
+      }
+      if (F.detailsId || F.selecting !== (!start && !opening)) return false;
+      if (!opening && !toggle) return true;
+      entry = rows[index];
+      if (!entry || entry.id !== id || items.find(item => item.id === id) !== entry) return false;
+      const selector = toggle ? '[data-act="fl-toggle-select"]' : '[data-act="fl-open-folder"],[data-act="fl-open-preview"]';
+      return nativeControl === `${toggle ? "Toggle item" : "Open " + localFileKind(entry)} in position ${index + 1}` &&
+        el.closest('[data-proto-id="files-grid-view"],[data-proto-id="files-list-view"]')?.querySelectorAll(selector)[index] === el;
     },
     arrived(after) {
-      fileSelectionPresses.delete(el);
-      if (!after || el.isConnected || !sameListing() || F.toolsOpen) return false;
+      if (!after || el.isConnected || !ready() || F.toolsOpen) return false;
+      const enabled = label => after.controls.some(c => c.label === label && !c.disabled);
+      if (act === "fl-sel-rename") return F.renameDialog?.id === id && F.renameDialog.current?.() &&
+        after.title === "Rename" && enabled("Name") && enabled("Cancel");
+      if (opening) {
+        if (!nativeFilesReady(F) || F.selecting || F.detailsId || items.find(item => item.id === id) !== entry) return false;
+        if (folder) return after.title === "Files" && enabled("Files options") && !F.preview && !F.filterOpen &&
+          !F.activeFilter.text && !F.activeFilter.kind && F.location.kind === "Folder" &&
+          F.location.path.join("/") === [...entry.path, entry.name].join("/");
+        return after.title === "File preview" && enabled("Close preview") && F.location === location &&
+          F.preview?.entry === entry && F.preview.entries === items && F.preview.folder === location && F.preview.pdfPage === 0;
+      }
+      if (!sameListing()) return false;
       if (act === "fl-sel-details") return after.title === "File details" && F.detailsId === selectedIds[0] && F.selectedIds === selectedIds;
       if (act === "fl-cancel-select") return !F.selecting && !F.selectedIds.length && after.controls.some(c => c.label === "Files options");
       if (after.title !== "File selection" || !F.selecting) return false;
@@ -1230,11 +1261,7 @@ P.captureFileSelection = (S, el, visible) => {
   };
 };
 
-const changeFileSelection = change => (S, el) => {
-  const ready = fileSelectionPresses.get(el);
-  if (ready && !ready()) return false;
-  change(S.files, el.dataset.id);
-};
+const changeFileSelection = change => (S, el) => change(S.files, el.dataset.id);
 
 function clearFilesFilter(F) {
   F.activeFilter = { text: "", kind: "" };
@@ -1530,8 +1557,7 @@ function renderFiles(S, ctx) {
   const selection = selectable && F.selecting && !F.toolsOpen;
   const choosing = selection && !F.detailsId;
   const nested = choosing && loc.path.length > 1;
-  const selectedItem = selection && F.selectedIds.length === 1 &&
-    listed.find(item => item.id === F.selectedIds[0] && !item.remembered && localFilePath(item));
+  const selectedItem = selection && selectedFile(F, listed);
   const rowStory = 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"';
   const selectionTarget = label => label ? { ...ui.native(label), "data-story": rowStory, "data-quint": "screenStepAllowed" } : {};
   const rowLabel = (item, index) => {
@@ -1817,8 +1843,11 @@ function renderFiles(S, ctx) {
   if (F.detailsId) {
     const it = F.items.find((x) => x.id === F.detailsId);
     if (it) {
-      const info = F.selecting ? selectedItem === it : nativeFilesReady(F) && !F.toolsOpen && !it.errorState;
-      const rename = info && previewRenameVisit(F);
+      const selected = F.selecting && selectedItem === it && F.detailsVisit?.current();
+      const info = F.selecting ? selected : nativeFilesReady(F) && !F.toolsOpen && !it.errorState;
+      const preview = selected && ["PDF", "image", "text"].includes(localFileKind(it));
+      const rename = selected ? F.detailsVisit.visit : info && previewRenameVisit(F);
+      const source = selected ? { "data-id": it.id, "data-native-visit": F.detailsVisit.visit } : {};
       subOverlay += ui.dialog({
         id: "files-details-card",
         title: it.name,
@@ -1833,15 +1862,18 @@ function renderFiles(S, ctx) {
           ],
         }),
         actions: ui.button({ label: "Close", variant: "secondary", act: "fl-close-details", attrs: info ? { ...ui.native("Close"), "data-native-title": "File details" } : {}, id: "fl-det-close" })
-          + (rename ? ui.button({ label: "Rename", act: "fl-pv-title-edit", id: "fl-det-rename",
-            attrs: { ...ui.native("Rename", true), "data-native-visit": rename, "data-story": rowStory, "data-quint": "screenStepAllowed" } }) : ""),
+          + (preview ? ui.button({ label: "Preview", act: "fl-open-preview", id: "fl-det-preview",
+            attrs: { ...source, ...selectionTarget("Preview") } }) : "")
+          + (rename ? ui.button({ label: "Rename", act: selected ? "fl-sel-rename" : "fl-pv-title-edit", id: "fl-det-rename",
+            attrs: { ...source, ...ui.native("Rename", true), "data-native-visit": rename, "data-story": rowStory, "data-quint": "screenStepAllowed" } }) : ""),
       });
     }
   }
 
   const nameDraft = F.renameDialog || F.newFolderDialog;
   const naming = nameDraft?.visit && nativeFilesAvailable(F) && !F.detailsId && !F.toolsOpen &&
-    (nameDraft.previewVisit ? nameDraft.id === F.preview?.id && nameDraft.previewVisit === previewRenameVisit(F) : !F.preview);
+    (nameDraft.previewVisit ? nameDraft.id === F.preview?.id && nameDraft.previewVisit === previewRenameVisit(F)
+      : F.renameDialog ? nameDraft.current?.() : !F.preview);
   const cancelName = naming ? { ...ui.native("Cancel", true), "data-native-visit": nameDraft.visit } : {};
   const nameField = label => naming ? `data-native-title="${F.renameDialog ? "Rename" : "New folder"}" data-native-control="${label}" data-native-visit="${nameDraft.visit}" maxlength="255"` : "";
   if (F.renameDialog) {
@@ -2698,16 +2730,20 @@ P.registerDomain("camera-photos-files", {
         ],
       });
     },
-    "fl-sel-details": changeFileSelection(F => { F.detailsId = F.selectedIds[0] || null; }),
+    "fl-sel-details": changeFileSelection(F => {
+      F.detailsId = F.selectedIds[0] || null;
+      const item = P.nativeSuite && selectedFile(F);
+      F.detailsVisit = item ? selectedVisit(F, item) : null;
+    }),
     "fl-close-details": (S) => { S.files.detailsId = null; },
-    "fl-sel-rename": (S) => {
-      const it = S.files.items.find((x) => x.id === S.files.selectedIds[0]);
-      if (it) S.files.renameDialog = { id: it.id, draft: it.name, visit: S.files.preview ? null : ++mediaVisit };
+    "fl-sel-rename": (S, el) => {
+      const F = S.files;
+      const it = F.items.find(x => x.id === F.selectedIds[0]);
+      if (!it || (F.detailsId && (F.detailsId !== el.dataset.id || !F.detailsVisit?.current()))) return;
+      F.detailsId = null;
+      F.renameDialog = { id: it.id, draft: it.name, ...(P.nativeSuite && selectedFile(F) === it ? selectedVisit(F, it) : {}) };
     },
-    "fl-rename-cancel": (S) => {
-      S.files.renameDialog = null;
-      if (P.nativeSuite) { S.files.selecting = false; S.files.selectedIds = []; }
-    },
+    "fl-rename-cancel": (S) => { S.files.renameDialog = null; },
     "fl-rename-save": (S, _el, ctx) => {
       const d = S.files.renameDialog;
       if (!d || !d.draft.trim()) return;
@@ -2859,6 +2895,12 @@ P.registerDomain("camera-photos-files", {
     "fl-open-preview": (S, el) => {
       const it = S.files.items.find((x) => x.id === el.dataset.id);
       if (!it) return;
+      if (P.nativeSuite && S.files.detailsId) {
+        if (it.id !== S.files.detailsId || !S.files.detailsVisit?.current()) return;
+        S.files.detailsId = null;
+        S.files.selecting = false;
+        S.files.selectedIds = [];
+      }
       S.files.preview = { id: it.id, editingTitle: false, titleDraft: it.name, menuOpen: false, pdfPage: 0, mediaPlaying: false, mediaPos: 0 };
       if (P.nativeSuite) Object.assign(S.files.preview, { visit: ++mediaVisit, entry: it, entries: S.files.items, folder: S.files.location });
     },

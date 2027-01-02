@@ -781,6 +781,7 @@ function bootPrototype(config = {}) {
   }
 
   const signedViews = new Set(["Calendar", "Clock", "Contacts", "Reminders", "Wallet", "Browser", "Camera", "Photos", "Files", "Notes", "Maps", "Workflows", "Signal", "Phone", "Messages", "Slack", "Telegram", "Inbox", "Home", "Settings"]);
+  const pendingPresses = new WeakMap();
   let resting;
   function restingScreen() {
     if (!P.nativeSuite || !["Clock", "Calendar", "Contacts", "Files", "Workflows"].includes(S.view)) return;
@@ -918,19 +919,23 @@ function bootPrototype(config = {}) {
       }
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
       const capture = native && (action === "cal-open-event" ? P.captureEvent : action === "wf-open-detail" ? P.captureRoutine : undefined);
-      const fileSelection = native && S.view === "Files" && ["fl-start-select", "fl-cancel-select", "fl-select-all", "fl-toggle-select", "fl-sel-details"].includes(action);
-      if ((row && (S.view === "Contacts" || S.view === "Files") || fileSelection) && !clearOfDock(bounds)) continue;
+      const local = native && (S.view === "Contacts" && action === "ct-open" ? P.captureContact
+        : S.view === "Files" && ["fl-start-select", "fl-cancel-select", "fl-select-all", "fl-toggle-select", "fl-sel-details",
+          "fl-open-folder", "fl-open-preview", "fl-sel-rename"].includes(action) ? P.captureFileAction : undefined);
+      if ((local || row && S.view === "Files") && !clearOfDock(bounds)) continue;
       if (capture) {
         const item = action === "wf-open-detail" ? el.closest(".list-row") : el;
         if (!item || list?.view !== S.view) continue;
         const frame = item.getBoundingClientRect();
         if (!fullyPlaced(item, viewport, frame) || frame.bottom > viewport.bottom - list.dockInset) continue;
       }
-      const pick = fileSelection ? P.captureFileSelection(S, el, () => {
+      const pick = local ? local(S, el, () => {
         const frame = el.getBoundingClientRect();
-        return clearOfDock(frame) && fullyPlaced(el, viewport, frame);
+        return el.isConnected && !el.matches(":disabled,[aria-disabled=true]") && el.dataset.act === action &&
+          el.dataset.nativeControl === declared && S.sys.privacy.seeScreen && !S.confirmDialog && !S.sharePanel &&
+          !S.shadeOpen && !S.drawerOpen && clearOfDock(frame) && fullyPlaced(el, phone.getBoundingClientRect(), frame);
       }) : capture && capture(S, el);
-      if ((fileSelection || capture) && !pick) continue;
+      if ((local || capture) && !pick) continue;
       let openedPlace;
       if (native && S.view === "Maps" && el.hasAttribute("data-saved-position")) {
         const anchor = fixedTitle === "Saved places" ? "Close saved places" : "Search";
@@ -1139,7 +1144,14 @@ function bootPrototype(config = {}) {
         const resumed = resume && P.captureCalendarResume(S, el);
         if ((resume && !resumed) || (pick && !pick.current())) return "The screen changed. Ask again.";
         if (browserTab) browserTab.press();
-        else el.click();
+        else if (pick) {
+          pendingPresses.set(el, pick.current);
+          try {
+            el.click();
+          } finally {
+            pendingPresses.delete(el);
+          }
+        } else el.click();
         const after = screenControls();
         if ((openedPlace && !openedPlace(after)) || (pick && !pick.arrived(after))) return "I couldn’t confirm that action.";
         if (media && !media.arrived(after?.page)) return "I couldn’t confirm that action.";
@@ -1656,6 +1668,8 @@ function bootPrototype(config = {}) {
       e.stopPropagation();
       return;
     }
+    const current = pendingPresses.get(e.target);
+    if (current && !current()) return;
     const target = e.target.closest("[data-act]");
     if (!target) return;
     if (e.target.closest("[data-stop='1']") && !target.closest("[data-stop='1']")) return;

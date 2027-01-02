@@ -1178,6 +1178,8 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await approve.click();
   await name.waitFor({ state: "hidden" });
   await phone.getByText(original, { exact: true }).first().waitFor();
+  expect(await phone.getByRole("button", { name: "Details", exact: true }).isEnabled()).toBe(true);
+  await submit("Press Cancel selection");
   await submit("Press Open folder in position 1");
   const folder = phone.getByRole("textbox", { name: "Folder name" });
   for (let i = 1; i <= 15; i++) {
@@ -1192,6 +1194,26 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   const listing = await ask("What controls are visible");
   expect(listing).toContain(open);
   expect(listing).not.toMatch(/Orchard|Release-Spec|Bank-Statement/);
+  const revealPdf = () => phone.getByText("Q4-Release-Spec.pdf", { exact: true }).evaluate(row => row.scrollIntoView({ block: "center" }));
+  const scrollBeforePress = (action: string) => page.evaluate((act) => {
+    document.addEventListener("click", function scrollAway(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== act) return;
+      document.removeEventListener("click", scrollAway, true);
+      event.target.closest(".screen-scroll")?.scrollTo(0, 0);
+    }, true);
+  }, action);
+  await page.setViewportSize({ width: 375, height: 600 });
+  await revealPdf();
+  expect(await ask("What controls are visible")).toContain(open);
+  await scrollBeforePress("fl-open-preview");
+  await submit(`Press ${open}`);
+  expect(await phone.getByRole("button", { name: "Close preview" }).count()).toBe(0);
+  await revealPdf();
+  await submit(`Press ${open}`);
+  const closePreview = phone.getByRole("button", { name: "Close preview" });
+  await closePreview.waitFor();
+  await submit("Press Close preview");
+  await page.setViewportSize({ width: 375, height: 1800 });
   await submit("Press Files options");
   await submit("Press Select");
   const toggle = "Toggle item in position 17";
@@ -1199,18 +1221,11 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   expect(selecting).toContain(toggle);
   expect(selecting).not.toMatch(/Details|Orchard|Release-Spec|Bank-Statement/);
   await page.setViewportSize({ width: 375, height: 600 });
-  const revealPdf = () => phone.getByText("Q4-Release-Spec.pdf", { exact: true }).evaluate(row => row.scrollIntoView({ block: "center" }));
   await revealPdf();
   const scrolled = await ask("What controls are visible");
   expect(scrolled).toContain(toggle);
   expect(scrolled).not.toMatch(/Toggle item in position 1\b/);
-  await page.evaluate(() => {
-    document.addEventListener("click", function scrollAway(event) {
-      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== "fl-toggle-select") return;
-      document.removeEventListener("click", scrollAway, true);
-      event.target.closest(".screen-scroll")?.scrollTo(0, 0);
-    }, true);
-  });
+  await scrollBeforePress("fl-toggle-select");
   await submit(`Press ${toggle}`);
   const details = phone.getByRole("button", { name: "Details", exact: true });
   expect(await details.isDisabled()).toBe(true);
@@ -1219,6 +1234,26 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   expect(await details.isEnabled()).toBe(true);
   await submit("Press Details");
   await phone.getByRole("dialog").filter({ hasText: "Q4-Release-Spec.pdf" }).getByRole("button", { name: "Close", exact: true }).waitFor();
+  const offered = await ask("What controls are visible");
+  expect(offered).toContain("Preview");
+  expect(offered).toContain("Rename");
+  expect(offered).not.toContain("Q4-Release-Spec");
+  await submit("Press Rename");
+  await approve.click();
+  expect(await name.inputValue()).toBe("Q4-Release-Spec.pdf");
+  await submit("Fill Name with Orchard.pdf");
+  await approve.click();
+  expect(await name.inputValue()).toBe("Orchard.pdf");
+  await submit("Press Cancel");
+  await approve.click();
+  expect(await details.isEnabled()).toBe(true);
+  await submit("Press Details");
+  await submit("Press Preview");
+  await phone.getByRole("dialog").getByRole("button", { name: "Q4-Release-Spec.pdf", exact: true }).waitFor();
+  await submit("Press Close preview");
+  await closePreview.waitFor({ state: "detached" });
+  await options.waitFor();
+  expect(await details.count()).toBe(0);
 });
 
 it('Lets Ask Alpha inspect local PDFs and images and return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -2094,6 +2129,16 @@ it('Restores a contact draft between native calls from the same number and opens
   const directory = await ask("What controls are visible");
   expect(directory).toContain(open);
   expect(directory).not.toMatch(/Orchid|Unsaved contact|5550188/);
+  await page.evaluate(() => {
+    document.addEventListener("click", function retarget(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== "ct-open") return;
+      document.removeEventListener("click", retarget, true);
+      const first = document.querySelector<HTMLElement>('[data-act="ct-open"]')?.dataset.id;
+      if (first) event.target.dataset.id = first;
+    }, true);
+  });
+  await submit(`Press ${open}`);
+  expect(await phone.getByRole("button", { name: "Back to contacts" }).count()).toBe(0);
   await submit(`Press ${open}`);
   await phone.getByRole("heading", { name: "Orchid 12" }).waitFor();
   await submit("Press Back to contacts");
