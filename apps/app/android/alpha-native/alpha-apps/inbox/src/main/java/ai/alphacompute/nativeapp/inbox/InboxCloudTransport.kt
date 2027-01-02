@@ -310,6 +310,7 @@ class InboxCloudClient(
         grantId: String,
         messageId: String,
         threadId: String,
+        stillCurrent: () -> Boolean = { true },
     ): CloudCallResult<List<MailFullMessage>> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val threadResp = probe.cloudRequest(
@@ -336,6 +337,7 @@ class InboxCloudClient(
                 }
             }
         }
+        if (!stillCurrent()) return CloudCallResult.Failed("Mailbox changed before reading the message")
         val readResp = probe.cloudRequest(
             CloudRequestFrame(
                 callId = nextId("gm-read"),

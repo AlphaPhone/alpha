@@ -653,6 +653,111 @@ class InboxLogicTest {
         assertTrue(probe.requests.any { it.path.endsWith("/dispatch") && it.bodyJson!!.contains("\"kind\":\"archive\"") })
     }
 
+    // spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"
+    @Test
+    fun onlyAFreshReviewedPositionCanOpenItsOwnFullMessage() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        val row = """{"id":"m","threadId":"t","subject":"Train","historyId":"7"}"""
+        val draft = """{"id":"d","labels":["DRAFT"]}"""
+        val rows = """$draft,$row,{"id":"d2","draftId":"other"}"""
+        val full = """{"message":$row,"bodyText":"Platform 3"}"""
+        var page = rows
+        var listed = true
+        var body: String? = full
+        var waiting: CompletableDeferred<Unit>? = null
+        val probe = FakeCloudProbe { frame ->
+            val reply = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage"]}]"""
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> {
+                    if (!listed) return@FakeCloudProbe CloudResponseFrame(frame.callId, 503, "{}")
+                    """{"messages":[$page]}"""
+                }
+                AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> {
+                    assertEquals("a", frame.queryParams["grantId"])
+                    assertEquals("t", frame.queryParams["threadId"])
+                    waiting?.await()
+                    val message = body ?: return@FakeCloudProbe null
+                    """{"messages":[{"message":{"id":"sibling","threadId":"t"},"bodyText":"Earlier"},$message]}"""
+                }
+                AlphaCloudBrokerContract.PATH_GMAIL_READ -> return@FakeCloudProbe null
+                else -> error("Unexpected request ${frame.path}")
+            }
+            CloudResponseFrame(frame.callId, 200, reply)
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        assertTrue(store.refreshAll())
+        val folder = store.uiState.value
+        for (position in listOf(0, 1, 3, 4, 5, 6)) assertEquals(false, store.openReviewedRow(folder, position) { true })
+        assertEquals(false, store.openReviewedRow(folder, 2) { false })
+        assertTrue(store.refreshFolderList())
+        assertEquals(false, store.openReviewedRow(folder, 2) { true })
+        page = "$rows,$row"
+        assertFalse(store.refreshFolderList())
+        assertEquals(folder.messages, store.uiState.value.messages)
+        assertEquals(false, store.openReviewedRow(store.uiState.value, 2) { true })
+        page = rows
+        listed = false
+        assertFalse(store.refreshFolderList())
+        assertEquals(false, store.openReviewedRow(store.uiState.value, 2) { true })
+        listed = true
+        store.updateSearchQuery("Train")
+        assertEquals(false, store.openReviewedRow(store.uiState.value, 1) { true })
+        assertTrue(probe.requests.none { it.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD })
+        store.submitSearch()
+        store.updateSearchQuery("Trains")
+        store.updateSearchQuery("Train")
+        assertEquals(false, store.openReviewedRow(store.uiState.value, 1) { true })
+        store.submitSearch()
+        val gate = CompletableDeferred<Unit>()
+        waiting = gate
+        val cancelled = async(start = CoroutineStart.UNDISPATCHED) { store.openReviewedRow(store.uiState.value, 1) { true } }
+        assertTrue(store.uiState.value.isLoadingThread)
+        cancelled.cancelAndJoin()
+        assertNull(store.uiState.value.selectedMessageId)
+        var current = true
+        val late = async(start = CoroutineStart.UNDISPATCHED) { store.openReviewedRow(store.uiState.value, 1) { current } }
+        assertTrue(store.uiState.value.isLoadingThread)
+        current = false
+        gate.complete(Unit)
+        assertNull(late.await())
+        assertNull(store.uiState.value.selectedMessageId)
+        val missing = CompletableDeferred<Unit>()
+        waiting = missing
+        body = null
+        val abandoned = async(start = CoroutineStart.UNDISPATCHED) { store.openReviewedRow(store.uiState.value, 1) { true } }
+        assertTrue(store.uiState.value.isLoadingThread)
+        store.closeMessage()
+        missing.complete(Unit)
+        assertNull(abandoned.await())
+        assertTrue(probe.requests.none { it.path == AlphaCloudBrokerContract.PATH_GMAIL_READ })
+        body = full.replace("7", "8")
+        assertNull(store.openReviewedRow(store.uiState.value, 1) { true })
+        body = """{"message":$row,"bodyHtml":" ","attachments":[{"name":"missing part"}]}"""
+        assertNull(store.openReviewedRow(store.uiState.value, 1) { true })
+        assertNull(cache.loadMessageBody("a", "m"))
+        for (content in listOf(
+            """{"message":$row,"bodyText":""}""",
+            """{"message":$row,"bodyHtml":"<b>Valid</b>"}""",
+            """{"message":$row,"attachments":[{"partId":"attachment"}]}""",
+        )) {
+            body = content
+            assertEquals(true, store.openReviewedRow(store.uiState.value, 1) { true })
+            store.closeMessage()
+        }
+        body = full
+        assertEquals(true, store.openReviewedRow(store.uiState.value, 1) { true })
+        assertEquals("m", store.uiState.value.selectedMessageId)
+        assertEquals("Platform 3", store.uiState.value.threadMessages.single { it.summary.id == "m" }.bodyText)
+        store.closeMessage()
+        body = null
+        assertNull(store.openReviewedRow(store.uiState.value, 1) { true })
+        assertEquals(1, probe.requests.count { it.path == AlphaCloudBrokerContract.PATH_GMAIL_READ })
+        assertTrue(store.uiState.value.threadMessages.single().previewOnly)
+        store.closeMessage()
+        assertEquals(false, store.openReviewedRow(store.uiState.value, 1) { true })
+    }
+
     private class MarkingMailbox {
         val prepared = mutableListOf<String>()
         val dispatched = mutableListOf<String>()
@@ -660,6 +765,7 @@ class InboxLogicTest {
         var digest = mailReviewDigest
         var unread = true
         var listedUnread = true
+        var metadataOnly = false
         var prepare: suspend () -> Unit = {}
         var list: suspend () -> Boolean = { true }
         var dispatch: suspend () -> Unit = {}
@@ -673,8 +779,11 @@ class InboxLogicTest {
                     if (!list()) return@FakeCloudProbe CloudResponseFrame(frame.callId, 503, "{}")
                     """{"messages":[{"id":"same","threadId":"t","isUnread":$listedUnread}],"nextPageToken":"more"}"""
                 }
-                frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
-                    """{"messages":[{"message":{"id":"same","threadId":"t","isUnread":$unread},"bodyText":"Mail"}]}"""
+                frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> {
+                    val message = """{"id":"same","threadId":"t","isUnread":$unread}"""
+                    if (metadataOnly) """{"messages":[{"message":$message}]}"""
+                    else """{"messages":[{"message":$message,"bodyText":"Mail"}]}"""
+                }
                 frame.method == "POST" -> {
                     val payload = org.json.JSONObject(requireNotNull(frame.bodyJson))
                     val id = frame.mailOperationId()
@@ -702,6 +811,41 @@ class InboxLogicTest {
         }
 
         fun session() = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+    }
+
+    // spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"
+    @Test
+    fun aReviewedOpeningCannotMarkAfterLeavingTheVisitOrCarryAcrossGrants() = runTest {
+        val mail = MarkingMailbox()
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        mail.metadataOnly = true
+        assertNull(store.openReviewedRow(store.uiState.value, 1) { true })
+        assertNull(store.uiState.value.selectedMessageId)
+        assertFalse(store.openMessage("same"))
+        assertTrue(store.uiState.value.threadMessages.single().previewOnly)
+        assertTrue(mail.prepared.isEmpty())
+        store.closeMessage()
+        mail.metadataOnly = false
+        val first = store.uiState.value
+        val gate = CompletableDeferred<Unit>()
+        mail.prepare = { gate.await() }
+        var current = true
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { store.openReviewedRow(first, 1) { current } }
+        assertEquals(listOf("a/mark-read"), mail.prepared)
+        current = false
+        gate.complete(Unit)
+        assertNull(opening.await())
+        assertTrue(mail.dispatched.isEmpty())
+        store.selectAccount("b")
+        assertEquals(false, store.openReviewedRow(first, 1) { true })
+        current = true
+        mail.dispatch = { current = false }
+        mail.outcome = null
+        assertNull(store.openReviewedRow(store.uiState.value, 1) { current })
+        store.closeMessage()
+        assertEquals(true, store.openReviewedRow(store.uiState.value, 1) { true })
+        assertEquals(listOf("b/mark-read"), mail.dispatched)
     }
 
     // spec/app/inbox/marking.md, "Story: Mark mail read or unread"

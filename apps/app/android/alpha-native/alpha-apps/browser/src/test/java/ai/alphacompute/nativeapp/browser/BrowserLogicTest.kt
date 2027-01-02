@@ -3033,6 +3033,64 @@ class BrowserLogicTest {
         assertEquals(1, reads)
     }
 
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    // spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun coveringThePageWithdrawsItsLeaseAndUncoveringNeverRevivesAnEarlierRead() = runTest {
+        val store = createStore()
+        val id = store.uiState.value.activeTabId
+        val url = "https://reader.example.org/docs"
+        store.onWebPageFinished(id, url, "Story", false, false)
+        store.onWebPageTextExtracted(id, url, "")
+        val owner = session()
+        var published: ForegroundContextSnapshot? = null
+        val sharing = BrowserPageSharing(
+            backgroundScope, MutableStateFlow(owner), store.uiState, { true },
+            publish = { published = it }, clear = { published = null }, leaseRenewalMs = 100L,
+        )
+        val frames = BrowserScreenFrames(onCoverageChanged = sharing::coverageChanged).apply { foregroundChanged(true) }
+        sharing.resume()
+        runCurrent()
+        val frame = requireNotNull(frames.capture(store.uiState.value))
+        val page = requireNotNull(published?.browserPage)
+        val pending = CompletableDeferred<ExtractedPagePayload>()
+        val stale = async(start = CoroutineStart.UNDISPATCHED) {
+            sharing.freshPage(owner.ownerScope, owner.epoch, id, page.revision, url) { pending.await() }
+        }
+        assertTrue(stale.isActive)
+        val dialog = Any()
+        val replacement = Any()
+        frames.coverChanged(dialog, true)
+        assertNull(published)
+        assertNull(frames.capture(store.uiState.value))
+        frames.coverChanged(replacement, true)
+        frames.coverChanged(dialog, false)
+        testScheduler.advanceTimeBy(101L)
+        assertNull(published)
+        assertNull(sharing.freshPage(owner.ownerScope, owner.epoch, id, page.revision, url) { error("Covered read") })
+        frames.coverChanged(replacement, false)
+        assertEquals(page, published?.browserPage)
+        assertFalse(frames.current(frame))
+        pending.complete(ExtractedPagePayload("Behind the dialog", false, false))
+        assertNull(stale.await())
+        assertNotNull(sharing.freshPage(owner.ownerScope, owner.epoch, id, page.revision, url) {
+            ExtractedPagePayload("Visible again", false, false)
+        })
+        frames.coverChanged(dialog, true)
+        sharing.withholdForDraft()
+        frames.coverChanged(dialog, false)
+        assertNull(published)
+        frames.coverChanged(dialog, true)
+        sharing.releaseDraft()
+        store.onWebTitleChanged(id, "Updated while covered")
+        runCurrent()
+        assertNull(published)
+        frames.coverChanged(dialog, false)
+        assertNotNull(published?.browserPage)
+        sharing.pause()
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun revokedReadDoesNotBlockAFreshGrantOrCompleteItsRequest() = runTest {

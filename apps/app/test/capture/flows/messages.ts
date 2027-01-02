@@ -153,12 +153,17 @@ export const messages: AreaFlows = {
       stories: [see],
       async run(capture) {
         const { page, shot, press } = capture;
+        const singleResult = async (name: string) => {
+          await button(page, "Maya Chen").waitFor({ state: "detached" });
+          await page.locator("[data-alpha-messages-threads][data-alpha-messages-list-read] > ul > li:only-child")
+            .getByRole("button", { name, exact: true }).waitFor();
+        };
         await messagesList(capture);
         await shot("conversations, two unread marked");
         await button(page, "Search messages").click();
         await shot("search open, empty");
         await page.getByRole("searchbox", { name: "Search conversations" }).fill("Priya");
-        await page.getByRole("button", { name: "Priya Nair" }).waitFor();
+        await singleResult("Priya Nair");
         await shot("search matching Priya");
         await page.getByRole("searchbox", { name: "Search conversations" }).fill("zebra");
         await page.getByText("No matches", { exact: true }).waitFor();
@@ -169,13 +174,14 @@ export const messages: AreaFlows = {
         if (standalone(page, "Messages")) {
           await button(page, "Search messages").click();
           await page.getByRole("searchbox", { name: "Search conversations" }).fill("Jordan");
-          await button(page, "Jordan Park").waitFor();
+          await singleResult("Jordan Park");
           await button(page, "Clear search").click();
           await button(page, "Maya Chen").waitFor();
           await shot("Clear search restored all conversations");
           return;
         }
         await page.getByRole("textbox", { name: "Search or ask" }).fill("Jordan");
+        await singleResult("Jordan Park");
         await shot("bar filtering the list");
         await page.getByRole("textbox", { name: "Search or ask" }).fill("");
         await press("home");

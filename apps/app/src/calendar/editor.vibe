@@ -389,10 +389,13 @@ effect function calendarForward(current: () => Promise<boolean>): boolean!!(Devi
 /** Bring Calendar to the front with the writable phone calendar selected when Android names one. */
 effect function openDraft(fields: Fields, current: () => Promise<boolean>, continueDraft: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore | PhoneCalendar | OwnerReady) {
   if (!(try calendarForward(current))) return false
+  const shell = try Shell.Machine
+  const route = (try shell.get()).route
   const phone = try PhoneCalendar
   const source = phone.present ? (phone.prepareSource() catch () => undefined) : undefined
   const still = tryPromise(continueDraft) catch () => false
-  return still && Shell.showing(try (try Shell.Machine).get(), "Calendar") && (try (try Device).showing())
+  const shown = try shell.get()
+  return still && shown.route === route && Shell.showing(shown, "Calendar") && (try (try Device).showing())
     && (try fromNote(source === undefined ? fields : { ...fields, calendar: "Phone" }, civilDay(fields.begin)))
 }
 

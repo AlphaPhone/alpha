@@ -921,6 +921,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["calendar", new Map([
     ["calendar-new-event", "New event"],
+    ["calendar-event-actions", "Event actions"],
     ["calendar-calendars", "Calendars"],
     ["Calendars", "Calendars"],
   ])],
@@ -964,16 +965,23 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["inbox", new Map([
     ["inbox-list", "Message list"],
     ["inbox-list-unreachable", "Gmail connection error"],
+    ["inbox-folders", "Mail folders"],
     ["inbox-message", inboxMessageTitle],
     ["inbox-message-actions", inboxActionsTitle],
     ["inbox-search", "Search mail"],
     ["inbox-attachment", "Attachment"],
     ["inbox-options", "Mail options"],
   ])],
-  ["messages", new Map([["messages-new", "New message"], ["messages-conversation", "Conversation"], ["messages-attachments", "Attachments"]])],
+  ["messages", new Map([
+    ["messages-new", "New message"],
+    ["messages-conversation", "Conversation"],
+    ["messages-attachments", "Add to message"],
+    ["Attachments", "Attachments"],
+  ])],
   ["maps", new Map([
     ["maps-search", "Map search"],
     ["maps-credits", "Map credits"],
+    ["maps-guidance", "Navigation"],
     ["maps-place", "Place details"],
     ["maps-share", "Share"],
     ["maps-place-name", "Rename place"],
@@ -1063,6 +1071,10 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["workflows", new Map([
     ["workflows-automation-draft", "New automation"],
+    ["workflows-automation-review", "Review automation"],
+    ["workflows-automation-edit", "Edit prompt"],
+    ["workflows-automation-detail", "Agent automation"],
+    ["workflows-automation-actions", "More automation actions"],
     ["workflows-actions", "Workflow actions"],
     ["workflows-rename-draft", "Rename workflow"],
     ["workflows-rename-edited", "Rename workflow"],
@@ -1100,6 +1112,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-month", "Month picker"],
     ["calendar-reminder", "Reminder"],
     ["calendar-search", "Search events"],
+    ["calendar-new-reminder", "Calendar reminder draft"],
     ["calendar-reminder-draft", "Calendar reminder draft"],
     ["calendar-reminder-discard", "Discard calendar draft?"],
   ])],
@@ -1161,6 +1174,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["messages", new Map([
     ["messages-list", "Messages"],
+    ["messages-attachments", "Attachments"],
     ["messages-image-unavailable", "Messages unavailable on this device"],
     ["messages-new-conversation", "New conversation"],
     ["messages-search", "Search conversations"],
@@ -1219,6 +1233,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["reminders-editor", "New reminder"],
     ["reminders-editor-alert", "Alert"],
     ["reminders-editor-list", "List"],
+    ["reminders-task-list", "List"],
     ["reminders-editor-priority", "Priority"],
     ["reminders-editor-repeat", "Repeat"],
     ["reminders-filters", "Sort and filter"],
@@ -1288,8 +1303,24 @@ function nativeSectionButton({ view, layer, tab }: ScreenDescription, { role, la
   return sections?.has(layer) === true && [...sections.values()].includes(label);
 }
 
+const screenNotices: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["calendar", new Map([["calendar-event-changed", "Event changed"]])],
+  ["camera", new Map([["camera-failed", "Can’t start camera"], ["camera-mic-off", "Mic off"]])],
+  ["maps", new Map([["maps-arrived", "Arrived"]])],
+  ["inbox", new Map([
+    ["inbox-copy-saving", "Saving to Gmail"],
+    ["inbox-copy-saved", "Saved to Gmail"],
+    ["inbox-copy-deleting", "Deleting Gmail copy"],
+    ["inbox-copy-unknown", "Alpha cannot confirm what happened to Gmail's copy"],
+  ])],
+]);
+
 function screenTitles(screen: ScreenDescription) {
   const view = screen.view.slice(0, 1).toUpperCase() + screen.view.slice(1);
+  if (screen.controls.length === 0 && screen.layer !== undefined) {
+    const notice = screenNotices.get(screen.view)?.get(screen.layer);
+    if (notice === screen.text) return { view, notice: `The screen says “${notice}”` };
+  }
   if (screen.view === "drive" && screen.layer === "Drive" && screen.tab === screen.text && driveSections.has(screen.tab)) {
     return { view, panel: screen.tab };
   }
@@ -1311,7 +1342,7 @@ function screenTitles(screen: ScreenDescription) {
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
   "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions",
-  "Alarm options", "City options", "Clock options", "Sort and filter",
+  "Alarm options", "City options", "Clock options", "Sort and filter", "Event actions", "Mail folders", "Workflow actions", "More automation actions",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {
@@ -1323,18 +1354,22 @@ function publicControlState(screen: ScreenDescription, panel: string | undefined
   if (screen.view === "reminders" && screen.layer === "reminders-list" && panel === "Reminders"
     && !disabled && (label === "Today" || label === "Tomorrow")) return value;
   if (disabled || consequence !== undefined) return undefined;
+  if (screen.view === "messages" && (label === "All" || label === "Unread")
+    && ((screen.layer === "messages-list" && panel === "Messages")
+      || (screen.layer === "messages-search" && panel === "Search conversations"))) return value;
   if (screen.view === "clock" && ((screen.layer === "clock-new-alarm" && panel === "New alarm")
     || (screen.layer === "clock-edit-alarm" && panel === "Edit alarm")) && nativeAlarmSwitch.test(label)) return value;
   return panel === "Clock alarms" && screen.layer === "workflows-clock-alarms" && clockRepeatDay.test(label) ? value : undefined;
 }
 
 function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): string {
-  const { view, panel } = screenTitles(screen);
+  const { view, panel, notice } = screenTitles(screen);
   const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) {
     const menu = panel && menuTitles.has(panel) ? panel : fileMenu;
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
+  if (notice) return notice + ".";
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
   const phoneUse = panel === "Phone Use" && screen.layer === "settings-os-phone-use";
   const sandboxedPlay = panel === "Sandboxed Play" && screen.layer === "settings-os-sandboxed-play";
@@ -1427,7 +1462,7 @@ function screenReadKind(request: string) {
 // spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
 function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typeof screenReadKind>>, shared?: string) {
   if (read === "menu") return { facts: [sharedScreenText(screen, true)], partial: screen.truncated };
-  const { view, panel } = screenTitles(screen);
+  const { view, panel, notice } = screenTitles(screen);
   const list = typeof read === "object" && read.kind === "list" ? read : undefined;
   const timerPresets = screen.view === "clock" && /^clock-timers?$/u.test(screen.layer ?? "");
   const requested = screen.controls.flatMap((control) => {
@@ -1473,9 +1508,9 @@ function screenFacts(screen: ScreenDescription, read: NonNullable<ReturnType<typ
   }
   if (list && requested.length === 0) return { facts: ["I don’t see any matching controls on this screen."], partial: screen.truncated };
   const selected = list ? undefined : controls.find(({ role, label, state }) => role === "tab" && state === "selected" && screen.tab === label);
-  const title = panel === undefined || panel === view ? `The current view is ${view}`
+  const title = notice ?? (panel === undefined || panel === view ? `The current view is ${view}`
     : typeof read === "object" && read.enabledOnly ? `The current view is ${view}. The open section is ${panel}`
-    : `${panel} is open in ${view}`;
+    : `${panel} is open in ${view}`);
   const facts = read === "selection" || list ? [] : [selected ? `${title} with the \u201c${selected.label}\u201d tab selected.` : title + "."];
   const limit = typeof read === "object" && read.kind === "facts" ? read.limit : undefined;
   const names = limit === undefined ? undefined : new Set<string>();

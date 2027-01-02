@@ -705,6 +705,22 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(await runtime.runPromise(screenAction(timerFill, owner, false, staleFill))).toEqual(refusal);
       expect([clicks, timer.value]).toEqual([0, "Tea"]);
 
+      const labelVisit = () => screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
+      const beforeEdit = labelVisit();
+      for (const text of ["Rice", "Tea"]) {
+        timer.value = text;
+        timer.dispatchEvent(new Event("input", { bubbles: true }));
+        expect(screenRunNow(timerFill, false, beforeEdit)).toBe("ControlNotRun");
+        expect(await runtime.runPromise(screenAction(timerFill, owner, false, beforeEdit))).toEqual(refusal);
+        expect(timer.value).toBe(text);
+      }
+      const beforeFocus = labelVisit();
+      timer.addEventListener("focus", () => { timer.value = "Milk"; }, { once: true });
+      expect(await runtime.runPromise(screenAction(timerFill, owner, false, beforeFocus))).toEqual(refusal);
+      expect(timer.value).toBe("Milk");
+      timer.value = "Tea";
+      timer.dispatchEvent(new Event("change", { bubbles: true }));
+
       const current = screenShown("clock", 1, false, true, false);
       const clock = screenVisit(current, "Press Next");
       const timerVisit = screenVisit(current, "Fill Timer label");

@@ -21,6 +21,7 @@ sealed class ScreenControl(val label: String, val role: String) {
     class ReadOnlyOption(label: String, disabled: Boolean) : ScreenControl(label, if (disabled) "option-disabled" else "option")
     class SelectedOption(label: String) : ScreenControl(label, "selected")
     class Button(label: String, val press: suspend () -> Boolean?) : ScreenControl(label, "button")
+    class ReviewedRow(label: String, val press: suspend () -> Boolean?) : ScreenControl(label, AlphaIpcContract.REVIEWED_ROW_ROLE)
     class Toggle(label: String, checked: Boolean, val press: suspend () -> Boolean?) :
         ScreenControl(label, if (checked) "toggle-on" else "toggle-off")
     class Field(label: String, val multiline: Boolean = false, val fill: suspend (String) -> Boolean?) : ScreenControl(label, "field")
@@ -82,6 +83,7 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
         if (current.caller !== caller || current.state !== state) return false
         val run: (suspend () -> Boolean?) = when (val control = current.controlsById[actionId]) {
             is ScreenControl.Button -> control.press.takeIf { input == ScreenInput.Press }
+            is ScreenControl.ReviewedRow -> control.press.takeIf { input == ScreenInput.Press }
             is ScreenControl.Toggle -> control.press.takeIf { input == ScreenInput.Press }
             is ScreenControl.Field -> {
                 val value = (input as? ScreenInput.Fill)?.value ?: return false

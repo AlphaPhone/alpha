@@ -2,6 +2,8 @@ package ai.alphacompute.ipc;
 
 import android.content.ComponentName;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -144,6 +146,9 @@ public final class SuiteScreenObservation {
     private static final Pattern BROWSER_TAB_POSITION_LABEL = Pattern.compile(BROWSER_TAB_POSITION + " [1-8]");
     private static final int MAX_BROWSER_OTHER_TABS = 7;
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
+    private static final String CALENDAR_NEW_REMINDER = "calendar-new-reminder";
+    private static final String CALENDAR_REMINDER_DRAFT_TITLE = "Calendar reminder draft";
+    private static final Set<String> CALENDAR_REMINDER_FIELDS = Set.of("Title", "Calendar date", "Reminder time", "Notes");
     private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
     private static final String REMINDERS_SEARCH = "reminders-search";
     private static final String SEARCH_REMINDERS = "Search reminders";
@@ -415,6 +420,20 @@ public final class SuiteScreenObservation {
             && "messages-search".equals(layer) && "button".equals(role) && "Clear search".equals(label);
     }
 
+    private static boolean signedMessagesApp(Profile profile) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
+            && "messages".equals(profile.app().id()) && "ai.alphacompute.messages".equals(profile.app().applicationId());
+    }
+
+    private static boolean messageFilterChip(String role, String label) {
+        return "toggle".equals(role) && ("All".equals(label) || "Unread".equals(label));
+    }
+
+    public static boolean filtersMessagesThreads(Profile profile, String layer, String role, String label) {
+        return signedMessagesApp(profile) && ("messages-list".equals(layer) || "messages-search".equals(layer))
+            && messageFilterChip(role, label);
+    }
+
     public static boolean retriesMessagesThreads(Profile profile, String layer, String role, String label) {
         return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
@@ -596,6 +615,36 @@ public final class SuiteScreenObservation {
     private static boolean signedCalendarApp(Profile profile) {
         return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
             && "calendar".equals(profile.app().id()) && "ai.alphacompute.calendar".equals(profile.app().applicationId());
+    }
+
+    private static Offer calendarNewReminder(long revision, JSONArray controls) {
+        if (controls.length() > CALENDAR_REMINDER_FIELDS.size()) return null;
+        var fields = new ArrayList<Control>(controls.length());
+        var remaining = new HashSet<>(CALENDAR_REMINDER_FIELDS);
+        var ids = new HashSet<String>();
+        for (int index = 0; index < controls.length(); index++) {
+            var entry = controls.optJSONObject(index);
+            if (entry == null || !(entry.opt("label") instanceof String label) || !remaining.remove(label)) return null;
+            var field = exactControl(entry, "field", label);
+            if (field == null || !ids.add(field.id())) return null;
+            fields.add(field);
+        }
+        return new Offer(revision, CALENDAR_NEW_REMINDER, List.copyOf(fields), CALENDAR_REMINDER_DRAFT_TITLE);
+    }
+
+    private static boolean calendarReminderInput(String label, String value) {
+        if (label == null || !CALENDAR_REMINDER_FIELDS.contains(label) || value == null || value.length() > 4_000) return false;
+        if ("Reminder time".equals(label)) return CLOCK_DRAFT_TIME.matcher(value).matches();
+        if ("Calendar date".equals(label)) {
+            try {
+                return value.length() == 10 && LocalDate.parse(value).getYear() >= 1000;
+            } catch (DateTimeParseException invalid) {
+                return false;
+            }
+        }
+        boolean notes = "Notes".equals(label);
+        return value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(notes && (code == '\n' || code == '\t')))
+            || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
     }
 
     // spec/app/calendar/index.md, "Choosing a layout closes the menu, and the agenda goes back to today"
@@ -843,10 +892,14 @@ public final class SuiteScreenObservation {
             }
             if (filesMediaLayer(layer)) return filesMediaOffer(profile, revision.longValue(), layer, controls);
             String status = switch (layer) {
-                case "calendar-reminder-draft" -> "Calendar reminder draft";
+                case "calendar-reminder-draft" -> CALENDAR_REMINDER_DRAFT_TITLE;
                 case "calendar-event-changed" -> "Event changed";
                 case "browser-loading" -> "Loading page";
                 case "camera-recording" -> "Recording video";
+                case "camera-failed" -> "Can’t start camera";
+                case "camera-mic-off" -> "Mic off";
+                case "maps-guidance" -> "Navigation";
+                case "maps-arrived" -> "Arrived";
                 case "inbox-copy-saving" -> "Saving to Gmail";
                 case "inbox-copy-saved" -> "Saved to Gmail";
                 case "inbox-copy-deleting" -> "Deleting Gmail copy";
@@ -856,6 +909,24 @@ public final class SuiteScreenObservation {
             if (status != null) {
                 return layer.startsWith(profile.app().id() + "-") && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), status) : null;
+            }
+            String automationTitle = switch (layer) {
+                case "workflows-automation-review" -> "Review automation";
+                case "workflows-automation-detail" -> "Agent automation";
+                case "workflows-automation-actions" -> "More automation actions";
+                case "workflows-automation-edit" -> "Edit prompt";
+                default -> null;
+            };
+            if (automationTitle != null) {
+                return signedWorkflowsApp(profile) && controls.length() == 0
+                    ? new Offer(revision.longValue(), layer, List.of(), automationTitle) : null;
+            }
+            if (CALENDAR_NEW_REMINDER.equals(layer)) {
+                return signedCalendarApp(profile) ? calendarNewReminder(revision.longValue(), controls) : null;
+            }
+            if ("calendar-event-actions".equals(layer)) {
+                return signedCalendarApp(profile)
+                    ? singleButtonOffer(revision.longValue(), layer, controls, "Edit event", "Event actions") : null;
             }
             if ("calendar-calendars".equals(layer) || "calendar-reminder-discard".equals(layer)) {
                 boolean discard = "calendar-reminder-discard".equals(layer);
@@ -998,11 +1069,12 @@ public final class SuiteScreenObservation {
             boolean inboxSearch = "inbox-search".equals(layer);
             boolean inboxAttachment = "inbox-attachment".equals(layer);
             boolean inboxOptions = "inbox-options".equals(layer);
-            boolean messages = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean messagesApp = "messages".equals(profile.app().id());
+            boolean messages = messagesApp && APP_ACTION.equals(profile.carrier());
             boolean messagesList = "messages-list".equals(layer);
-            if (messagesList && (!messages || controls.length() > 3)) return null;
             boolean messagesSearch = "messages-search".equals(layer);
-            if (messagesSearch && (!messages || controls.length() > 3)) return null;
+            boolean messagesThreads = messagesList || messagesSearch;
+            if (messagesThreads && (!signedMessagesApp(profile) || controls.length() > 5)) return null;
             boolean newMessage = "messages-new".equals(layer);
             if (newMessage && (!messages || controls.length() > 4)) return null;
             boolean messageConversation = "messages-conversation".equals(layer);
@@ -1242,6 +1314,7 @@ public final class SuiteScreenObservation {
                 case INBOX_MESSAGE -> "Message details";
                 case INBOX_MESSAGE_ACTIONS -> "Message actions";
                 case "inbox-attachment" -> "Attachment";
+                case "inbox-folders" -> "Mail folders";
                 case "inbox-options" -> "Mail options";
                 case "inbox-search" -> "Search mail";
                 case "messages-list" -> "Messages";
@@ -1381,6 +1454,10 @@ public final class SuiteScreenObservation {
                     && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
+                boolean filterChip = messagesApp && messageFilterChip(role, label);
+                boolean messageFilter = messagesThreads && filterChip;
+                if (filterChip && (!messagesThreads || disabled || consequence != null || control.has(VALUE))) return null;
+                if (messagesApp && "Close search".equals(label) && !messagesSearch) return null;
                 boolean emailPosition = opensInboxEmail(profile, layer, role, label);
                 if (emailPosition) {
                     if (control.length() != 4 || id == null || !"destructive".equals(consequence)) return null;
@@ -1663,7 +1740,7 @@ public final class SuiteScreenObservation {
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || ("Recenter".equalsIgnoreCase(label.strip())
-                        && (!"Recenter".equals(label) || !canRecenter(profile, layer) || !namedButton))
+                        && (!"Recenter".equals(label) || !mapsSurface(profile, layer) || !namedButton))
                     || ((mapsShare || mapsPlace && ("Back".equals(label) || "Share".equals(label))) && !namedButton)
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsPlace || mapsCredits)
                         || ((mapsSearch || mapsPlace) && control.length() != 3)
@@ -1716,10 +1793,11 @@ public final class SuiteScreenObservation {
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
                         || "field".equals(role) && "To".equals(label) || messageDraftField(profile, layer, role, label)
                         || (!disabled && consequence == null && loadsMoreMessageContacts(profile, layer, role, label)))))
-                    || (messagesList && (disabled || consequence != null || id == null || !"button".equals(role)
+                    || (messagesList && !messageFilter && (disabled || consequence != null || id == null || !"button".equals(role)
                         || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label) || "Retry".equals(label))))
-                    || (messagesSearch && (disabled || consequence != null || id == null
-                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label) || "Retry".equals(label))
+                    || (messagesSearch && !messageFilter && (disabled || consequence != null || id == null
+                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label)
+                            || "Close search".equals(label) || "Retry".equals(label))
                             || "field".equals(role) && "Search conversations".equals(label))))
                     || ("Older conversations".equals(label) && !loadsOlderConversations(profile, layer, role, label))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
@@ -1763,6 +1841,8 @@ public final class SuiteScreenObservation {
                     || ((label.stripLeading().regionMatches(true, 0, CONTACT_POSITION_PREFIX, 0, CONTACT_POSITION_PREFIX.length())
                         || "contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label))
                         && (control.length() != 3 || id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
+                    || ("Search Maps".equals(label) && (!mapSearchField(profile, layer, role) || id == null || control.length() != 3))
+                    || ("maps-browse".equals(layer) && "Search".equals(label) && !namedButton)
                     || (mapsSearch && "Clear search".equals(label) && id == null)
                     || (maps(profile) && MAPS_CATEGORIES.contains(label) && (!mapsSearch || !namedButton))
                     || (MAPS_SEARCH_RESIZES.contains(label) && (!mapsSearch || id == null || control.length() != 3))
@@ -1789,7 +1869,8 @@ public final class SuiteScreenObservation {
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
-                String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
+                String visibleValue = messageFilter ? (id == null ? "on" : "off")
+                    : remindersSortFilter && id == null ? "selected" : wireValue;
                 var parsed = new Control(id, role, label, consequence, disabled, visibleValue);
                 if (timerDraft && !validTimerDraftControl(parsed)) return null;
                 allowed.add(parsed);
@@ -1827,6 +1908,7 @@ public final class SuiteScreenObservation {
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
             if (telegramList && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || labels.contains("press Clear search") && labels.contains("press Telegram options"))) return null;
+            if ("maps-browse".equals(layer) && labels.contains("field Search Maps") && !labels.contains("press Search")) return null;
             if (mapsSearch && allowed.stream().filter(control -> MAPS_SEARCH_RESIZES.contains(control.label())).count() > 1) return null;
             if (mapsSearch && (lastMapResult > 0 || labels.contains("press Clear search"))
                 && (labels.contains("press Recenter") || allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label())))) return null;
@@ -1840,6 +1922,9 @@ public final class SuiteScreenObservation {
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
+            if (messagesThreads && !validMessagesFilters(allowed, labels)) return null;
+            if (messagesSearch && labels.contains("press Close search") && (!labels.contains("field Search conversations")
+                || labels.contains("press Clear search") || labels.contains("press Retry"))) return null;
             if (messageConversation && labels.contains("press Message attachments") && !labels.contains("field Message")) return null;
             if (slackSections && labels.contains("press Clear search") && (labels.contains("press Slack options")
                 || labels.contains("press New message") || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
@@ -1849,6 +1934,17 @@ public final class SuiteScreenObservation {
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
         }
+    }
+
+    // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+    private static boolean validMessagesFilters(List<Control> controls, Set<String> labels) {
+        boolean all = labels.contains("press All");
+        boolean unread = labels.contains("press Unread");
+        if (!all && !unread) return controls.size() <= 3;
+        if (!all || !unread || labels.contains("press Retry")) return false;
+        if (controls.stream().filter(control -> control.id() == null).count() != 1) return false;
+        return !labels.contains("press Older conversations")
+            || controls.stream().anyMatch(control -> "All".equals(control.label()) && control.id() == null);
     }
 
     private static boolean validPhotoSections(List<Control> controls, int mediaPositions) {
@@ -1975,14 +2071,19 @@ public final class SuiteScreenObservation {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
-    private static boolean canRecenter(Profile profile, String layer) {
-        return maps(profile) && "ai.alphacompute.maps".equals(profile.app().applicationId())
+    private static boolean mapsSurface(Profile profile, String layer) {
+        return maps(profile) && !profile.cameraCapture() && "ai.alphacompute.maps".equals(profile.app().applicationId())
             && ("maps-browse".equals(layer) || "maps-search".equals(layer));
+    }
+
+    private static boolean mapSearchField(Profile profile, String layer, String role) {
+        return mapsSurface(profile, layer) && "field".equals(role);
     }
 
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     public static boolean waitsForMapsSheet(Profile profile, String layer, String role, String label) {
-        return maps(profile) && "button".equals(role) && (("Recenter".equals(label) && canRecenter(profile, layer))
+        if ("maps-browse".equals(layer) && "Search Maps".equals(label)) return mapSearchField(profile, layer, role);
+        return maps(profile) && "button".equals(role) && (("Recenter".equals(label) && mapsSurface(profile, layer))
             || ("maps-browse".equals(layer) && "Search".equals(label))
             || ("maps-place".equals(layer) && "Resize place sheet".equals(label))
             || ("maps-search".equals(layer) && (MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
@@ -1992,8 +2093,8 @@ public final class SuiteScreenObservation {
 
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
-            case "maps-browse" -> maps(profile) && "button".equals(role)
-                && ("Search".equals(label) || "Recenter".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
+            case "maps-browse" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
+                || ("button".equals(role) && ("Search".equals(label) || "Recenter".equals(label) || "Retry map".equals(label) || "Map credits".equals(label))));
             case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
             case "maps-share" -> maps(profile) && "button".equals(role) && "Close share".equals(label);
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
@@ -2020,10 +2121,18 @@ public final class SuiteScreenObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if ("Search Maps".equals(label)) {
+            return mapSearchField(profile, layer, role) && value != null && value.length() <= 300
+                && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029
+                    || Character.getType(code) == Character.SURROGATE);
+        }
         if (listSearchLabel(profile, layer, label)) {
             return "field".equals(role) && label.equals(listSearchField(profile, layer)) && value != null && value.length() <= 4_000
                 && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029
                     || Character.getType(code) == Character.SURROGATE);
+        }
+        if (CALENDAR_NEW_REMINDER.equals(layer)) {
+            return signedCalendarApp(profile) && "field".equals(role) && calendarReminderInput(label, value);
         }
         if ("inbox-compose".equals(layer) || inboxResponseTitle(layer) != null) {
             return signedInboxApp(profile) && inboxDraftField(role, label) && value != null && value.length() <= 4_000
