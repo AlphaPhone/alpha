@@ -402,14 +402,19 @@ function SelfTimerControl({ selfTimer, active, counting, visit, preview, onCycle
 }) {
   const drawn = (button: HTMLButtonElement, seconds: SelfTimer) => !button.disabled && screenFullyVisible(button)
     && !isScreenTargetProtected(button) && button.getAttribute("aria-label") === timerLabel(seconds);
+  const cycle = (button: HTMLButtonElement, press?: () => boolean): false | (() => boolean) => {
+    if (!preview?.current() || !drawn(button, selfTimer)) return false;
+    if (press) {
+      if (!press()) return false;
+    } else onCycle();
+    return () => preview.current() && drawn(button, nextTimer(selfTimer));
+  };
   const bind = (button: HTMLButtonElement | null) => {
     if (!button) return;
     const release = bindScreenControlVisit(button, preview && !counting ? visit : false);
     if (!preview?.suite || counting) return release;
-    const retire = suiteScreenConfirmation(button, `${preview.frame}:${selfTimer}`, async (press, current) => {
-      if (!current() || !preview.current() || !drawn(button, selfTimer) || !press()) return false;
-      return () => preview.current() && drawn(button, nextTimer(selfTimer));
-    });
+    const retire = suiteScreenConfirmation(button, `${preview.frame}:${selfTimer}`, (press, current) =>
+      Promise.resolve(current() && cycle(button, press)));
     return () => { retire(); release(); };
   };
   return (
@@ -423,11 +428,7 @@ function SelfTimerControl({ selfTimer, active, counting, visit, preview, onCycle
       data-screen-press-receipt=""
       disabled={!active || counting}
       onClick={({ currentTarget }) => {
-        if (!claimScreenPress(currentTarget, async () => {
-          if (!preview?.current() || !drawn(currentTarget, selfTimer)) return false;
-          onCycle();
-          return () => preview.current() && drawn(currentTarget, nextTimer(selfTimer));
-        })) onCycle();
+        if (!claimScreenPress(currentTarget, () => Promise.resolve(cycle(currentTarget)))) onCycle();
       }}
       className={cn(
         "relative flex size-13 shrink-0 items-center justify-center gap-0.5 rounded-full transition-colors duration-base disabled:opacity-45",
