@@ -1378,6 +1378,7 @@ public final class SuiteScreenObservation {
             List<Control> allowed = new ArrayList<>();
             String searchField = listSearchField(profile, layer);
             boolean hasCameraCapture = false;
+            boolean hasSelfTimer = false;
             boolean hasSelectedTab = false;
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
             var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
@@ -1615,7 +1616,13 @@ public final class SuiteScreenObservation {
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
                 if ("Focus at center".equalsIgnoreCase(label.strip()) && !"Focus at center".equals(label)) return null;
-                if (("Dismiss camera message".equals(label) || "Focus at center".equals(label))
+                boolean selfTimer = label.stripLeading().regionMatches(true, 0, "Self-timer", 0, "Self-timer".length());
+                if (selfTimer) {
+                    if (hasSelfTimer || !("Self-timer off".equals(label) || "Self-timer 3s".equals(label)
+                        || "Self-timer 10s".equals(label))) return null;
+                    hasSelfTimer = true;
+                }
+                if ((selfTimer || "Dismiss camera message".equals(label) || "Focus at center".equals(label))
                     && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                         || !AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(profile.app().applicationId())
                         || !"camera-mode".equals(layer) || !namedButton)) return null;
@@ -1932,7 +1939,7 @@ public final class SuiteScreenObservation {
             if (mapsSearch && (lastMapResult > 0 || labels.contains("press Clear search"))
                 && (labels.contains("press Recenter") || allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label())))) return null;
             // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
-            if (labels.contains("press Focus at center") && labels.contains("press Dismiss camera message")) return null;
+            if ((hasSelfTimer || labels.contains("press Focus at center")) && labels.contains("press Dismiss camera message")) return null;
             // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
             if (labels.contains("press Recenter") && (labels.contains("press Retry map")
                 || labels.contains("press Raise the search") || labels.contains("press Lower the search"))) return null;

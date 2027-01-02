@@ -17,7 +17,7 @@ import type { Attached } from "../assistant/talk.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { answer, applying, contained, due, fresh, reacting, receipted, receiptedStream, run, started, stream, together, untimed, type Due, type Job, type SentBy } from "../runtime/index.vibe"
 import { checkPendingCopy } from "./pending-copy.ts"
-import { From } from "../runtime/index.vibe"
+import { createShelf, From, type Shelf } from "../runtime/index.vibe"
 
 type Phone = SentBy<"Phone">
 type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | Layers.Machine | Device | SystemSettings | PhotosPort, Phone>
@@ -58,6 +58,7 @@ export interface CameraThumbnails {
 
 /** The data behind the machine's identities: native receipts, the viewfinder element and focus coordinates. */
 export service CameraAssets {
+  readonly microphoneAnswered: Shelf<boolean>
   bind(element: HTMLVideoElement | null): void!!
   readonly mounted: Stream.Stream<boolean>
   readonly shutter: Semaphore.Semaphore
@@ -93,6 +94,7 @@ const assets = Layer.effect(CameraAssets, effect {
     for (const media of captures.values()) try port.release(media)
   })
   return {
+    microphoneAnswered: createShelf(false),
     bind: (element: HTMLVideoElement | null) => effect {
       try port.bind(element)
       try SubscriptionRef.set(mounted, element !== null)
@@ -272,7 +274,13 @@ function carry(fx: Camera.Effect, proof: Proven<Camera.Done, "app__camera", Came
   const filedIf = (happened: boolean) => happened ? filed() : undefined
   switch (fx.tag) {
     case "AskAccess": return answer("camera permission", receipted(permission("camera"), answeredAsk, filed), { type: "accessIs", grant: "Unasked", now: untimed }, From.phone)
-    case "AskMicrophone": return answer("mic permission", receipted(permission("microphone"), answeredAsk, filed), { type: "microphoneIs", grant: "Unasked" }, From.phone)
+    case "AskMicrophone": return stream("mic permission", Stream.concat(
+      Stream.fromEffect(receipted(permission("microphone"), answeredAsk, filed)),
+      Stream.fromEffectDrain(effect {
+        const assets = try CameraAssets
+        assets.microphoneAnswered.set(true)
+      }),
+    ), { type: "microphoneIs", grant: "Unasked" }, From.phone)
     case "OpenSettings": return run("camera settings", effect {
       const opened = try (try SystemSettings).open("AppPermissions", "")
       filedIf(opened !== "NotAtAll")

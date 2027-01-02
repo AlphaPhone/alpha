@@ -3373,7 +3373,12 @@ public final class AlphaSuitePolicyTest {
         assertNull(SuiteScreenObservation.offer(camera, focus.replace("Focus at center", "Focus at center ")));
         String notice = "{\"role\":\"button\",\"label\":\"Dismiss camera message\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"}";
         assertNull(SuiteScreenObservation.offer(camera, focus.replace("]}", "," + notice + "]}")));
-        for (String label : List.of("Dismiss camera message", "Focus at center")) {
+        String timer = template.formatted("Self-timer off", handle);
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("]}", "," + notice + "]}")));
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("]}", "," + notice.replace("Dismiss camera message", "Self-timer 3s") + "]}")));
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("Self-timer off", "Self-timer 5s")));
+        assertNull(SuiteScreenObservation.offer(camera, timer.replace("Self-timer off", " self-timer off")));
+        for (String label : List.of("Dismiss camera message", "Focus at center", "Self-timer off", "Self-timer 3s", "Self-timer 10s")) {
             String offer = template.formatted(label, handle);
             assertEquals(List.of(new SuiteScreenObservation.Control(handle, "button", label, null, false)),
                 SuiteScreenObservation.offer(camera, offer).controls());

@@ -1,7 +1,7 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos"; spec/app/camera/index.md, "Story: Let Alpha take a photo"
 import { Button, cn, focusRing, pageMark } from "@repo/ui";
 import { Camera as CameraIcon, ChevronLeft, MicOff, SwitchCamera, Timer, Video, X, Zap, ZapOff } from "lucide-react";
-import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent, type RefCallback } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type RefCallback } from "react";
 import type { Camera as Visit, Event, FlashSetting, Lens, Mode, Said } from "../../gen/app__camera.ts";
 import { chosenLens, flashOf, free, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
 import { Machine as CameraMachine } from "../../gen/app__camera.effect.vibe";
@@ -12,7 +12,7 @@ import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__came
 import { allows } from "../../gen/kit__permission.ts";
 import { CameraPort, openCameraCapture, type CameraMedia, type LensFacts, type Point } from "../platform/index.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { shallow, useTimed } from "../runtime/ui.tsx";
+import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { drawsAppBack, type Shell } from "../../gen/app__shell.ts";
@@ -20,7 +20,7 @@ import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { approveCapture, CameraAssets, cameraScreenPress, focus, focusFrame, openLastForScreen, shutter, zoomStops, type CameraThumbnails, type CenterFocus, type ZoomSetting, type camera } from "./camera.vibe";
-import { cameraCaptureDrawn, claimScreenPress, isScreenTargetProtected, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, cameraCaptureDrawn, claimScreenPress, isScreenTargetProtected, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { suiteCameraCapture, suiteScreenConfirmation, suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { Effect, Fiber, type Layer } from "effect";
 import { From } from "../runtime/index.vibe";
@@ -307,7 +307,7 @@ function Access({ state, present, native, can, fire, takeSilent }: {
   const ask = { type: noCamera ? "askAccess" : "askMicrophone" } as const;
   const allow = failed ? undefined : can(ask) ? ask : native && can({ type: "openSettings" }) ? { type: "openSettings" } as const : undefined;
   const settled = free(state) && state.pending.length === 0 && state.film.stage !== "Checking"
-    && (!state.mic.asked || allows(state.mic)) && (!state.permission.asked || !noCamera);
+    && (!state.mic.asked || state.mic.grant !== "Unasked") && (!state.permission.asked || !noCamera);
   const layer = !standalone || state.covered || captureOpen(state.agent) ? undefined
     : noCamera && allow ? "camera-access" : !settled ? undefined
       : failed ? "camera-failed" : noMic && ready(state) ? "camera-mic-off" : undefined;
@@ -387,19 +387,48 @@ function LastCapture({ id, media, thumbnails, open, openFromAsk, bindNative }: {
   );
 }
 
-function SelfTimerControl({ selfTimer, active, counting, onCycle }: {
-  selfTimer: 0 | 3 | 10;
+type SelfTimer = 0 | 3 | 10;
+type TimerPreview = { readonly frame: string; readonly current: () => boolean };
+const nextTimer = (seconds: SelfTimer): SelfTimer => seconds === 0 ? 3 : seconds === 3 ? 10 : 0;
+const timerLabel = (seconds: SelfTimer) => seconds === 0 ? "Self-timer off" : `Self-timer ${seconds}s`;
+
+function SelfTimerControl({ selfTimer, active, counting, visit, preview, onCycle }: {
+  selfTimer: SelfTimer;
   active: boolean;
   counting: boolean;
+  visit: object;
+  preview: TimerPreview | undefined;
   onCycle: () => void;
 }) {
+  const drawn = (button: HTMLButtonElement, seconds: SelfTimer) => !button.disabled && screenFullyVisible(button)
+    && !isScreenTargetProtected(button) && button.getAttribute("aria-label") === timerLabel(seconds);
+  const bind = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    const release = bindScreenControlVisit(button, visit);
+    if (!preview || counting) return release;
+    const retire = suiteScreenConfirmation(button, `${preview.frame}:${selfTimer}`, async (press, current) => {
+      if (!current() || !preview.current() || !drawn(button, selfTimer) || !press()) return false;
+      return () => preview.current() && drawn(button, nextTimer(selfTimer));
+    });
+    return () => { retire(); release(); };
+  };
   return (
     <button
+      ref={bind}
       type="button"
-      aria-label={selfTimer === 0 ? "Self-timer off" : `Self-timer ${selfTimer}s`}
+      aria-label={timerLabel(selfTimer)}
       data-alpha-camera="self-timer"
+      data-alpha-suite-control={preview && !counting ? "" : undefined}
+      data-alpha-suite-ready={preview && !counting ? selfTimer : undefined}
+      data-screen-press-receipt=""
       disabled={!active || counting}
-      onClick={onCycle}
+      onClick={({ currentTarget }) => {
+        if (!claimScreenPress(currentTarget, async () => {
+          if (!drawn(currentTarget, selfTimer)) return false;
+          onCycle();
+          return () => drawn(currentTarget, nextTimer(selfTimer));
+        })) onCycle();
+      }}
       className={cn(
         "relative flex size-13 shrink-0 items-center justify-center gap-0.5 rounded-full transition-colors duration-base disabled:opacity-45",
         selfTimer > 0 ? "bg-foreground/18 text-camera-focus" : "text-foreground/75 hover:text-foreground",
@@ -427,7 +456,7 @@ function CountdownOverlay({ seconds }: { seconds: number }) {
 }
 
 function useCameraCountdown(runtime: Shown<Runtime>["runtime"]) {
-  const [selfTimer, setSelfTimer] = useState<0 | 3 | 10>(0);
+  const [selfTimer, setSelfTimer] = useState<SelfTimer>(0);
   const [countdown, setCountdown] = useState<number | null>(null);
   const countdownFiberRef = useRef<Fiber.Fiber<void, unknown> | undefined>(undefined);
   const cancelCountdown = useCallback(() => {
@@ -454,12 +483,12 @@ function useCameraCountdown(runtime: Shown<Runtime>["runtime"]) {
     countdownFiberRef.current = runtime.runFork(program);
   }, [cancelCountdown, runtime]);
   const cycleSelfTimer = useCallback(() => {
-    setSelfTimer((current) => current === 0 ? 3 : current === 3 ? 10 : 0);
+    setSelfTimer(nextTimer);
   }, []);
   return { selfTimer, countdown, cancelCountdown, startCountdown, cycleSelfTimer };
 }
 
-function CameraCaptureBar({ state, last, assets, standalone, video, inProgress, active, activeCountdown, videoShutter, photoShutter, selfTimer, openCapture, openLastFromAsk, bindNativeCapture, onShutter, onCycleSelfTimer }: {
+function CameraCaptureBar({ state, last, assets, standalone, video, inProgress, active, activeCountdown, videoShutter, photoShutter, selfTimer, timerPreview, openCapture, openLastFromAsk, bindNativeCapture, onShutter, onCycleSelfTimer }: {
   state: Visit;
   last: CameraMedia | undefined;
   assets: { readonly thumbnails: CameraThumbnails };
@@ -470,13 +499,17 @@ function CameraCaptureBar({ state, last, assets, standalone, video, inProgress, 
   activeCountdown: number | null;
   videoShutter: boolean;
   photoShutter: boolean;
-  selfTimer: 0 | 3 | 10;
+  selfTimer: SelfTimer;
+  timerPreview: TimerPreview | undefined;
   openCapture: () => void;
   openLastFromAsk: (button: HTMLButtonElement) => boolean;
   bindNativeCapture?: RefCallback<HTMLButtonElement>;
   onShutter: () => void;
   onCycleSelfTimer: () => void;
 }) {
+  const counting = activeCountdown !== null;
+  const visit = useMemo(() => ({ camera: state.visit, preview: state.preview, video, selfTimer, counting }),
+    [state.visit, state.preview, video, selfTimer, counting]);
   return (
     <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-(--alpha-dock-bar-clearance,0px) landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", bands.capture)}>
       {last !== undefined ? (
@@ -485,6 +518,7 @@ function CameraCaptureBar({ state, last, assets, standalone, video, inProgress, 
       ) : <span aria-hidden className="size-13" />}
       <button
         type="button"
+        ref={(button) => button ? bindScreenControlVisit(button, visit) : undefined}
         aria-label={activeCountdown !== null ? "Cancel countdown" : !video ? "Take photo" : state.film.stage === "Running" ? "Stop recording" : "Start recording"}
         aria-busy={state.shot !== 0 || inProgress && state.film.stage !== "Running"}
         disabled={!active || (activeCountdown === null && (video ? !videoShutter : !photoShutter))}
@@ -501,7 +535,7 @@ function CameraCaptureBar({ state, last, assets, standalone, video, inProgress, 
         )}
       </button>
       {!video && !inProgress ? (
-        <SelfTimerControl selfTimer={selfTimer} active={active} counting={activeCountdown !== null} onCycle={onCycleSelfTimer} />
+        <SelfTimerControl selfTimer={selfTimer} active={active} counting={counting} visit={visit} preview={timerPreview} onCycle={onCycleSelfTimer} />
       ) : <span aria-hidden className="size-13" />}
     </div>
   );
@@ -514,6 +548,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const launcher = useCanvas(alpha.runtime, launcherOf).state;
   const standalone = useStandaloneAppSurface();
   const { selfTimer, countdown, cancelCountdown, startCountdown, cycleSelfTimer } = useCameraCountdown(runtime);
+  const assets = runtime.runSync(CameraAssets);
+  const microphoneAnswered = useStore(assets.microphoneAnswered);
   const bind = useCallback((video: HTMLVideoElement | null) => {
     if (!video) return;
     void runtime.runPromiseExit(Effect.flatMap(CameraAssets, (assets) => assets.bind(video)));
@@ -533,7 +569,6 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   );
 
   const port = runtime.runSync(CameraPort);
-  const assets = runtime.runSync(CameraAssets);
   const lens = runtime.runSync(assets.lens(state.preview));
   const last = state.last === 0 ? undefined : runtime.runSync(assets.read(state.last));
   const can: Can = (event) => permits(event, "Owner");
@@ -592,6 +627,10 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const thinLens = thinViewfinder && native && canFlip;
   const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
   const thinFocus = standalone && native && thinViewfinder ? focusFrame(state) : undefined;
+  const timerPreview = !video && thinFocus !== undefined ? {
+    frame: thinFocus,
+    current: () => focusFrame(runtime.runSync(Effect.flatMap(CameraMachine, (machine) => machine.get()))) === thinFocus,
+  } : undefined;
   const capture = last?.ownedCapture;
   const thinCapture = standalone && native && thinViewfinder && free(state) && can({ type: "openLast" }) && capture !== undefined;
   const bindNativeCapture = thinCapture ? (button: HTMLButtonElement | null) => {
@@ -645,6 +684,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       aria-label="Camera"
       data-alpha-camera-root=""
       data-alpha-camera-native={native ? "" : undefined}
+      data-screen-withheld-view={state.showing && state.mic.asked && !microphoneAnswered ? "" : undefined}
       data-alpha-suite-layer={recordingVideo ? "camera-recording" : viewfinderLayer}
       data-alpha-suite-describe={recordingVideo ? "" : undefined}
       data-alpha-suite-ready={thinLight && video ? lightSetting : undefined}
@@ -748,7 +788,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
 
       <CameraCaptureBar state={state} last={last && can({ type: "openLast" }) ? last : undefined} assets={assets} standalone={standalone}
         video={video} inProgress={inProgress} active={active} activeCountdown={activeCountdown} videoShutter={videoShutter}
-        photoShutter={photoShutter} selfTimer={selfTimer} openCapture={openCapture} openLastFromAsk={openLastFromAsk}
+        photoShutter={photoShutter} selfTimer={selfTimer} timerPreview={timerPreview} openCapture={openCapture} openLastFromAsk={openLastFromAsk}
         bindNativeCapture={bindNativeCapture} onShutter={click} onCycleSelfTimer={cycleSelfTimer} />
     </section>
   );
