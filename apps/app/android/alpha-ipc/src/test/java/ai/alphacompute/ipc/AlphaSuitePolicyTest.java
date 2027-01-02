@@ -721,6 +721,16 @@ public final class AlphaSuitePolicyTest {
         var status = SuiteScreenObservation.offer(workflows, review);
         assertNotNull(status);
         assertEquals("Review automation", status.publicTitle());
+        for (var visible : Map.of("automation-edit", "Edit prompt", "automation-detail", "Agent automation",
+                "automation-actions", "More automation actions").entrySet()) {
+            String reading = review.replace("automation-review", visible.getKey());
+            var expected = new SuiteScreenObservation.Offer(3, "workflows-" + visible.getKey(), List.of(), visible.getValue());
+            assertEquals(expected, SuiteScreenObservation.offer(workflows, reading));
+            assertNull(SuiteScreenObservation.offer(wrongCarrier, reading));
+            assertNull(SuiteScreenObservation.offer(workflows, draft.replace("automation-draft", visible.getKey())));
+            assertNull(SuiteScreenObservation.offer(workflows, opener.replace("workflows-add", expected.layer())));
+            assertNull(SuiteScreenObservation.offer(workflows, reading.replace("\"controls\"", "\"text\":\"private\",\"controls\"")));
+        }
         assertTrue(status.controls().isEmpty());
         assertNull(SuiteScreenObservation.offer(wrongCarrier, review));
         assertNull(SuiteScreenObservation.offer(workflows, review.replace("\"controls\"", "\"title\":\"private\",\"controls\"")));
@@ -3326,6 +3336,7 @@ public final class AlphaSuitePolicyTest {
                 "camera-failed", "Can’t start camera",
                 "camera-mic-off", "Mic off",
                 "maps-guidance", "Navigation",
+                "maps-arrived", "Arrived",
                 "browser-loading", "Loading page").entrySet()) {
             String layer = status.getKey();
             var rule = AlphaSuitePolicy.defaults().ruleForId(layer.substring(0, layer.indexOf('-')));

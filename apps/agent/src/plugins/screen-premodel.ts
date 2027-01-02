@@ -1072,6 +1072,9 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["workflows", new Map([
     ["workflows-automation-draft", "New automation"],
     ["workflows-automation-review", "Review automation"],
+    ["workflows-automation-edit", "Edit prompt"],
+    ["workflows-automation-detail", "Agent automation"],
+    ["workflows-automation-actions", "More automation actions"],
     ["workflows-actions", "Workflow actions"],
     ["workflows-rename-draft", "Rename workflow"],
     ["workflows-rename-edited", "Rename workflow"],
@@ -1303,6 +1306,7 @@ function nativeSectionButton({ view, layer, tab }: ScreenDescription, { role, la
 const screenNotices: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
   ["calendar", new Map([["calendar-event-changed", "Event changed"]])],
   ["camera", new Map([["camera-failed", "Can’t start camera"], ["camera-mic-off", "Mic off"]])],
+  ["maps", new Map([["maps-arrived", "Arrived"]])],
   ["inbox", new Map([
     ["inbox-copy-saving", "Saving to Gmail"],
     ["inbox-copy-saved", "Saved to Gmail"],
@@ -1338,7 +1342,7 @@ function screenTitles(screen: ScreenDescription) {
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
   "Mail options", inboxActionsTitle, "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions",
-  "Alarm options", "City options", "Clock options", "Sort and filter", "Event actions", "Mail folders", "Workflow actions",
+  "Alarm options", "City options", "Clock options", "Sort and filter", "Event actions", "Mail folders", "Workflow actions", "More automation actions",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {

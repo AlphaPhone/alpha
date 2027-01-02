@@ -456,8 +456,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     ? { layer: placeReturnLayer, ref: (button: HTMLButtonElement | null) => bindPlaceExit(button, runtime, state) } as const : undefined;
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
-  const guidanceOnScreen = standalone && placeReturnLayer !== undefined && way !== undefined && !state.trip.away && !state.handedOver
-    && state.trip.guidance === "Going" && state.link.locator === "Guide" && !state.link.prompting;
+  const guidanceOnScreen = standalone && placeReturnLayer !== undefined && way !== undefined && !state.trip.away && !state.handedOver && !state.link.prompting
+    && ((state.trip.guidance === "Going" && state.link.locator === "Guide") || (state.trip.guidance === "Arrived" && state.link.locator === "Nobody"));
   const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
   const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, visible);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
@@ -1566,7 +1566,7 @@ function GuidanceHeader({ state, seen, spot, kept, way, onScreen }: { state: Sta
   return (
     <>
       <div data-host-chrome="" data-screen-withheld="" role="status"
-        data-alpha-suite-layer={onScreen ? "maps-guidance" : undefined} data-alpha-suite-describe={onScreen ? "notice" : undefined}
+        data-alpha-suite-layer={onScreen ? arrived ? "maps-arrived" : "maps-guidance" : undefined} data-alpha-suite-describe={onScreen ? "notice" : undefined}
         className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
         {arrived ? <Check aria-hidden className="size-13 shrink-0" /> : <Manoeuvre maneuver={turn?.maneuver} className="size-13" />}
         <div className="min-w-0">

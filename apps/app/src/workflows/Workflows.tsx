@@ -113,9 +113,10 @@ interface PendingListRead {
   ticket?: number;
 }
 
-/** Only a settled automation reading belongs to a detail visit. */
+/** A selected automation stays private throughout a review or unresolved change. */
 const selectAutomations = (a: Automations | undefined) => a === undefined ? undefined : {
-  editing: a.editing, reviewing: a.review.showing, files: canFile(a.change), detail: a.present && free(a) ? a : undefined,
+  editing: a.editing, reviewing: a.review.showing, files: canFile(a.change),
+  detail: a.row > 0 && !a.review.showing && canFile(a.change) ? a : undefined,
 };
 /** Whether a routine's switch may file a change. */
 const selectWorkflowFiles = (w: WorkflowState | undefined) => w !== undefined && canFile(w.change);
@@ -547,19 +548,30 @@ function WorkflowsSearchBar({ value, onChange, search }: {
   );
 }
 
-function AutomationDetail({ runtime, row, owner, waiting, detailRef }: {
+// spec/app/workflows/automations.md, "Story: See my automations"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function useAutomationReading(runtime: WorkflowsProps["runtime"], row: WorkflowRow | undefined, owner: number | undefined, reading: Automations | undefined) {
+  const runClosed = useSheet(runtime, (sheet) => sheet?.runId === 0);
+  const recapIdle = useRecap(runtime, (recap) => recap !== undefined && !inFlight(recap));
+  return runClosed && recapIdle && row && row.kind !== "Routine" && !row.removed && reading && reading.owner === owner && reading.row === row.number
+    ? reading : undefined;
+}
+
+function AutomationDetail({ runtime, row, owner, waiting, detailRef, reading }: {
   readonly detailRef?: RefCallback<HTMLElement>;
+  readonly reading: Automations | undefined;
   readonly runtime: WorkflowsProps["runtime"];
   readonly row: WorkflowRow;
   readonly owner: number;
   readonly waiting: boolean;
 }) {
+  const sourceOnly = row.kind === "Prompt" && reading?.list.status === "Failed" && !reading.editing;
   return (
     <div ref={detailRef} className="-mx-4 -mt-1 px-6 pt-2">
-      <p className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(row)} · {statusWord(row, waiting)}</p>
+      <p data-alpha-suite-layer={sourceOnly ? "workflows-automation-detail" : undefined} data-alpha-suite-describe={sourceOnly ? "notice" : undefined}
+        className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(row)} · {statusWord(row, waiting)}</p>
       {row.line !== "" && <p className="my-3.75 leading-chat">{detailWhen(row)}</p>}
       {row.summary !== "" && <p className="my-3.75 leading-chat whitespace-pre-wrap break-words">{row.summary}</p>}
-      <Automation runtime={runtime} row={row} owner={owner} />
+      <Automation runtime={runtime} row={row} owner={owner} reading={reading} />
       {row.kind === "Prompt" && <RecapMessages runtime={runtime} row={row} owner={owner} />}
       {row.kind === "Prompt" && <History runtime={runtime} row={row} owner={owner} />}
     </div>
@@ -582,8 +594,6 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const addRef = useRef<HTMLDivElement>(null);
   const proposedReadRef = useRef<PendingListRead | undefined>(undefined);
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
-  const runClosed = useSheet(runtime, (sheet) => sheet?.runId === 0);
-  const recapIdle = useRecap(runtime, (recap) => recap !== undefined && !inFlight(recap));
   const workflowFiles = useWorkflow(runtime, selectWorkflowFiles).state;
   const approval = useApprovals(runtime, selectApproval, shallow).state;
   const editingAutomation = automations?.editing;
@@ -678,10 +688,12 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     screenRef, addRef, clockOpenerRef,
   });
   // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  const idle = state !== undefined && !state.sheet && !editingWorkflow && !editingAutomation && !automations?.reviewing && !clockState?.open;
-  const automationDetail = standalone && runClosed && recapIdle && selected && selected.kind !== "Routine" && !selected.removed
-    && automations?.detail && automations.detail.owner === owner && automations.detail.row === selected.number ? automations.detail : undefined;
-  const detailRef = idle && selected && state.list.status === "Loaded" && !isWaiting(selected) && !definitionSnapshot.toggling.has(selected.number)
+  const unobstructed = state !== undefined && !state.sheet && !editingWorkflow && !automations?.reviewing && !clockState?.open;
+  const idle = unobstructed && !editingAutomation;
+  const detailRow = unobstructed && selected !== undefined && state.list.status === "Loaded" && !isWaiting(selected) && !definitionSnapshot.toggling.has(selected.number);
+  const reading = useAutomationReading(runtime, standalone && detailRow ? selected : undefined, owner, automations?.detail);
+  const automationDetail = reading?.present && free(reading) ? reading : undefined;
+  const detailRef = idle && detailRow
     && (selected.kind === "Routine"
       ? seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
       : !standalone || automationDetail !== undefined) ? setDetailPane : undefined;
@@ -804,7 +816,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
                 offered={ready && state.list.status === "Loaded" && !definitionSnapshot.toggling.has(selected.number)
                   && seen?.row === selected.number && seen.version === version && seen.workflow.id === selected.id
                   && !seen.workflow.hostedDigest} />} />
-          : <AutomationDetail detailRef={detailRef} runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
+          : <AutomationDetail detailRef={detailRef} runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} reading={reading} />)}
     </Screen>
   );
   return (

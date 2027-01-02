@@ -18,6 +18,7 @@ import { workflowTimeEdit } from "./when.ts";
 
 interface AutomationProps extends Pick<Shown<Resident | Machine | AutomationWords>, "runtime"> {
   readonly row?: WorkflowRow;
+  readonly reading?: Automations | undefined;
   readonly owner: number;
   readonly addLayer?: "workflows-add" | "workflows-add-more";
 }
@@ -129,7 +130,7 @@ export function AutomationPower({ runtime, row, owner }: AutomationProps & { rea
 }
 
 /** Prompt and scheduled-task controls over the current owner and row. */
-export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
+export function Automation({ runtime, row, owner, addLayer, reading }: AutomationProps) {
   const model = useMachine(runtime);
   const standalone = use(StandaloneView) === "Workflows";
   const panelRef = useRef<HTMLElement>(null);
@@ -160,6 +161,8 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
   const newDraft = (current: Automations, words: typeof draft) => samePanel(current) && current.proposed === "Create"
     && current.kind === "PromptTask" && reviewPreparationReady(current) && words.source.kind === "New" && words.owner === owner && words.row === 0;
   const thinEditor = standaloneAdd && newDraft(state, draft);
+  const savedEditor = reading === state && editing && row?.kind === "Prompt" && state.proposed === "Edit" && reviewPreparationReady(state)
+    && draft.source.kind === "Existing" && draft.source.prompt === observed && observed.id === row.id;
   const reviewScreen = standalone && owner > 0 && editing && reviewEdit && canConfirm
     ? { screenReview: { layer: "workflows-automation-review", title: "Review automation" } }
     : { screen: state.proposed === "Remove" || state.proposed === "Disable" ? "asks" as const : "reviewed" as const };
@@ -206,7 +209,8 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
     : undefined;
   return (
     <section ref={panelRef} aria-label={row === undefined ? "Automation" : "Automation controls"} className="flex flex-col gap-3"
-      data-alpha-suite-layer={thinEditor ? automationDraftLayer : undefined}
+      data-alpha-suite-layer={thinEditor ? automationDraftLayer : savedEditor ? "workflows-automation-edit" : undefined}
+      data-alpha-suite-describe={savedEditor ? "" : undefined}
       data-alpha-draft-revision={thinEditor ? `${owner}/${state.list.ticket}/${state.review.revision}/${inputRevision}` : undefined}
       onInput={thinEditor ? () => setInputRevision((previous) => previous + 1) : undefined}>
       {row === undefined && !editing && model.can({ type: "openEditor", kind: "PromptTask", zone: 0 }) && (
@@ -227,7 +231,8 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
             {canReopen && (
               <Button variant="secondary" onClick={() => send(reopen)}>Reopen</Button>
             )}
-            {(offered.length > 0 || canEdit) && <WorkflowActions label="More automation actions">
+            {(offered.length > 0 || canEdit) && <WorkflowActions label="More automation actions"
+              descriptionLayer={reading === state && state.present && state.list.status === "Loaded" && state.complete ? "workflows-automation-actions" : undefined}>
               {canEdit && <WorkflowAction onSelect={editor}>{editLabels[row.kind]}</WorkflowAction>}
               {offered.map(([wanted]) => <WorkflowAction key={wanted} aria-label={wanted === "Snooze" ? "Snooze 10 minutes" : undefined}
                 data-consequence={wanted === "Remove" ? "destructive" : "outward"}

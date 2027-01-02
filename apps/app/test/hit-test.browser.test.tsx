@@ -3091,9 +3091,11 @@ describe("Browser hit-test", () => {
     let heldListRead: Promise<void> | undefined;
     let heldRunRead: Promise<void> | undefined;
     let failListRead = false;
+    let failPrompt = false;
     let failedRunRead = true;
     const opened = await openOver(fakeWorld(workflows, { agent: async (request) => {
       const path = new URL(request.url).pathname;
+      if (failPrompt && path === "/api/triggers/desk-check" && request.method === "GET") return new Response(null, { status: 503 });
       if (/^\/api\/workflow\/executions\/[^/]+$/u.test(path) && request.method === "GET") {
         runReads.push(path);
         if (path === runPath) {
@@ -3219,10 +3221,14 @@ describe("Browser hit-test", () => {
     };
     await actThin("Search workflows", "Desk");
     const beforeMenu = await openAutomation("Desk check");
+    const automationTitle = (layer: string) => expect.poll(() => suiteBridge()?.read()).toEqual({
+      offer: { protocol: "ai.alphacompute.screen.v1", view: "workflows", layer, revision: expect.any(Number) as unknown, controls: [] },
+    });
     await page.getByRole("button", { name: "More automation actions", exact: true }).click();
     const automationMenu = page.getByRole("menu", { name: "More automation actions", exact: true });
     await expect.element(automationMenu).toBeVisible();
     expectMenuAnswer("workflows", "More automation actions");
+    await automationTitle("workflows-automation-actions");
     expect(suiteBridge()?.perform(beforeMenu)).toBe("refused");
     await userEvent.keyboard("{Escape}");
     await expect.element(automationMenu).not.toBeInTheDocument();
@@ -3234,8 +3240,22 @@ describe("Browser hit-test", () => {
     expect(suiteBridge()?.perform(beforeReview)).toBe("refused");
     expect(suiteOffer()?.controls.some(({ label }) => label === returnLabel)).not.toBe(true);
     await runReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "More automation actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Edit prompt", exact: true }).click();
+    const instructions = page.getByRole("textbox", { name: "Instructions", exact: true });
+    await expect.element(instructions).toHaveValue("Check the desk");
+    await instructions.fill("Private changed instructions");
+    await automationTitle("workflows-automation-edit");
+    expect(suiteBridge()?.perform(beforeReview)).toBe("refused");
+    await expect.element(instructions).toHaveValue("Private changed instructions");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await actThin(returnLabel);
     await expect.element(page.getByRole("searchbox", { name: "Search workflows", exact: true })).toHaveValue("Desk");
+    failPrompt = true;
+    await rows.getByText("Desk check", { exact: true }).click();
+    await automationTitle("workflows-automation-detail");
+    await back.click();
+    failPrompt = false;
     await actThin("Clear search");
     await actThin("Filter workflows");
     await expect.element(filters.getByRole("radio", { name: "Prompts", exact: true })).toBeChecked();
@@ -7987,19 +8007,35 @@ describe("Browser hit-test", () => {
     // spec/app/maps/index.md, "Story: Navigate"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     const staleSteps = suiteOffer()?.controls.find(({ label }) => label === "Steps")?.id;
     expect(staleSteps).toBeDefined();
-    await directions.getByRole("button", { name: "Start", exact: true }).click();
+    const startNavigation = directions.getByRole("button", { name: "Start", exact: true });
+    await startNavigation.click();
     const end = page.getByRole("button", { name: "End navigation", exact: true });
     await expect.element(end).toBeEnabled();
     expect(suiteBridge()?.perform(staleSteps ?? "")).toBe("refused");
-    await expect.poll(() => suiteBridge()?.read()).toEqual({
-      offer: { protocol: "ai.alphacompute.screen.v1", view: "maps", layer: "maps-guidance", revision: expect.any(Number) as unknown, controls: [] },
+    const onlyGuidance = (layer: "maps-guidance" | "maps-arrived") => expect.poll(() => suiteBridge()?.read()).toEqual({
+      offer: { protocol: "ai.alphacompute.screen.v1", view: "maps", layer, revision: expect.any(Number) as unknown, controls: [] },
     });
+    await onlyGuidance("maps-guidance");
     await expect.poll(() => maps.maps.guidance.session).toBeDefined();
     await end.click();
     await expect.poll(() => maps.maps.guidance.session).toBeUndefined();
     await expect.poll(() => suiteOffer()?.layer).toBe("maps-directions");
-    await expect.element(page.getByRole("button", { name: "Back to place", exact: true })).toBeEnabled();
+    // spec/app/maps/index.md, "A fix goes to whoever holds the location"
+    await expect.poll(() => maps.maps.watches.size).toBe(0);
     const backToPlace = () => suiteOffer()?.controls.find(({ label }) => label === "Back to place")?.id;
+    await expect.poll(backToPlace).toBeDefined();
+    const previousBack = backToPlace() ?? "";
+    expect(previousBack).not.toBe("");
+    await startNavigation.click();
+    await expect.poll(() => maps.maps.guidance.session).toBeDefined();
+    await expect.poll(() => maps.maps.watches.size).toBe(1);
+    movePhone(maps.maps, destination.latitude, destination.longitude, 8, maps.now);
+    await expect.poll(() => [maps.maps.guidance.session, maps.maps.watches.size]).toEqual([undefined, 0]);
+    expect(suiteBridge()?.perform(previousBack)).toBe("refused");
+    await onlyGuidance("maps-arrived");
+    await end.click();
+    await expect.poll(() => suiteOffer()?.layer).toBe("maps-directions");
+    await expect.element(page.getByRole("button", { name: "Back to place", exact: true })).toBeEnabled();
     await expect.poll(backToPlace).toBeDefined();
     const backId = backToPlace() ?? "";
     await expectPlaceToSettle(backId);

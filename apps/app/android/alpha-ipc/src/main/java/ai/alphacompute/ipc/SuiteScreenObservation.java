@@ -899,6 +899,7 @@ public final class SuiteScreenObservation {
                 case "camera-failed" -> "Can’t start camera";
                 case "camera-mic-off" -> "Mic off";
                 case "maps-guidance" -> "Navigation";
+                case "maps-arrived" -> "Arrived";
                 case "inbox-copy-saving" -> "Saving to Gmail";
                 case "inbox-copy-saved" -> "Saved to Gmail";
                 case "inbox-copy-deleting" -> "Deleting Gmail copy";
@@ -909,9 +910,16 @@ public final class SuiteScreenObservation {
                 return layer.startsWith(profile.app().id() + "-") && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), status) : null;
             }
-            if ("workflows-automation-review".equals(layer)) {
+            String automationTitle = switch (layer) {
+                case "workflows-automation-review" -> "Review automation";
+                case "workflows-automation-detail" -> "Agent automation";
+                case "workflows-automation-actions" -> "More automation actions";
+                case "workflows-automation-edit" -> "Edit prompt";
+                default -> null;
+            };
+            if (automationTitle != null) {
                 return signedWorkflowsApp(profile) && controls.length() == 0
-                    ? new Offer(revision.longValue(), layer, List.of(), "Review automation") : null;
+                    ? new Offer(revision.longValue(), layer, List.of(), automationTitle) : null;
             }
             if (CALENDAR_NEW_REMINDER.equals(layer)) {
                 return signedCalendarApp(profile) ? calendarNewReminder(revision.longValue(), controls) : null;

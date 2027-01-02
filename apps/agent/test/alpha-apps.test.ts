@@ -3252,6 +3252,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["slack", "slack-options", "Slack options"],
           ["telegram", "telegram-options", "Telegram options"],
           ["slack", "slack-conversation-options", "Conversation options"],
+          ["workflows", "workflows-automation-actions", "More automation actions"],
         ] as const) {
           expect(await ask("Which menu is open?", { view, displayed: [], reading: { layer, text } }))
             .toMatchObject({ text: `[answer] ${text} is open.`, toolCalls: [] });
@@ -4878,16 +4879,21 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["photos", "photos-viewer-failed", "Preview unavailable", "Photos"],
           ["photos", "photos-viewer-hidden", "Viewer controls hidden", "Photos"],
           ["workflows", "workflows-automation-review", "Review automation", "Workflows"],
+          ["workflows", "workflows-automation-edit", "Edit prompt", "Workflows"],
+          ["workflows", "workflows-automation-detail", "Agent automation", "Workflows"],
         ] as const) {
           expect(await ask("Which panel is open?", { view, displayed: [], reading: { layer, text } }))
             .toMatchObject({ text: `[answer] ${text} is open in ${app}.`, toolCalls: [] });
         }
-        for (const [layer, text] of [["camera-failed", "Can’t start camera"], ["camera-mic-off", "Mic off"]] as const) {
-          const camera = { view: "camera", displayed: [] };
-          expect(await ask("What’s on screen?", { ...camera, reading: { layer, text } }))
+        for (const [view, layer, text, app] of [
+          ["camera", "camera-failed", "Can’t start camera", "Camera"],
+          ["camera", "camera-mic-off", "Mic off", "Camera"],
+          ["maps", "maps-arrived", "Arrived", "Maps"],
+        ] as const) {
+          expect(await ask("What’s on screen?", { view, displayed: [], reading: { layer, text } }))
             .toMatchObject({ text: `[answer] The screen says “${text}”.`, toolCalls: [] });
-          expect(await ask("What’s on screen?", { ...camera, reading: { layer, text: text + "\nPrivate detail" } }))
-            .toMatchObject({ text: "[answer] The current view is Camera.", toolCalls: [] });
+          expect(await ask("What’s on screen?", { view, displayed: [], reading: { layer, text: text + "\nPrivate detail" } }))
+            .toMatchObject({ text: `[answer] The current view is ${app}.`, toolCalls: [] });
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
         for (const [layer, text] of [
