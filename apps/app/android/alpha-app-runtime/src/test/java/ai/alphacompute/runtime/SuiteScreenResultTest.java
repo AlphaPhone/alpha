@@ -211,6 +211,8 @@ public final class SuiteScreenResultTest {
             new Press("Calendar", "calendar-date", "toggle", "Day", extended),
             new Press("Calendar", "calendar-day", "button", "Today", DEADLINE),
             new Press("Calendar", "calendar-search", "field", "Search events", DEADLINE),
+            new Press("Reminders", "reminders-lists", "field", "Search reminders", extended),
+            new Press("Reminders", "reminders-search", "field", "Search reminders", extended),
             new Press("Reminders", "reminders-task-draft", "toggle", "Today", extended),
             new Press("Reminders", "reminders-task-draft", "toggle", "Tomorrow", extended),
             new Press("Reminders", "reminders-task-draft", "toggle", "Next week", extended),
@@ -222,7 +224,6 @@ public final class SuiteScreenResultTest {
             var app = policy.ruleForView(press.view());
             boolean notes = "Notes".equals(press.view());
             var profile = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.ACTION : SuiteScreenObservation.APP_ACTION);
-            var other = new SuiteScreenObservation.Profile(app, notes ? SuiteScreenObservation.APP_ACTION : SuiteScreenObservation.ACTION);
             String selectedFilter = "Messages".equals(press.view()) && "toggle".equals(press.role())
                 ? ",{\"role\":\"toggle\",\"label\":\"%s\"}".formatted("Unread".equals(press.label()) ? "All" : "Unread") : "";
             var offer = SuiteScreenObservation.offer(profile, """
@@ -233,31 +234,56 @@ public final class SuiteScreenResultTest {
             var control = offer.controls().getFirst();
             assertNotNull(control.id());
             assertNull(SuiteScreenObservation.ownerReviewConsequence(profile, offer.layer(), control.role(), control.label()));
-            assertFalse(SuiteScreenObservation.needsActionFocus(profile, offer.layer(), control.role(), control.label()));
-            long expiry = AlphaBaseActivity.screenReadbackDuration(profile, offer, control, false, false);
-            assertEquals(press.toString(), press.budget(), expiry);
-            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, control, false, false));
-            if (expiry == DEADLINE) continue;
-            var otherPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example." + app.id(),
-                app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
-            var mislabeled = new SuiteScreenObservation.Profile(otherPackage, profile.carrier());
-            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(mislabeled, offer, control, false, false));
-            for (boolean sameVisit : List.of(true, false)) {
-                var pending = new WebViewBoundary();
-                pending.start(expiry);
-                pending.respond(0, "\"pending\"");
-                while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
-                pending.current = sameVisit;
-                pending.respond(pending.calls.size() - 1, "\"applied\"");
-                assertEquals(List.of(sameVisit ? "applied" : "uncertain"), pending.replies);
-                assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
-            }
-            var late = new WebViewBoundary();
-            late.start(expiry);
-            late.now = expiry;
-            late.respond(0, "\"applied\"");
-            assertEquals(List.of("uncertain"), late.replies);
+            assertReadback(profile, offer, control, press.budget());
         }
+        var notes = new SuiteScreenObservation.Profile(policy.ruleForView("Notes"), SuiteScreenObservation.ACTION);
+        var checklist = SuiteScreenObservation.offer(notes, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-checklist-draft","revision":2,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1","role":"field","label":"Title","consequence":"outward"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"field","label":"Item","consequence":"outward"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"field","label":"Item (2)","consequence":"outward"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"field","label":"New item"}]}
+            """);
+        for (var field : checklist.controls()) assertReadback(notes, checklist, field, extended);
+        var files = new SuiteScreenObservation.Profile(policy.ruleForView("Files"), SuiteScreenObservation.APP_ACTION);
+        var folder = SuiteScreenObservation.offer(files, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"files-destination-folder-draft","revision":3,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1","role":"field","label":"Name"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Cancel"}]}
+            """);
+        for (var control : folder.controls()) assertReadback(files, folder, control, extended);
+    }
+
+    private static void assertReadback(SuiteScreenObservation.Profile profile, SuiteScreenObservation.Offer offer,
+        SuiteScreenObservation.Control control, long budget) {
+        var app = profile.app();
+        boolean reviewed = control.consequence() != null;
+        var other = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION.equals(profile.carrier())
+            ? SuiteScreenObservation.ACTION : SuiteScreenObservation.APP_ACTION);
+        assertFalse(SuiteScreenObservation.needsActionFocus(profile, offer.layer(), control.role(), control.label()));
+        long expiry = AlphaBaseActivity.screenReadbackDuration(profile, offer, control, false, reviewed);
+        assertEquals(control.label(), budget, expiry);
+        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, control, false, reviewed));
+        if (expiry == DEADLINE) return;
+        var otherPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example." + app.id(),
+            app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
+        var mislabeled = new SuiteScreenObservation.Profile(otherPackage, profile.carrier());
+        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(mislabeled, offer, control, false, reviewed));
+        for (boolean sameVisit : List.of(true, false)) {
+            var pending = new WebViewBoundary();
+            pending.start(expiry);
+            pending.respond(0, "\"pending\"");
+            while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+            pending.current = sameVisit;
+            pending.respond(pending.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of(sameVisit ? "applied" : "uncertain"), pending.replies);
+            assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+        }
+        var late = new WebViewBoundary();
+        late.start(expiry);
+        late.now = expiry;
+        late.respond(0, "\"applied\"");
+        assertEquals(List.of("uncertain"), late.replies);
     }
 
     @Test public void waitsForTheOriginalBrowserPageToConfirmAnEditorPressWithoutRepeatingIt() {

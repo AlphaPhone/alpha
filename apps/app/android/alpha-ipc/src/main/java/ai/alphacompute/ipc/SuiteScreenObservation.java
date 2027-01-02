@@ -28,6 +28,7 @@ public final class SuiteScreenObservation {
     private static final String SCANNED_LINKS = "files-scan-links";
     private static final String FILES_AUDIO_PREVIEW = "files-preview-audio";
     private static final String FILES_VIDEO_PREVIEW = "files-preview-video";
+    private static final String FILES_DESTINATION_FOLDER_DRAFT = "files-destination-folder-draft";
     private static final Pattern CORRECT_SCANNER_PAGE = Pattern.compile("Correct page (?:[1-9]|1[0-9]|20)");
     private static final Pattern READ_SCANNER_PAGE = Pattern.compile("Read text on page (?:[1-9]|1[0-9]|20)");
     private static final Pattern REVIEW_SCANNER_LINKS = Pattern.compile("Review links on page (?:[1-9]|1[0-9]|20)");
@@ -758,6 +759,16 @@ public final class SuiteScreenObservation {
         return "field".equals(role) && SEARCH_REMINDERS.equals(label);
     }
 
+    public static boolean waitsForDraftReadback(Profile profile, String layer, String role, String label) {
+        if (FILES_DESTINATION_FOLDER_DRAFT.equals(layer)) return signedFilesApp(profile)
+            && ("field".equals(role) && "Name".equals(label) || "button".equals(role) && "Cancel".equals(label));
+        if (REMINDERS_SEARCH.equals(layer) || "reminders-lists".equals(layer)) {
+            return signedRemindersApp(profile) && remindersSearchField(role, label);
+        }
+        return signedNotesApp(profile) && (notesChecklistTitle(profile, layer, role, label)
+            || editsNotesChecklistItem(profile, layer, role, label) || notesChecklistItem(profile, layer, role, label));
+    }
+
     public static boolean clearsPhotoFilter(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
             && ("photos-sections".equals(layer) || "photos-library-grid".equals(layer))
@@ -995,7 +1006,7 @@ public final class SuiteScreenObservation {
             int filesControlLimit = singleFileSelection ? 4 : fileSelection ? 2 : 1;
             boolean fileSelectedDetails = "files-selection-details".equals(layer);
             boolean fileShare = "files-share".equals(layer);
-            boolean fileDestinationFolderDraft = "files-destination-folder-draft".equals(layer);
+            boolean fileDestinationFolderDraft = FILES_DESTINATION_FOLDER_DRAFT.equals(layer);
             String fileDestinationTitle = switch (layer) {
                 case "files-copy-to" -> "Copy to";
                 case "files-move-to" -> "Move to";
@@ -1263,7 +1274,7 @@ public final class SuiteScreenObservation {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-selection-details" -> "File details";
-                case "files-destination-folder-draft" -> "New folder";
+                case FILES_DESTINATION_FOLDER_DRAFT -> "New folder";
                 case "files-filter" -> "Filter files";
                 case "files-trash" -> "Trash";
                 case "files-trash-item" -> "Trash item";
@@ -1995,9 +2006,13 @@ public final class SuiteScreenObservation {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
     }
 
-    private static boolean signedNotesList(Profile profile, String layer) {
+    private static boolean signedNotesApp(Profile profile) {
         return profile != null && !profile.cameraCapture() && VIEW.equals(profile.app().id())
-            && "ai.alphacompute.notes".equals(profile.app().applicationId()) && ACTION.equals(profile.carrier()) && "notes-list".equals(layer);
+            && "ai.alphacompute.notes".equals(profile.app().applicationId()) && ACTION.equals(profile.carrier());
+    }
+
+    private static boolean signedNotesList(Profile profile, String layer) {
+        return signedNotesApp(profile) && "notes-list".equals(layer);
     }
 
     public static boolean opensNotePosition(Profile profile, String layer, String role, String label) {
