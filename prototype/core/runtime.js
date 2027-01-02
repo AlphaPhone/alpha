@@ -921,7 +921,7 @@ function bootPrototype(config = {}) {
       const capture = native && (action === "cal-open-event" ? P.captureEvent : action === "wf-open-detail" ? P.captureRoutine : undefined);
       const local = native && (S.view === "Contacts" && action === "ct-open" ? P.captureContact
         : S.view === "Files" && ["fl-start-select", "fl-cancel-select", "fl-select-all", "fl-toggle-select", "fl-sel-details",
-          "fl-open-folder", "fl-open-preview", "fl-sel-rename"].includes(action) ? P.captureFileAction : undefined);
+          "fl-open-folder", "fl-open-preview", "fl-sel-rename", "fl-rename-cancel"].includes(action) ? P.captureFileAction : undefined);
       if ((local || row && S.view === "Files") && !clearOfDock(bounds)) continue;
       if (capture) {
         const item = action === "wf-open-detail" ? el.closest(".list-row") : el;

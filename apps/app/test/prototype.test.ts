@@ -1244,6 +1244,16 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await submit("Fill Name with Orchard.pdf");
   await approve.click();
   expect(await name.inputValue()).toBe("Orchard.pdf");
+  await page.evaluate(() => {
+    document.addEventListener("click", function changeAction(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== "fl-rename-cancel") return;
+      document.removeEventListener("click", changeAction, true);
+      event.target.dataset.act = "fl-rename-save";
+    }, true);
+  });
+  await submit("Press Cancel");
+  await approve.click();
+  expect(await name.inputValue()).toBe("Orchard.pdf");
   await submit("Press Cancel");
   await approve.click();
   expect(await details.isEnabled()).toBe(true);
@@ -1254,6 +1264,20 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await closePreview.waitFor({ state: "detached" });
   await options.waitFor();
   expect(await details.count()).toBe(0);
+  await options.click();
+  await phone.locator('[data-proto-id="fl-tool-filter"]').click();
+  await submit("Fill Search files with Q4-Release");
+  await options.click();
+  await phone.locator('[data-proto-id="fl-tool-select"]').click();
+  await phone.getByText("Q4-Release-Spec.pdf", { exact: true }).click();
+  await phone.getByRole("button", { name: "Rename", exact: true }).click();
+  await submit("Fill Name with Filtered.pdf");
+  await approve.click();
+  expect(await name.inputValue()).toBe("Filtered.pdf");
+  await submit("Press Cancel");
+  await approve.click();
+  await name.waitFor({ state: "hidden" });
+  expect(await details.isEnabled()).toBe(true);
 });
 
 it('Lets Ask Alpha inspect local PDFs and images and return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {

@@ -1191,10 +1191,11 @@ function selectedFile(F, listed = listedFilesFor(F)) {
 }
 
 function selectedVisit(F, item) {
-  const { location, items, sortBy, sortDesc, viewMode, selectedIds } = F;
+  const { location, items, sortBy, sortDesc, viewMode, selectedIds, filterOpen } = F;
+  const { text, kind } = F.activeFilter;
   const { name } = item;
-  const current = () => nativeFilesAvailable(F) && !F.preview && !F.toolsOpen && !F.filterOpen &&
-    !F.activeFilter.text.trim() && !F.activeFilter.kind && F.location === location && F.items === items &&
+  const current = () => nativeFilesAvailable(F) && !F.preview && !F.toolsOpen && F.filterOpen === filterOpen &&
+    F.activeFilter.text === text && F.activeFilter.kind === kind && F.location === location && F.items === items &&
     F.sortBy === sortBy && F.sortDesc === sortDesc && F.viewMode === viewMode && F.selectedIds === selectedIds &&
     item.name === name && selectedFile(F) === item;
   return { visit: ++mediaVisit, current };
@@ -1203,7 +1204,21 @@ function selectedVisit(F, item) {
 P.captureFileAction = (S, el, visible) => {
   const F = S.files;
   const { location, items, sortBy, sortDesc, viewMode, selectedIds, toolsVisit, filterOpen, activeFilter, detailsVisit } = F;
+  const { text, kind } = activeFilter;
   const { act, id, nativeControl } = el.dataset;
+  if (act === "fl-rename-cancel") {
+    const dialog = F.renameDialog;
+    if (!dialog) return;
+    const { draft, visit, previewVisit } = dialog;
+    const sameTarget = () => S.view === "Files" && S.files === F && !F.detailsId &&
+      (previewVisit ? F.preview?.id === dialog.id && previewRenameVisit(F) === previewVisit : dialog.current?.());
+    return {
+      current: () => visible() && F.renameDialog === dialog && dialog.draft === draft && el.dataset.nativeVisit === String(visit) &&
+        el.closest('[role="dialog"]')?.querySelector('[data-input="fl-rename-input"]')?.value === draft && sameTarget(),
+      arrived: after => !el.isConnected && !F.renameDialog && sameTarget() &&
+        (previewVisit ? after?.title === "File preview" : after?.page.dataset.protoId === "view-files" && F.selectedIds === selectedIds),
+    };
+  }
   const start = act === "fl-start-select";
   const toggle = act === "fl-toggle-select";
   const folder = act === "fl-open-folder";
@@ -1216,7 +1231,7 @@ P.captureFileAction = (S, el, visible) => {
   let entry;
   const sameListing = () => {
     if (!ready() || F.location !== location || location.kind !== "Folder" || !nativeFilesReady(F) || F.preview ||
-        F.filterOpen !== filterOpen || F.activeFilter !== activeFilter || (!opening && !nativeFolderListing(F))) return false;
+        F.filterOpen !== filterOpen || F.activeFilter.text !== text || F.activeFilter.kind !== kind || (!opening && !nativeFolderListing(F))) return false;
     const live = listedFilesFor(F);
     rows ??= live;
     return live.length > 0 && live.length === rows.length && rows.every((item, index) => live[index] === item);
