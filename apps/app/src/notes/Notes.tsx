@@ -785,6 +785,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   const menuBound = !isFresh && sharing.saved && actionsState?.owner === current.owner && actionsState.note === current.note && actionsState.revision === current.draft.base;
   const reviewed = menuBound && actionsState.sharing;
   const menuOpen = menuBound ? actionsState.open : unboundMenu;
+  const showSaveNotice = !reviewed && !menuOpen && !current.deleting && current.link.tie === "NoLink"
+    && current.owner > 0 && content.boundTo(current.owner);
   const thinDraft = kind === "Text" && current.link.tie === "NoLink" && !current.gone && !current.deleting
     && current.draft.sync !== "Conflicted" && !reviewed && !menuOpen;
   const savedDraft = ordinarySavedNote(current) ? content.snapshot().draft : undefined;
@@ -804,7 +806,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   };
   const canChecklist = checklist && heldDraft !== undefined && editable && !reviewed && !menuOpen;
   const currentChecklist = canChecklist ? () => exactEditor() && noMenu() : undefined;
-  const visibleChecklist = checklist && openSavedNote(current) && !reviewed && !menuOpen;
+  const visibleChecklist = checklist && openSavedNote(current) && current.draft.sync !== "Conflicted" && !reviewed && !menuOpen;
   const bindField = visibleChecklist && editable ? checklistFields({
     current, creation, content, pending, readEditor, noMenu, saved: currentChecklist, standalone,
   }) : undefined;
@@ -963,13 +965,15 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
             },
           } : undefined}
           restore={() => (shareRef.current ?? moreRef.current)?.focus({ preventScroll: true })} />
-        {current.draft.sync === "Conflicted" && <Alert variant="warn" className="mb-2">Note changed
+        {current.draft.sync === "Conflicted" && <Alert variant="warn" className="mb-2"
+          data-alpha-suite-layer={showSaveNotice ? "notes-draft-conflict" : undefined} data-alpha-suite-describe="notice">Note changed
           <div className="mt-2 flex flex-wrap gap-2">
             {owner({ type: "keepMine" }) && <Button size="sm" onClick={() => action("keepMine")}>Keep mine</Button>}
             {owner({ type: "takeSaved" }) && <Button size="sm" variant="secondary" onClick={() => action("takeSaved")}>Use saved note</Button>}
           </div>
         </Alert>}
-        {current.gone && <Alert variant="warn" className="mb-2">Note deleted
+        {current.gone && <Alert variant="warn" className="mb-2"
+          data-alpha-suite-layer={showSaveNotice ? "notes-draft-deleted" : undefined} data-alpha-suite-describe="notice">Note deleted
           <div className="mt-2 flex flex-wrap gap-2">
             {owner({ type: "keepAsNew" }) && <Button size="sm" onClick={() => action("keepAsNew")}>Keep as a new note</Button>}
           </div>
@@ -2377,6 +2381,27 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     && (canNewNote || canStartRecord);
   const hasOptionsMenu = canImport || canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
   const unavailable = state.read.status === "Failed" || collection.ownerUnavailable;
+  // spec/app/notes/editor.md, "A draft that could not be read back is saved out as a file through import and export, and dropped only after that or when the owner confirms losing it"
+  const cancelDrop = { type: "cancelDrop" } as const;
+  const canKeep = writing.dropping && editor.can(cancelDrop, "Owner");
+  const offerKeep = canKeep && waitingDraft?.owner === state.owner && knownOwner && !over && !selecting && !form
+    && !unavailable && state.read.status === "Loaded" && content.boundTo(state.owner);
+  const captureKeep = (button: HTMLButtonElement) => {
+    if (!offerKeep || !button.isConnected) return undefined;
+    const readDraft = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+    const returned = captureNotesReturn(writing.owner, "Loaded");
+    if (!returned || readDraft() !== writing || !content.boundTo(writing.owner)) return undefined;
+    return (anchor: Element) => {
+      const after = readDraft();
+      return returned(anchor) && !button.isConnected && after.unreadable && !after.dropping && after.owner === writing.owner
+        && after.note === writing.note && after.ticket === writing.ticket && after.draft === writing.draft && content.boundTo(after.owner);
+    };
+  };
+  const keepDraft = (button: HTMLButtonElement) => {
+    const returned = captureKeep(button);
+    const kept = runtime.runPromiseExit(Effect.flatMap(EditorMachine, (machine) => machine.send(cancelDrop, From.owner, (live) => live === writing)));
+    reportScreenPress(button, kept.then((result) => Exit.isSuccess(result) && returned ? () => showsNotesLayer(button, "notes-list", returned) : false));
+  };
   return <Layers>
     <Under covered={over !== undefined}>
     <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-suite-layer={selectionLayer ?? (!selecting && !form && !unavailable ? "notes-list" : undefined)}
@@ -2438,11 +2463,14 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           <Button type="button" variant="ghost" data-alpha-suite-control={form.op === "AddFolder" || renameDraft ? "notes-list" : undefined}
             ref={renameDraft ? bindRenameCancel : undefined} onClick={cancelFolder}>Cancel</Button>
         </form>}
-        {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2">
+        {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2"
+          data-alpha-suite-layer={offerKeep ? "notes-draft-discard-review" : undefined} data-alpha-suite-describe={offerKeep ? "notice" : undefined}>
           <span className="mr-auto text-sm">{writing.unreadable ? "Draft unreadable" : `Unsaved ${waitingTitle?.trim() || "note"}`}</span>
           {writing.unreadable && hasDocuments && transfer.can(rescueDraft, "Owner") && <Button size="sm" onClick={() => void transfer.send(rescueDraft, From.owner)}>Save out draft</Button>}
           {editor.can({ type: "askDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "askDrop" }, From.owner)}>Discard draft</Button>}
-          {writing.dropping && editor.can({ type: "cancelDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "cancelDrop" }, From.owner)}>Keep draft</Button>}
+          {canKeep && <Button size="sm" variant="secondary" onClick={(event) => keepDraft(event.currentTarget)}
+            data-alpha-suite-control={offerKeep ? "notes-list" : undefined} data-screen-press-receipt={offerKeep ? "" : undefined}
+            ref={(button) => button && offerKeep ? suiteScreenDestination(button, () => captureKeep(button), writing) : undefined}>Keep draft</Button>}
           {editor.can({ type: "dropDraft" }, "Owner") && <Button size="sm" variant="destructive" onClick={() => void runtime.runPromise(writer.discard())}>Discard permanently</Button>}
           {editor.can(reopen, "Owner") && <Button size="sm" onClick={() => void editor.send(reopen, From.owner)}>Reopen</Button>}
           {editor.can({ type: "discardDraft" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(writer.discard())}>Discard</Button>}

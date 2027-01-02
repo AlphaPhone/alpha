@@ -1189,6 +1189,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["notes-list", "Notes"],
     ["notes-list-options", "Notes options"],
     ["notes-link-remove-review", "Remove web source?"],
+    ["notes-draft-discard-review", "Discard draft?"],
     ["notes-previous-failed", "Couldn't load previous notes"],
     ["notes-recording-active", "Voice recording"],
     ["notes-recording-discard-review", "Discard this recording?"],
@@ -1304,6 +1305,7 @@ function nativeSectionButton({ view, layer, tab }: ScreenDescription, { role, la
 }
 
 const screenNotices: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["notes", new Map([["notes-draft-conflict", "Note changed"], ["notes-draft-deleted", "Note deleted"]])],
   ["calendar", new Map([["calendar-event-changed", "Event changed"]])],
   ["camera", new Map([["camera-failed", "Can’t start camera"], ["camera-mic-off", "Mic off"]])],
   ["maps", new Map([["maps-arrived", "Arrived"]])],

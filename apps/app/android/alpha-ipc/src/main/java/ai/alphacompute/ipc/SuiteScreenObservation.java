@@ -921,6 +921,14 @@ public final class SuiteScreenObservation {
                 return layer.startsWith(profile.app().id() + "-") && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), status) : null;
             }
+            if ("notes-draft-discard-review".equals(layer)) {
+                return signedNotesApp(profile)
+                    ? singleButtonOffer(revision.longValue(), layer, controls, "Keep draft", "Discard draft?") : null;
+            }
+            if ("notes-draft-conflict".equals(layer) || "notes-draft-deleted".equals(layer)) {
+                String title = "notes-draft-conflict".equals(layer) ? "Note changed" : "Note deleted";
+                return signedNotesApp(profile) && controls.length() == 0 ? new Offer(revision.longValue(), layer, List.of(), title) : null;
+            }
             String automationTitle = switch (layer) {
                 case "workflows-automation-review" -> "Review automation";
                 case "workflows-automation-detail" -> "Agent automation";
