@@ -132,7 +132,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
             const trusted = event.nativeEvent.isTrusted;
             if (textIsSaved()) void closeContacts().then(() => runtime.runPromise(sendNewMessage(visit, revision, selected, trusted)));
           }}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-        {editable && !phone.state.live && voice.state?.dictate && <Button variant="ghost" size="icon"
+        {editable && !phone.state.live && voice.state?.dictate && <Button variant="ghost" size="icon" data-screen-withheld={standalone ? "" : undefined}
           aria-label={`Dictate a text to ${addressees(labels) || "them"}`} disabled={!saved} onClick={() => { if (textIsSaved()) void runtime.runPromise(dictateNewMessage(visit, revision)); }}><Mic /></Button>}
       </div>
     )} />

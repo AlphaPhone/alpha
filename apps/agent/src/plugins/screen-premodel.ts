@@ -1346,6 +1346,9 @@ function publicControlState(screen: ScreenDescription, panel: string | undefined
   if (screen.view === "reminders" && screen.layer === "reminders-list" && panel === "Reminders"
     && !disabled && (label === "Today" || label === "Tomorrow")) return value;
   if (disabled || consequence !== undefined) return undefined;
+  if (screen.view === "messages" && (label === "All" || label === "Unread")
+    && ((screen.layer === "messages-list" && panel === "Messages")
+      || (screen.layer === "messages-search" && panel === "Search conversations"))) return value;
   if (screen.view === "clock" && ((screen.layer === "clock-new-alarm" && panel === "New alarm")
     || (screen.layer === "clock-edit-alarm" && panel === "Edit alarm")) && nativeAlarmSwitch.test(label)) return value;
   return panel === "Clock alarms" && screen.layer === "workflows-clock-alarms" && clockRepeatDay.test(label) ? value : undefined;

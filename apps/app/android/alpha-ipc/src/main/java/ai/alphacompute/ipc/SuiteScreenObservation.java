@@ -415,6 +415,20 @@ public final class SuiteScreenObservation {
             && "messages-search".equals(layer) && "button".equals(role) && "Clear search".equals(label);
     }
 
+    private static boolean signedMessagesApp(Profile profile) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
+            && "messages".equals(profile.app().id()) && "ai.alphacompute.messages".equals(profile.app().applicationId());
+    }
+
+    private static boolean messageFilterChip(String role, String label) {
+        return "toggle".equals(role) && ("All".equals(label) || "Unread".equals(label));
+    }
+
+    public static boolean filtersMessagesThreads(Profile profile, String layer, String role, String label) {
+        return signedMessagesApp(profile) && ("messages-list".equals(layer) || "messages-search".equals(layer))
+            && messageFilterChip(role, label);
+    }
+
     public static boolean retriesMessagesThreads(Profile profile, String layer, String role, String label) {
         return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
@@ -1002,11 +1016,12 @@ public final class SuiteScreenObservation {
             boolean inboxSearch = "inbox-search".equals(layer);
             boolean inboxAttachment = "inbox-attachment".equals(layer);
             boolean inboxOptions = "inbox-options".equals(layer);
-            boolean messages = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean messagesApp = "messages".equals(profile.app().id());
+            boolean messages = messagesApp && APP_ACTION.equals(profile.carrier());
             boolean messagesList = "messages-list".equals(layer);
-            if (messagesList && (!messages || controls.length() > 3)) return null;
             boolean messagesSearch = "messages-search".equals(layer);
-            if (messagesSearch && (!messages || controls.length() > 3)) return null;
+            boolean messagesThreads = messagesList || messagesSearch;
+            if (messagesThreads && (!signedMessagesApp(profile) || controls.length() > 5)) return null;
             boolean newMessage = "messages-new".equals(layer);
             if (newMessage && (!messages || controls.length() > 4)) return null;
             boolean messageConversation = "messages-conversation".equals(layer);
@@ -1386,6 +1401,10 @@ public final class SuiteScreenObservation {
                     && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
+                boolean filterChip = messagesApp && messageFilterChip(role, label);
+                boolean messageFilter = messagesThreads && filterChip;
+                if (filterChip && (!messagesThreads || disabled || consequence != null || control.has(VALUE))) return null;
+                if (messagesApp && "Close search".equals(label) && !messagesSearch) return null;
                 boolean emailPosition = opensInboxEmail(profile, layer, role, label);
                 if (emailPosition) {
                     if (control.length() != 4 || id == null || !"destructive".equals(consequence)) return null;
@@ -1721,10 +1740,11 @@ public final class SuiteScreenObservation {
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
                         || "field".equals(role) && "To".equals(label) || messageDraftField(profile, layer, role, label)
                         || (!disabled && consequence == null && loadsMoreMessageContacts(profile, layer, role, label)))))
-                    || (messagesList && (disabled || consequence != null || id == null || !"button".equals(role)
+                    || (messagesList && !messageFilter && (disabled || consequence != null || id == null || !"button".equals(role)
                         || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label) || "Retry".equals(label))))
-                    || (messagesSearch && (disabled || consequence != null || id == null
-                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label) || "Retry".equals(label))
+                    || (messagesSearch && !messageFilter && (disabled || consequence != null || id == null
+                        || !("button".equals(role) && ("Back to messages".equals(label) || "Clear search".equals(label)
+                            || "Close search".equals(label) || "Retry".equals(label))
                             || "field".equals(role) && "Search conversations".equals(label))))
                     || ("Older conversations".equals(label) && !loadsOlderConversations(profile, layer, role, label))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
@@ -1794,7 +1814,8 @@ public final class SuiteScreenObservation {
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
-                String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
+                String visibleValue = messageFilter ? (id == null ? "on" : "off")
+                    : remindersSortFilter && id == null ? "selected" : wireValue;
                 var parsed = new Control(id, role, label, consequence, disabled, visibleValue);
                 if (timerDraft && !validTimerDraftControl(parsed)) return null;
                 allowed.add(parsed);
@@ -1845,6 +1866,9 @@ public final class SuiteScreenObservation {
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
+            if (messagesThreads && !validMessagesFilters(allowed, labels)) return null;
+            if (messagesSearch && labels.contains("press Close search") && (!labels.contains("field Search conversations")
+                || labels.contains("press Clear search") || labels.contains("press Retry"))) return null;
             if (messageConversation && labels.contains("press Message attachments") && !labels.contains("field Message")) return null;
             if (slackSections && labels.contains("press Clear search") && (labels.contains("press Slack options")
                 || labels.contains("press New message") || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
@@ -1854,6 +1878,17 @@ public final class SuiteScreenObservation {
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
         }
+    }
+
+    // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+    private static boolean validMessagesFilters(List<Control> controls, Set<String> labels) {
+        boolean all = labels.contains("press All");
+        boolean unread = labels.contains("press Unread");
+        if (!all && !unread) return controls.size() <= 3;
+        if (!all || !unread || labels.contains("press Retry")) return false;
+        if (controls.stream().filter(control -> control.id() == null).count() != 1) return false;
+        return !labels.contains("press Older conversations")
+            || controls.stream().anyMatch(control -> "All".equals(control.label()) && control.id() == null);
     }
 
     private static boolean validPhotoSections(List<Control> controls, int mediaPositions) {

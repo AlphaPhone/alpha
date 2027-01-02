@@ -150,6 +150,7 @@ function nativePressMatch(offer: NativeScreenOffer, words: string): { control: S
     && normalLabel(other.label) === normalLabel(control.label))) return "unavailable"
   if (control.value === "selected" && (control.role === "tab"
     || (control.role === "option" && offer.actionable?.includes(index) === false))) return "unavailable"
+  if (control.role === "toggle" && offer.actionable?.includes(index) === false && !offer.reviewable?.includes(index)) return "unavailable"
   if (lens && (control.role !== "button" || offer.actionable?.includes(index) === false)) return "unavailable"
   return { control, section }
 }
@@ -680,6 +681,7 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
 
 const alarmSwitches = new Set(["Vibrate", "Repeat on Sunday", "Repeat on Monday", "Repeat on Tuesday",
   "Repeat on Wednesday", "Repeat on Thursday", "Repeat on Friday", "Repeat on Saturday"])
+const messageFilters = new Set(["All", "Unread"])
 const publicNativeChoices: readonly {
   view: string
   layer: string
@@ -695,6 +697,8 @@ const publicNativeChoices: readonly {
   { view: "contacts", layer: "contacts-favorites", role: "option", labels: new Set(["Favorites"]) },
   { view: "contacts", layer: "contacts-new", role: "option",
     labels: new Set(["Phone Mobile", "Phone Home", "Phone Work", "Phone Other", "Email Personal", "Email Work", "Email Other"]) },
+  { view: "messages", layer: "messages-list", role: "toggle", labels: messageFilters },
+  { view: "messages", layer: "messages-search", role: "toggle", labels: messageFilters },
   { view: "notes", layer: "notes-editor", role: "option",
     labels: new Set(["Default tint", "Sage tint", "Sand tint", "Mist tint", "Terracotta tint"]) },
   { view: "phone", layer: "phone-recents", role: "option", labels: new Set(["All calls", "Missed"]) },

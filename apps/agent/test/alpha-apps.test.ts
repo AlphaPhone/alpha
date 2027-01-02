@@ -4088,6 +4088,22 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         })).toMatchObject({
           text: "[answer] Reminders is open. I can see New reminder..., Today (off), and Tomorrow (on).", toolCalls: [],
         });
+        // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+        for (const [layer, text, title] of [
+          ["messages-list", "Messages", "Messages is open"],
+          ["messages-search", "Search conversations", "Search conversations is open in Messages"],
+        ] as const) {
+          const filters = {
+            view: "messages", reading: { layer, text }, displayed: [
+              { role: "toggle", label: "All", value: "off" },
+              { role: "toggle", label: "Unread", value: "on" },
+            ],
+          } as const;
+          expect(await ask("What controls are visible?", filters)).toMatchObject({
+            text: `[answer] ${title}. I can see All (off) and Unread (on).`, toolCalls: [],
+          });
+          expect(await ask("Press All", filters)).toMatchObject(proposal({ type: "screen_press", label: "All" }));
+        }
         for (const layer of ["reminders-filters", "reminders-sort-filter"]) {
           expect(await ask("What controls are visible?", { ...nativeSorting, reading: { ...nativeSorting.reading, layer } })).toMatchObject({
             text: "[answer] Sort and filter is open in Reminders. I can see Due date, Title (selected), All priorities, and High priority (selected).", toolCalls: [],
