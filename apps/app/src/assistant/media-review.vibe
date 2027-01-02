@@ -345,7 +345,7 @@ function sameTrail(expected: readonly View[], current: readonly View[]): boolean
 }
 
 export function sameFiles(before: FilesReadContext, after: FilesReadContext | undefined): boolean {
-  if (after === undefined || before.listing !== after.listing || before.search !== after.search) return false
+  if (after === undefined || before.listing !== after.listing || before.search !== after.search || before.searching !== after.searching) return false
   const { where } = before
   const now = after.where
   return where.inCategory === now.inCategory && where.category === now.category && where.trail.length === now.trail.length
@@ -947,6 +947,8 @@ function screenResult(text: string, digest: string, result: ApproveResult | unde
     : { text }
 }
 
+type OpeningScope = Pick<ApprovalScope, "active" | "continueDraft">
+
 interface OpenOutcome {
   readonly ran: boolean
   readonly receipts: readonly ScreenReceipt[]
@@ -984,7 +986,7 @@ export service MediaReview {
   spokenFiles(session: Session, message: string, request: DirectFiles, actions: DeviceActionReply["actionResults"]): boolean!!
   spokenFilesFrom(session: Session, message: string, request: FilesContinuation, route: FilesRouteSteps, actions: DeviceActionReply["actionResults"]): boolean!!
   /** Run a direct open or the requested screen steps while current, retaining each attempted screen step's receipt. */
-  openAsked(session: Session, message: string, reply: ActionReply, current: Effect.Effect<boolean>, visit: ScreenVisit | undefined, inboxDraft?: InboxScreenDraft): OpenOutcome!!
+  openAsked(session: Session, message: string, reply: ActionReply, scope: OpeningScope, visit: ScreenVisit | undefined, inboxDraft?: InboxScreenDraft): OpenOutcome!!
   /** Runs at once, when preferences allow, the one direct read the owner's spoken turn asked for and returns its read-completion reply. */
   spokenReads(session: Session, message: string, reply: Pick<DeviceActionReply, "clientMessageId" | "conversationId" | "pageTicket" | "actionResults">, current: boolean!!, after: boolean!!): SpokenReadOutcome!!
   /** Whether the reply proposed a text to send (sms_send) for the owner's review on this enrollment, read from the proposals it names. */
@@ -1402,11 +1404,11 @@ function filesActions(context: FilesReviewContext) {
 function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
   const { preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals } = context
   const atOnce = Effect.map(preferences.get(), opensAtOnce)
-  return effect (opened: Session, message: string, reply: ActionReply, current: Effect.Effect<boolean>, visit: ScreenVisit | undefined, inboxDraft?: InboxScreenDraft) => {
+  return effect (opened: Session, message: string, reply: ActionReply, scope: OpeningScope, visit: ScreenVisit | undefined, inboxDraft?: InboxScreenDraft) => {
     const receipts: ScreenReceipt[] = []
     const stopped = { ran: false, receipts }
     const actions = repliedDeviceActions(reply.actionResults)
-    if (![...actions.values()].some((action) => action === "Direct") || !(try current)) return stopped
+    if (![...actions.values()].some((action) => action === "Direct") || !(try scope.active)) return stopped
     const answer = try proposals(opened)
     const at = try Clock.currentTimeMillis
     const allowed = try atOnce
@@ -1419,9 +1421,17 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
         const { id } = offer
         const expiresAt = Date.parse(offer.expiresAt)
         const sameDraft = () => exact.operation.type !== "screen_fill" || inboxDraft === undefined || sameInboxScreenDraft(inboxDraft, false)
-        const active = effect { return isLatest(opened) && (try current) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce, visit) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
+        const eligible = effect (present: boolean!!) => {
+          return isLatest(opened) && (try present) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce, visit)
+            && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt
+        }
+        const active = eligible(scope.active)
         if (!(try active)) return stopped
-        scopes.set(id, { active, ...(visit !== undefined && isScreenOperation(exact.operation) ? { screenVisit: visit } : {}) })
+        scopes.set(id, {
+          active,
+          ...(scope.continueDraft !== undefined && opensCalendarForm(exact.operation) ? { continueDraft: eligible(scope.continueDraft) } : {}),
+          ...(visit !== undefined && isScreenOperation(exact.operation) ? { screenVisit: visit } : {}),
+        })
         const done = (tryPromise(() => opened.execute.approve(deviceProposal(offer, expiresAt, exact.operation), {
             live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
           })) |> ensuring(%, sync(() => { scopes.delete(id) }))) catch () => undefined

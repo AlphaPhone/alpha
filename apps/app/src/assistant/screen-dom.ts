@@ -820,6 +820,24 @@ export function screenControlVisit(element: HTMLElement): object | false | undef
   return controlVisits.get(element)?.visit;
 }
 
+const fieldEdits = new WeakMap<HTMLElement, symbol>();
+
+/** Retires fills for a field whose owner changed its draft, including changes made without typing. */
+export function recordScreenFieldEdit(element: HTMLElement): void {
+  if (fieldEdits.has(element)) fieldEdits.set(element, Symbol());
+}
+
+/** An edit identity local to the field, even when an edit restores the original text. @throws {never} */
+export function screenFieldEdit(element: HTMLElement): symbol {
+  const existing = fieldEdits.get(element);
+  if (existing !== undefined) return existing;
+  const first = Symbol();
+  fieldEdits.set(element, first);
+  const edited = () => recordScreenFieldEdit(element);
+  for (const event of ["input", "change", "compositionstart"]) element.addEventListener(event, edited, true);
+  return first;
+}
+
 /** Supplies the exact result of the owner handler reached by the current synthetic press. @throws {never} */
 export function reportScreenPress(element: HTMLElement, result: Promise<ScreenPressReceipt>): void {
   const slot = pressReceipts.get(element);
@@ -910,12 +928,19 @@ function fieldValue(element: HTMLElement, value: string): string | undefined {
 }
 
 /** Resolves the field value before typing and checks what the same input retains. @throws {never} */
-export function prepareHtmlScreenFill(element: HTMLElement, value: string): OwnedScreenFill | undefined {
+export function prepareHtmlScreenFill(element: HTMLElement, value: string): { apply: () => boolean; confirmed: () => boolean } | undefined {
   const view = element.ownerDocument.defaultView;
   const select = element instanceof HTMLSelectElement ? element : undefined;
   const option = select && namedOption(select, value);
   const next = select ? option?.value : fieldValue(element, value);
   if (view === null || next === undefined) return undefined;
+  const edit = screenFieldEdit(element);
+  const visit = screenControlVisit(element);
+  const focus = () => {
+    element.focus({ preventScroll: true });
+    return element.isConnected && edit === screenFieldEdit(element) && visit === screenControlVisit(element)
+      && !disabledOf(element, "field") && !screenObserveOnly(element) && !isScreenTargetProtected(element);
+  };
   if (element instanceof HTMLSelectElement || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     const proto = element instanceof HTMLSelectElement ? view.HTMLSelectElement.prototype
       : element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
@@ -924,20 +949,23 @@ export function prepareHtmlScreenFill(element: HTMLElement, value: string): Owne
     const current = () => !select || (option?.value === next && namedOption(select, value) === option);
     return {
       apply: () => {
-        element.focus({ preventScroll: true });
-        if (!current()) return;
+        const before = element.value;
+        if (!focus() || element.value !== before || !current()) return false;
         descriptor.set?.call(element, next);
         element.dispatchEvent(new Event("input", { bubbles: true }));
         element.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
       },
       confirmed: () => element.value === next && (!select || (select.selectedOptions[0] === option && current())),
     };
   }
   return {
     apply: () => {
-      element.focus({ preventScroll: true });
+      const before = element.textContent;
+      if (!focus() || !element.isContentEditable || element.textContent !== before) return false;
       element.textContent = next;
       element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: next }));
+      return true;
     },
     confirmed: () => element.isContentEditable && element.textContent === next,
   };
@@ -946,7 +974,5 @@ export function prepareHtmlScreenFill(element: HTMLElement, value: string): Owne
 /** Types into the field through its input handlers without submitting it. @throws {never} */
 export function fillElement(element: HTMLElement, value: string): boolean {
   const fill = prepareHtmlScreenFill(element, value);
-  if (!fill) return false;
-  fill.apply();
-  return fill.confirmed();
+  return fill !== undefined && fill.apply() && fill.confirmed();
 }

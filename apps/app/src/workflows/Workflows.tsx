@@ -8,10 +8,11 @@ import { useMachine } from "../../gen/app__workflows__list.react.ts";
 import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, closePlace, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
 import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
-import type { Automations } from "../../gen/app__workflows__automations.ts";
+import { type Automations, free } from "../../gen/app__workflows__automations.ts";
 import type { Builder } from "../../gen/app__workflows__builder.ts";
 import type { Approvals } from "../../gen/app__workflows__approvals.ts";
 import { Machine as RunSheet } from "../../gen/app__workflows__sheet.effect.vibe";
+import { useMachineSelector as useSheet } from "../../gen/app__workflows__sheet.react.ts";
 import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
 import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
 import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
@@ -28,7 +29,9 @@ import { RecapMessages } from "./Recap.tsx";
 import type { AutomationWords } from "./automations.vibe";
 import { Machine as ClockMachine } from "../../gen/app__workflows__clock.effect.vibe";
 import { busy as clockBusy } from "../../gen/app__workflows__clock.ts";
-import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.effect.vibe";
+import { Machine as RecapMachine } from "../../gen/app__workflows__recap.effect.vibe";
+import { useMachineSelector as useRecap } from "../../gen/app__workflows__recap.react.ts";
+import { inFlight } from "../../gen/app__workflows__recap.ts";
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { AlarmLabel, clockAvailable } from "./clock.vibe";
@@ -110,8 +113,11 @@ interface PendingListRead {
   ticket?: number;
 }
 
-/** What the list reads of the automations: whether one is being edited, and whether a prompt's switch may file a change. */
-const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, reviewing: a.review.showing, files: canFile(a.change) });
+/** A selected automation stays private throughout a review or unresolved change. */
+const selectAutomations = (a: Automations | undefined) => a === undefined ? undefined : {
+  editing: a.editing, reviewing: a.review.showing, files: canFile(a.change),
+  detail: a.row > 0 && !a.review.showing && canFile(a.change) ? a : undefined,
+};
 /** Whether a routine's switch may file a change. */
 const selectWorkflowFiles = (w: WorkflowState | undefined) => w !== undefined && canFile(w.change);
 /** Whether the builder is open. */
@@ -425,7 +431,7 @@ function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }:
 
 // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 function useWorkflowBack({
-  runtime, state, source, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot,
+  runtime, state, source, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot, automationDetail,
 }: {
   readonly runtime: WorkflowsProps["runtime"];
   readonly state: Listing | undefined;
@@ -437,10 +443,11 @@ function useWorkflowBack({
   readonly readListing: () => Listing;
   readonly rowsSnapshot: Snapshot;
   readonly definitionSnapshot: DefinitionSnapshot;
+  readonly automationDetail: Automations | undefined;
 }) {
   const openAddRef = useRef<HTMLButtonElement>(null);
-  const backVisit = useMemo(() => source && state ? { state, source, rowsSnapshot, definitionSnapshot } : undefined,
-    [source, state, rowsSnapshot, definitionSnapshot]);
+  const backVisit = useMemo(() => source && state ? { state, source, rowsSnapshot, definitionSnapshot, automationDetail } : undefined,
+    [source, state, rowsSnapshot, definitionSnapshot, automationDetail]);
   const captureBack = (button: HTMLButtonElement) => {
     const frame = screenRef.current;
     if (!backVisit || !frame) return undefined;
@@ -454,6 +461,7 @@ function useWorkflowBack({
       && (!digests || digest.backCurrent())
       && runtime.runSync(Effect.gen(function* () {
         const automation = yield* (yield* AutomationsMachine).get();
+        if (automationDetail && (automation !== automationDetail || inFlight(yield* (yield* RecapMachine).get()))) return false;
         return !automation.editing && !automation.review.showing && !(yield* (yield* BuilderMachine).get()).open
           && !(yield* (yield* ClockMachine).get()).open && (yield* (yield* RunSheet).get()).runId === 0;
       }));
@@ -466,7 +474,7 @@ function useWorkflowBack({
     return { frame, current, arrived };
   };
   const bindDetailBack = (button: HTMLButtonElement | null) =>
-    button ? suiteScreenDestination(button, () => captureBack(button)?.arrived, definitionSnapshot.seen) : undefined;
+    button ? suiteScreenDestination(button, () => captureBack(button)?.arrived, automationDetail ? backVisit : definitionSnapshot.seen) : undefined;
   const screenBack: ComponentProps<typeof AppBack>["screenBack"] = !backVisit ? false : {
     visit: backVisit,
     press: async (button) => {
@@ -540,19 +548,30 @@ function WorkflowsSearchBar({ value, onChange, search }: {
   );
 }
 
-function AutomationDetail({ runtime, row, owner, waiting, detailRef }: {
+// spec/app/workflows/automations.md, "Story: See my automations"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function useAutomationReading(runtime: WorkflowsProps["runtime"], row: WorkflowRow | undefined, owner: number | undefined, reading: Automations | undefined) {
+  const runClosed = useSheet(runtime, (sheet) => sheet?.runId === 0);
+  const recapIdle = useRecap(runtime, (recap) => recap !== undefined && !inFlight(recap));
+  return runClosed && recapIdle && row && row.kind !== "Routine" && !row.removed && reading && reading.owner === owner && reading.row === row.number
+    ? reading : undefined;
+}
+
+function AutomationDetail({ runtime, row, owner, waiting, detailRef, reading }: {
   readonly detailRef?: RefCallback<HTMLElement>;
+  readonly reading: Automations | undefined;
   readonly runtime: WorkflowsProps["runtime"];
   readonly row: WorkflowRow;
   readonly owner: number;
   readonly waiting: boolean;
 }) {
+  const sourceOnly = row.kind === "Prompt" && reading?.list.status === "Failed" && !reading.editing;
   return (
     <div ref={detailRef} className="-mx-4 -mt-1 px-6 pt-2">
-      <p className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(row)} · {statusWord(row, waiting)}</p>
+      <p data-alpha-suite-layer={sourceOnly ? "workflows-automation-detail" : undefined} data-alpha-suite-describe={sourceOnly ? "notice" : undefined}
+        className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(row)} · {statusWord(row, waiting)}</p>
       {row.line !== "" && <p className="my-3.75 leading-chat">{detailWhen(row)}</p>}
       {row.summary !== "" && <p className="my-3.75 leading-chat whitespace-pre-wrap break-words">{row.summary}</p>}
-      <Automation runtime={runtime} row={row} owner={owner} />
+      <Automation runtime={runtime} row={row} owner={owner} reading={reading} />
       {row.kind === "Prompt" && <RecapMessages runtime={runtime} row={row} owner={owner} />}
       {row.kind === "Prompt" && <History runtime={runtime} row={row} owner={owner} />}
     </div>
@@ -669,17 +688,21 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     screenRef, addRef, clockOpenerRef,
   });
   // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  const idle = state !== undefined && !state.sheet && !editingWorkflow && !editingAutomation && !automations?.reviewing && !clockState?.open;
-  const detailRef = idle && selected && state.list.status === "Loaded" && !isWaiting(selected) && !definitionSnapshot.toggling.has(selected.number)
+  const unobstructed = state !== undefined && !state.sheet && !editingWorkflow && !automations?.reviewing && !clockState?.open;
+  const idle = unobstructed && !editingAutomation;
+  const detailRow = unobstructed && selected !== undefined && state.list.status === "Loaded" && !isWaiting(selected) && !definitionSnapshot.toggling.has(selected.number);
+  const reading = useAutomationReading(runtime, standalone && detailRow ? selected : undefined, owner, automations?.detail);
+  const automationDetail = reading?.present && free(reading) ? reading : undefined;
+  const detailRef = idle && detailRow
     && (selected.kind === "Routine"
       ? seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
-      : !standalone) ? setDetailPane : undefined;
+      : !standalone || automationDetail !== undefined) ? setDetailPane : undefined;
   const source = place?.tag === "ListingDetail" ? detailRef && detailPane
     : place?.tag === "ListingDigests" ? digest.backVisit
     : place?.tag === "ListingAdd" && (state?.list.status === "Loaded" || owner === 0) ? addLayer : undefined;
   const detail = standalone && detailRef !== undefined && detailPane !== null;
   const { openAddRef, bindDetailBack, screenBack } = useWorkflowBack({
-    runtime, state, source: idle ? source : undefined, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot,
+    runtime, state, source: idle ? source : undefined, standalone, screenRef, addRef, digest, readListing, rowsSnapshot, definitionSnapshot, automationDetail,
   });
   const layer = listing ? "workflows-list" : detail ? "workflows-detail" : place?.tag === "ListingAdd" && !editingAutomation
     ? editingWorkflow ? "workflows-step-draft" : addLayer : digest.layer;
@@ -688,7 +711,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-suite-layer={layer}
       screenScrollport={selected?.kind === "Routine"}
       data-alpha-workflows-read={listPainted}
-      data-alpha-workflows-run-pane={detail ? "" : undefined}
+      data-alpha-workflows-run-pane={detail && selected?.kind === "Routine" ? "" : undefined}
       data-alpha-suite-ready={digest.ticket}
       data-alpha-suite-describe={digest.layer !== undefined || detail ? "" : undefined}
       leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
@@ -793,7 +816,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
                 offered={ready && state.list.status === "Loaded" && !definitionSnapshot.toggling.has(selected.number)
                   && seen?.row === selected.number && seen.version === version && seen.workflow.id === selected.id
                   && !seen.workflow.hostedDigest} />} />
-          : <AutomationDetail detailRef={detailRef} runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
+          : <AutomationDetail detailRef={detailRef} runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} reading={reading} />)}
     </Screen>
   );
   return (

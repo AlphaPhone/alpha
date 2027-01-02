@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
 import { onImageCheck } from "../shell/index.vibe";
-import { bindScreenControlVisit, bindScreenFill, cameraSettingOf, closedScreenChoice, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, sameScreenRoot, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, cameraSettingOf, closedScreenChoice, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, sameScreenRoot, scanPageMoveOf, screenControlVisit, screenFieldEdit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -34,7 +34,7 @@ type Destination = {
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "openChoice"; readonly choice: NonNullable<ReturnType<typeof closedScreenChoice>> }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
-type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object } | Press
+type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object; readonly edit: symbol } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation }
   | { readonly kind: "cameraCapture"; readonly binding: CameraCaptureBinding }
   | { readonly kind: "cameraReturn"; readonly binding: CameraReturnBinding };
@@ -306,7 +306,7 @@ function actionOf({ control, element, choice }: SuiteControl, ownerReview: boole
   if (choice !== undefined) return { kind: "openChoice", choice };
   if (control.role === "field") {
     const visit = screenControlVisit(element);
-    return visit !== false ? { kind: "fill", value: control.value, visit } : undefined;
+    return visit !== false ? { kind: "fill", value: control.value, visit, edit: screenFieldEdit(element) } : undefined;
   }
   const cameraCapture = cameraCaptures.get(element);
   if (cameraCapture !== undefined) return { kind: "cameraCapture", binding: cameraCapture };
@@ -345,7 +345,7 @@ function sameAction(one: Action, other: Action): boolean {
       : previous?.capture === current?.capture;
   }
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
-  return other.kind === one.kind && other.value === one.value && other.visit === one.visit;
+  return other.kind === one.kind && other.value === one.value && other.visit === one.visit && other.edit === one.edit;
 }
 
 function pressedOn(screen: Displayed, press: Press, from: Displayed): boolean {
@@ -690,7 +690,7 @@ export function exposeSuiteWebScreen(node: HTMLElement, view: View): (() => void
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[^\P{Cc}\t\n]|[\u2028\u2029]/u.test(value)) return "refused";
         const owned = prepareField(wireView, screen.layer, live, value, target.ownerReview);
-        if (owned === null) return "refused";
+        if (owned === null || screenFieldEdit(live.element) !== action.edit) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {
@@ -708,8 +708,7 @@ export function exposeSuiteWebScreen(node: HTMLElement, view: View): (() => void
           return confirmReadback(id, (latest) => fieldIsCurrent(latest) && owned.confirmed());
         }
         const field = prepareHtmlScreenFill(live.element, value);
-        if (!field) return "refused";
-        flushSync(field.apply);
+        if (!field || !flushSync(field.apply)) return "refused";
         return confirmReadback(id, (latest) => fieldIsCurrent(latest) && !isScreenTargetProtected(live.element) && field.confirmed());
       }
       if (value !== undefined) return "refused";

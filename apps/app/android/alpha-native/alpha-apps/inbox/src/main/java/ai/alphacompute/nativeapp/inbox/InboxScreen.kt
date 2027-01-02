@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -98,14 +99,18 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -117,6 +122,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
@@ -141,6 +149,51 @@ import kotlinx.coroutines.withContext
 
 internal val LocalInboxPlacements = staticCompositionLocalOf<ScreenPlacements<InboxGroup>> {
     error("Missing Inbox placements")
+}
+
+internal val LocalInboxMail = staticCompositionLocalOf<InboxMailPlacements> {
+    error("Missing Inbox mail placements")
+}
+
+internal class InboxMailPlacements(private val changed: () -> Unit) {
+    private val rows = ScreenPlacements(InboxGroup.MAIN, changed)
+    private val mounted = mutableMapOf<String, MountedInboxRow>()
+    private var reader: Pair<State<MailFullMessage>, LayoutCoordinates>? = null
+
+    @Composable
+    fun row(position: Int, message: MailSummary, current: () -> Boolean): Modifier {
+        val slot = position.toString()
+        val row = remember(position, message) { MountedInboxRow(position, message) }
+        DisposableEffect(row) {
+            mounted[slot] = row
+            onDispose { mounted.remove(slot, row) }
+        }
+        return Modifier.screenPlacement(rows, InboxGroup.MAIN, slot, current)
+    }
+
+    fun visible(bottom: Float) = rows.visible(InboxGroup.MAIN) { _, bounds -> bounds.bottom <= bottom }
+        .mapNotNull { mounted[it] }.sortedBy { it.position }
+
+    @Composable
+    fun body(message: MailFullMessage): Modifier {
+        val current = rememberUpdatedState(message)
+        DisposableEffect(current) {
+            onDispose {
+                if (reader?.first === current) {
+                    reader = null
+                    changed()
+                }
+            }
+        }
+        return Modifier.onGloballyPositioned {
+            reader = current to it
+            changed()
+        }
+    }
+
+    fun renderedBody() = reader?.takeIf { (_, bounds) ->
+        bounds.isAttached && !bounds.boundsInWindow().isEmpty
+    }?.first?.value
 }
 
 @Composable
@@ -609,10 +662,15 @@ private fun InboxListView(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
                 ) {
-                    items(visible, key = { it.id }) { item ->
+                    itemsIndexed(visible, key = { _, item -> item.id }) { index, item ->
                         val isDraft = !item.draftId.isNullOrBlank() || item.labels.contains("DRAFT")
+                        val current = {
+                            !isDraft && snackbarHostState.currentSnackbarData == null && list.showsItem(item.id, index)
+                        }
                         if (canSwipeArchiveFolder && !isDraft) {
                             SwipeableArchiveRow(
+                                position = index + 1,
+                                current = current,
                                 message = item,
                                 removesFromCurrentFolder = uiState.folder == MailFolder.INBOX,
                                 isOperating = uiState.isOperating,
@@ -624,6 +682,8 @@ private fun InboxListView(
                             )
                         } else {
                             MailThreadRow(
+                                position = index + 1,
+                                current = current,
                                 message = item,
                                 avatarLoader = avatarLoader,
                                 allowRemoteAvatars = uiState.loadRemoteImages,
@@ -804,6 +864,8 @@ private fun InboxSenderAvatar(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableArchiveRow(
+    position: Int,
+    current: () -> Boolean,
     message: MailSummary,
     removesFromCurrentFolder: Boolean,
     isOperating: Boolean,
@@ -866,6 +928,8 @@ private fun SwipeableArchiveRow(
     ) {
         Box(modifier = Modifier.background(MaterialTheme.colorScheme.background)) {
             MailThreadRow(
+                position = position,
+                current = { current() && dismissState.requireOffset() == 0f },
                 message = message,
                 avatarLoader = avatarLoader,
                 allowRemoteAvatars = allowRemoteAvatars,
@@ -878,6 +942,8 @@ private fun SwipeableArchiveRow(
 
 @Composable
 private fun MailThreadRow(
+    position: Int,
+    current: () -> Boolean,
     message: MailSummary,
     avatarLoader: InboxSenderAvatarLoader,
     allowRemoteAvatars: Boolean,
@@ -892,7 +958,7 @@ private fun MailThreadRow(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
+            modifier = LocalInboxMail.current.row(position, message, current)
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
                 .padding(start = 18.dp, end = 16.dp, top = 13.dp, bottom = 13.dp),
@@ -1184,7 +1250,12 @@ private fun InboxMessageViewer(
                 )
             }
 
+            val selected = uiState.threadMessages.indexOfFirst { it.summary.id == uiState.selectedMessageId }
+            val reader = key(uiState.selectedMessageId, selected) {
+                rememberLazyListState(initialFirstVisibleItemIndex = if (selected > 0) selected + 1 else 0)
+            }
             LazyColumn(
+                state = reader,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1207,6 +1278,7 @@ private fun InboxMessageViewer(
                 items(uiState.threadMessages, key = { it.summary.id }) { msg ->
                     MessageBodySection(
                         msg = msg,
+                        selected = !uiState.isLoadingThread && activeSummary === msg.summary && !msg.previewOnly,
                         loadRemoteImages = uiState.canLoadMessageImages(msg),
                         allowRemoteAvatars = uiState.loadRemoteImages,
                         downloadingAttachmentKey = uiState.downloadingAttachmentKey,
@@ -1378,6 +1450,7 @@ private sealed interface MessageBodyRendering {
 @Composable
 private fun MessageBodySection(
     msg: MailFullMessage,
+    selected: Boolean,
     loadRemoteImages: Boolean,
     allowRemoteAvatars: Boolean,
     downloadingAttachmentKey: String?,
@@ -1388,12 +1461,15 @@ private fun MessageBodySection(
     onDownloadAttachment: (MailAttachment) -> Unit,
 ) {
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
-    val rendering by produceState<MessageBodyRendering>(MessageBodyRendering.Parsing, msg.bodyHtml) {
-        value = withContext(Dispatchers.Default) {
-            InboxRichBodyParser.parse(msg.bodyHtml)?.let(MessageBodyRendering::Rich)
-                ?: MessageBodyRendering.Plain(MailRemoteImageParser.extractRemoteImages(msg.bodyHtml))
+    val rendering by key(msg.bodyHtml) {
+        produceState<MessageBodyRendering>(MessageBodyRendering.Parsing) {
+            value = withContext(Dispatchers.Default) {
+                InboxRichBodyParser.parse(msg.bodyHtml)?.let(MessageBodyRendering::Rich)
+                    ?: MessageBodyRendering.Plain(MailRemoteImageParser.extractRemoteImages(msg.bodyHtml))
+            }
         }
     }
+    val body = if (selected && rendering != MessageBodyRendering.Parsing) LocalInboxMail.current.body(msg) else Modifier
     val parsedRich = (rendering as? MessageBodyRendering.Rich)?.email
     val fallbackRemoteImages = (rendering as? MessageBodyRendering.Plain)?.remoteImages.orEmpty()
 
@@ -1418,6 +1494,7 @@ private fun MessageBodySection(
                 )
             }
             RichEmailBlocksView(
+                modifier = body,
                 blocks = parsedRich.blocks,
                 loadRemoteImages = loadRemoteImages,
                 darkTheme = darkTheme,
@@ -1427,6 +1504,7 @@ private fun MessageBodySection(
             )
         } else {
             Text(
+                modifier = body,
                 text = msg.bodyText.ifBlank { msg.summary.snippet.ifBlank { "(Empty message)" } },
                 style = MaterialTheme.typography.bodyLarge,
                 lineHeight = 24.sp,
@@ -1550,6 +1628,7 @@ private fun BlockedRemoteImagesBanner(
 
 @Composable
 private fun RichEmailBlocksView(
+    modifier: Modifier,
     blocks: List<MailRichBlock>,
     loadRemoteImages: Boolean,
     darkTheme: Boolean,
@@ -1573,7 +1652,7 @@ private fun RichEmailBlocksView(
     }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         blocks.forEach { block ->

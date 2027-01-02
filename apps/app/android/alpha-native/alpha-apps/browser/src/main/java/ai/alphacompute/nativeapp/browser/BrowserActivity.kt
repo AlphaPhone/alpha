@@ -157,6 +157,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             sheetRows.visible(sheet) { _, bounds -> bounds.bottom <= bottom }
         },
         retainedPage = { if (pageSharing.permitsSelection(it)) webViewPool.retainedPage(it) else null },
+        onCoverageChanged = { pageSharing.coverageChanged(it) },
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -530,12 +531,14 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             if (reply == null || ownerScope == null || tabId == null || revision == null || url == null) return
             host.lifecycleScope.launch {
                 fun foreground() = deadline.remaining() > 0L && reply.asBinder().isBinderAlive &&
-                    host.pageSource === this@PageSource && host.topVisit.active && host.pendingAsk?.isActive != true &&
+                    host.pageSource === this@PageSource && host.topVisit.active && host.isActivityResumed &&
+                    host.pendingAsk?.isActive != true && host.privateReview == null &&
                     !host.isFinishing && !host.isDestroyed && AlphaCrossAppIntents.isUnlocked(host)
-                val fresh = if (foreground()) {
+                val frame = if (foreground()) host.currentScreen()?.takeIf { it.layer == BrowserScreenLayer.PAGE } else null
+                val fresh = if (frame != null) {
                     host.pageSharing.freshPage(ownerScope, epoch, tabId, revision, url, deadline, host.webViewPool::readPage)
                 } else null
-                runCatching { reply.onPage(fresh?.takeIf { foreground() }) }
+                runCatching { reply.onPage(fresh?.takeIf { foreground() && host.currentScreen() === frame }) }
             }
         }
 
@@ -742,11 +745,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     // ---- Site dialogs, JS dialogs, HTTP auth, form resubmission, permissions, file upload, downloads, fullscreen ----
 
     private fun showSiteDialog(tabId: String, dialog: AlertDialog, onCancel: () -> Unit) {
+        coverChanged(dialog, true)
         dismissSiteDialog()
         activeSiteDialog = dialog
         activeSiteDialogTabId = tabId
         activeSiteDialogCancel = onCancel
-        screenRendered(screenFrames.capture(null))
         dialog.setOnDismissListener { shown ->
             if (activeSiteDialog === shown) {
                 val pending = activeSiteDialogCancel
@@ -754,8 +757,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 activeSiteDialogTabId = null
                 activeSiteDialogCancel = null
                 pending?.invoke()
-                currentScreen()
             }
+            coverChanged(shown, false)
         }
         dialog.show()
     }
@@ -1115,6 +1118,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             callback.onCustomViewHidden()
             return
         }
+        coverChanged(view, true)
         fullscreenView = view
         fullscreenCallback = callback
         fullscreenTabId = tabId
@@ -1144,6 +1148,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         inFullscreen.value = false
         container?.removeView(view)
         (container?.parent as? ViewGroup)?.removeView(container)
+        coverChanged(view, false)
         WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
         if (tellPage && callback != null) {
             runCatching { callback.onCustomViewHidden() }
@@ -1579,10 +1584,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             .setOnDismissListener { shown ->
                 if (shown === reviewDialog) reviewDialog = null
                 if (selection != null) store.cancelHistoryReview(selection)
+                coverChanged(shown, false)
             }
             .create()
         reviewDialog = dialog
-        screenRendered(screenFrames.capture(null))
+        coverChanged(dialog, true)
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
     }
@@ -1642,8 +1648,14 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             .setPositiveButton("Continue") { _, _ ->
                 if (isActivityResumed && store.uiState.value.activeTab === page) proceed() else pageChanged()
             }
-            .setOnDismissListener { privateReview = null }
-            .create().also { it.show() }
+            .setOnDismissListener { shown ->
+                privateReview = null
+                coverChanged(shown, false)
+            }
+            .create().also {
+                coverChanged(it, true)
+                it.show()
+            }
     }
 
     // spec/release/index.md, "Story: Download the launcher and Pixel image for a version"

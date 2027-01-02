@@ -8,6 +8,8 @@ export type WorkflowActionsProps = Pick<MenuContentProps, "align" | "className">
   label: string;
   /** The standalone app's screen scope for this menu. */
   thinLayer?: string;
+  /** A visible menu with just its public title and no remote controls. */
+  descriptionLayer?: string | undefined;
   /** Binds the opener to this menu on an eligible standalone screen. */
   thinTrigger?: RefCallback<HTMLButtonElement>;
   /** The menu's `WorkflowAction`s. */
@@ -20,7 +22,7 @@ export type WorkflowActionProps = MenuItemProps & {
 };
 
 /** A workflow's further actions, behind a round "…" button beside its run button; choosing one closes the menu. */
-export function WorkflowActions({ label, align = "start", className, children, thinLayer, thinTrigger }: WorkflowActionsProps) {
+export function WorkflowActions({ label, align = "start", className, children, thinLayer, thinTrigger, descriptionLayer }: WorkflowActionsProps) {
   return (
     <Menu modal={false}>
       <MenuTrigger asChild>
@@ -29,7 +31,8 @@ export function WorkflowActions({ label, align = "start", className, children, t
           <Ellipsis aria-hidden className="size-5.5" />
         </button>
       </MenuTrigger>
-      <MenuContent align={align} aria-label={label} className={className} data-alpha-suite-layer={thinLayer}>
+      <MenuContent align={align} aria-label={label} className={className} data-alpha-suite-layer={descriptionLayer ?? thinLayer}
+        data-alpha-suite-describe={descriptionLayer ? "notice" : undefined}>
         {children}
       </MenuContent>
     </Menu>

@@ -127,13 +127,14 @@ export interface FilesReadContext {
   readonly where: Where
   readonly listing: number
   readonly search: number
+  readonly searching: boolean
 }
 
 // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
 export const filesReadContext: (FilesReadContext | undefined)!!(Browser.Machine | Shown.Machine) = effect {
   const files = try (try Browser.Machine).get()
   if (!Browser.freeForDirectRead(files) || Shown.showing(try (try Shown.Machine).get())) return undefined
-  return { where: Browser.where(files), listing: files.listing.ticket, search: files.search.query.ticket }
+  return { where: Browser.where(files), listing: files.listing.ticket, search: files.search.query.ticket, searching: files.search.searching }
 }
 
 // spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"

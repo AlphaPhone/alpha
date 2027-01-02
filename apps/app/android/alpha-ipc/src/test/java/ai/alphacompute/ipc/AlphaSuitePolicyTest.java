@@ -394,6 +394,41 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(list);
         assertEquals("Messages", list.publicTitle());
         assertEquals(List.of("Search messages", "New message", "Older conversations"), list.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        // spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+        String all = "{\"role\":\"toggle\",\"label\":\"All\"}";
+        String unread = "{\"role\":\"toggle\",\"label\":\"Unread\"}";
+        String pickAll = "{\"role\":\"toggle\",\"label\":\"All\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"}";
+        String pickUnread = "{\"role\":\"toggle\",\"label\":\"Unread\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"}";
+        String paired = offered.replace("]}", "," + all + "," + pickUnread + "]}");
+        var filtered = SuiteScreenObservation.offer(messages, paired);
+        assertNotNull(filtered);
+        assertEquals(List.of(
+            new SuiteScreenObservation.Control(null, "toggle", "All", null, false, "on"),
+            new SuiteScreenObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c4", "toggle", "Unread", null, false, "off")
+        ), filtered.controls().subList(3, 5));
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, paired));
+        var notes = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), SuiteScreenObservation.APP_ACTION);
+        String filters = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-list","revision":8,"controls":[%s,%s]}
+            """.formatted(all, pickUnread);
+        assertNull(SuiteScreenObservation.offer(notes, filters.replace("\"messages\"", "\"notes\"")));
+        for (String layer : List.of("messages-new", "messages-conversation", "messages-attachments", "messages-unknown")) {
+            assertNull(SuiteScreenObservation.offer(messages, filters.replace("messages-list", layer)));
+        }
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("," + pickUnread, "")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("," + all, "")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Unread", "All")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Unread", "Private conversation")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("toggle", "button")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace(pickUnread, unread)));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace(all, pickAll)));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("63c4", "63c1")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"All\"", "\"All\",\"value\":\"on\"")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"Unread\"", "\"Unread\",\"value\":\"private query\"")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"All\"", "\"All\",\"disabled\":true")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"All\"", "\"All\",\"consequence\":\"outward\"")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Older conversations", "Retry")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace(all, pickAll).replace(pickUnread, unread)));
         assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("messages-list", "messages-search").replace("New message", "Back to messages")));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("Older conversations", "Private conversation")));
@@ -418,6 +453,43 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(search);
         assertEquals("Search conversations", search.publicTitle());
         assertEquals(List.of("Back to messages", "Search conversations", "Clear search"), search.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        String paired = offered.replace("]}", """
+            ,{"role":"toggle","label":"All","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"},
+             {"role":"toggle","label":"Unread"}]}
+            """);
+        var filtered = SuiteScreenObservation.offer(messages, paired);
+        assertNotNull(filtered);
+        assertEquals(List.of(
+            new SuiteScreenObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c4", "toggle", "All", null, false, "off"),
+            new SuiteScreenObservation.Control(null, "toggle", "Unread", null, false, "on")
+        ), filtered.controls().subList(3, 5));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("Clear search", "Retry")));
+        assertNull(SuiteScreenObservation.offer(messages, paired.replace("\"Search conversations\"", "\"Search conversations\",\"value\":\"private query\"")));
+        // spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+        String close = offered.replace("Clear search", "Close search");
+        var empty = SuiteScreenObservation.offer(messages, paired.replace("Clear search", "Close search"));
+        assertNotNull(empty);
+        assertEquals(new SuiteScreenObservation.Control("c54c40df-7eb4-4cfe-ad11-6095294b63c3", "button", "Close search", null, false, null),
+            empty.controls().get(2));
+        assertNotNull(SuiteScreenObservation.offer(messages, close));
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, close));
+        var otherPackage = new AlphaSuitePolicy.AppRule(rule.id(), rule.view(), rule.surface(), "com.example.messages",
+            rule.agentRoutePrefixes(), rule.cloudRoutePrefixes(), rule.secureStoreSlots(), rule.imageOnly());
+        assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(otherPackage, SuiteScreenObservation.APP_ACTION), close));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("messages-search", "messages-unknown")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("Back to messages", "Clear search")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("Back to messages", "Retry")));
+        String field = "{\"role\":\"field\",\"label\":\"Search conversations\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"},";
+        assertNull(SuiteScreenObservation.offer(messages, close.replace(field, "")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"", "")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("63c3", "63c2")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("\"Close search\"", "\"Close search\",\"value\":\"private query\"")));
+        assertNull(SuiteScreenObservation.offer(messages, close.replace("\"button\",\"label\":\"Close search\"", "\"field\",\"label\":\"Close search\"")));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(messages, search.layer(), "button", "All"));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(messages, "messages-new", "toggle", "Unread"));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(messages, search.layer(), "toggle", "Private conversation"));
+        assertFalse(SuiteScreenObservation.filtersMessagesThreads(new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.APP_ACTION, true),
+            search.layer(), "toggle", "Unread"));
         assertNull(SuiteScreenObservation.offer(wrongCarrier, offered));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("messages-search", "messages-list")));
         assertNull(SuiteScreenObservation.offer(messages, offered.replace("\"label\":\"Search conversations\"", "\"label\":\"Search conversations\",\"value\":\"private query\"")));
@@ -643,6 +715,29 @@ public final class AlphaSuitePolicyTest {
         var offer = SuiteScreenObservation.offer(workflows, draft);
         assertNotNull(offer);
         assertEquals("New automation", offer.publicTitle());
+        String review = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-automation-review","revision":3,"controls":[]}
+            """;
+        var status = SuiteScreenObservation.offer(workflows, review);
+        assertNotNull(status);
+        assertEquals("Review automation", status.publicTitle());
+        for (var visible : Map.of("automation-edit", "Edit prompt", "automation-detail", "Agent automation",
+                "automation-actions", "More automation actions").entrySet()) {
+            String reading = review.replace("automation-review", visible.getKey());
+            var expected = new SuiteScreenObservation.Offer(3, "workflows-" + visible.getKey(), List.of(), visible.getValue());
+            assertEquals(expected, SuiteScreenObservation.offer(workflows, reading));
+            assertNull(SuiteScreenObservation.offer(wrongCarrier, reading));
+            assertNull(SuiteScreenObservation.offer(workflows, draft.replace("automation-draft", visible.getKey())));
+            assertNull(SuiteScreenObservation.offer(workflows, opener.replace("workflows-add", expected.layer())));
+            assertNull(SuiteScreenObservation.offer(workflows, reading.replace("\"controls\"", "\"text\":\"private\",\"controls\"")));
+        }
+        assertTrue(status.controls().isEmpty());
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, review));
+        assertNull(SuiteScreenObservation.offer(workflows, review.replace("\"controls\"", "\"title\":\"private\",\"controls\"")));
+        assertNull(SuiteScreenObservation.offer(workflows, draft.replace("automation-draft", "automation-review")));
+        for (String label : List.of("Cancel", "Save changes", "Save automation")) {
+            assertNull(SuiteScreenObservation.offer(workflows, opener.replace("workflows-add", "workflows-automation-review").replace("Automation", label)));
+        }
         var layer = offer.layer();
         for (var control : offer.controls()) {
             assertEquals("destructive", SuiteScreenObservation.ownerReviewConsequence(workflows, layer, control.role(), control.label()));
@@ -1143,6 +1238,7 @@ public final class AlphaSuitePolicyTest {
             var current = offered.formatted(label);
             var result = SuiteScreenObservation.offer(inbox, current);
             assertNotNull(result);
+            assertEquals("Mail folders", result.publicTitle());
             assertTrue(SuiteScreenObservation.readsInboxFolder(inbox, result.layer(), result.controls().get(0).role(), label));
             assertNull(SuiteScreenObservation.offer(other, current));
             assertNull(SuiteScreenObservation.offer(inbox, current.replace("\"option\"", "\"button\"")));
@@ -3270,18 +3366,25 @@ public final class AlphaSuitePolicyTest {
     }
 
     @Test public void recordingAndLoadingAnnounceOnlyTheCurrentAppStatus() {
-        for (String app : List.of("Camera", "Browser")) {
-            boolean recording = "Camera".equals(app);
-            var rule = AlphaSuitePolicy.defaults().ruleForView(app);
+        for (var status : Map.of(
+                "camera-recording", "Recording video",
+                "camera-failed", "Can’t start camera",
+                "camera-mic-off", "Mic off",
+                "maps-guidance", "Navigation",
+                "maps-arrived", "Arrived",
+                "browser-loading", "Loading page").entrySet()) {
+            String layer = status.getKey();
+            var rule = AlphaSuitePolicy.defaults().ruleForId(layer.substring(0, layer.indexOf('-')));
             var profile = new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.APP_ACTION);
-            String layer = recording ? "camera-recording" : "browser-loading";
             String json = """
                 {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":2,"controls":[]}
                 """.formatted(rule.id(), layer);
-            assertEquals(new SuiteScreenObservation.Offer(2, layer, List.of(), recording ? "Recording video" : "Loading page"),
+            assertEquals(new SuiteScreenObservation.Offer(2, layer, List.of(), status.getValue()),
                 SuiteScreenObservation.offer(profile, json));
-            assertNull(SuiteScreenObservation.offer(profile, json.replace(layer, recording ? "browser-loading" : "camera-recording")));
+            assertNull(SuiteScreenObservation.offer(profile, json.replace(layer, layer.startsWith("camera-") ? "browser-loading" : "camera-recording")));
             assertNull(SuiteScreenObservation.offer(profile, json.replace("[]", "[{\"role\":\"button\",\"label\":\"Stop\"}]")));
+            assertNull(SuiteScreenObservation.offer(profile, json.replace("\"revision\":", "\"text\":\"Private route\",\"revision\":")));
+            assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.APP_ACTION, true), json));
             assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.ACTION), json));
         }
     }
@@ -4093,6 +4196,19 @@ public final class AlphaSuitePolicyTest {
         for (String layer : List.of("calendar-search", "calendar-event-detail", "calendar-new-event")) {
             assertNull(SuiteScreenObservation.offer(calendar, displayed.replace("calendar-day", layer)));
         }
+        String menu = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-event-actions","revision":9,
+             "controls":[{"role":"button","label":"Edit event","id":"%s"}]}
+            """.formatted(id);
+        var actions = SuiteScreenObservation.offer(calendar, menu);
+        assertNotNull(actions);
+        assertEquals("Event actions", actions.publicTitle());
+        assertEquals(List.of(new SuiteScreenObservation.Control(id, "button", "Edit event", null, false)), actions.controls());
+        assertNull(SuiteScreenObservation.offer(otherCarrier, menu));
+        assertNull(SuiteScreenObservation.offer(mislabeled, menu));
+        assertNull(SuiteScreenObservation.offer(calendar, menu.replace("Edit event", "Delete event")));
+        assertNull(SuiteScreenObservation.offer(calendar, menu.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(SuiteScreenObservation.offer(calendar, menu.replace("\"id\":", "\"value\":\"private\",\"id\":")));
         var search = displayed.replace("calendar-day", "calendar-search")
             .replace("\"button\",\"label\":\"Today\"", "\"field\",\"label\":\"Search events\"");
         var results = SuiteScreenObservation.offer(calendar, search);
@@ -4179,6 +4295,63 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Calendar reminder draft", draft.publicTitle());
         assertTrue(draft.controls().isEmpty());
         assertNull(SuiteScreenObservation.offer(calendar, encoded.replace("calendar-reminder-discard", "calendar-reminder-draft")));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void onlyTheSignedCalendarCanOfferValueFreeFieldsForANewReminder() {
+        var app = AlphaSuitePolicy.defaults().ruleForView("Calendar");
+        var calendar = new SuiteScreenObservation.Profile(app, SuiteScreenObservation.APP_ACTION);
+        var wrongPackage = new SuiteScreenObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.other", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), false), calendar.carrier());
+        var other = new SuiteScreenObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Reminders"), calendar.carrier());
+        String layer = "calendar-new-reminder";
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"%s","revision":5,"controls":[%s]}
+            """;
+        String field = """
+            {"role":"field","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c%s"}
+            """;
+        String notes = field.formatted("Notes", 4);
+        String single = draft.formatted(layer, notes);
+        String displayed = draft.formatted(layer, String.join(",", field.formatted("Title", 1), field.formatted("Calendar date", 2),
+            field.formatted("Reminder time", 3), notes));
+        var offer = SuiteScreenObservation.offer(calendar, displayed);
+        assertNotNull(offer);
+        assertEquals("Calendar reminder draft", offer.publicTitle());
+        assertEquals(List.of("Title", "Calendar date", "Reminder time", "Notes"), offer.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        assertEquals(List.of(offer.controls().get(3)), SuiteScreenObservation.offer(calendar, single).controls());
+        assertTrue(SuiteScreenObservation.offer(calendar, draft.formatted(layer, "")).controls().isEmpty());
+        assertNull(SuiteScreenObservation.offer(other, single.replace("\"calendar\"", "\"reminders\"")));
+        for (var profile : List.of(wrongPackage, new SuiteScreenObservation.Profile(app, SuiteScreenObservation.ACTION),
+                new SuiteScreenObservation.Profile(app, calendar.carrier(), true))) {
+            assertNull(SuiteScreenObservation.offer(profile, displayed));
+            assertFalse(SuiteScreenObservation.acceptsInput(profile, layer, "field", "Title", "Call Sam"));
+        }
+        for (String invalid : List.of(single.replace(layer, "calendar-reminder-draft"), single.replace(layer, "calendar-reminder-discard"),
+                single.replace("\"revision\"", "\"title\":\"private\",\"revision\""), single.replace("\"field\"", "\"button\""),
+                single.replace("Notes", "Location"), single.replace("Notes", "Save"), single.replace("Notes", "Back"),
+                single.replace("c54c40df", "C54C40DF"), single.replace("c54c40df", "bad"),
+                displayed.replace("Notes", "Title"), displayed.replace("6095294b63c4", "6095294b63c1"))) {
+            assertNull(SuiteScreenObservation.offer(calendar, invalid));
+        }
+        for (String extra : List.of("\"disabled\":false", "\"value\":\"private\"", "\"consequence\":\"outward\"", "\"extra\":true")) {
+            assertNull(SuiteScreenObservation.offer(calendar, single.replace("\"id\"", extra + ",\"id\"")));
+        }
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Title", "Call Sam"));
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Calendar date", "2028-02-29"));
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Reminder time", "23:59"));
+        assertTrue(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Notes", "One\n\tTwo"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "button", "Title", "Call Sam"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Location", "Home"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Title", "One\nTwo"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Notes", "One\u2028Two"));
+        assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Notes", "a".repeat(4_001)));
+        for (String date : List.of("2027-02-29", "2020-04-31", "2028-3-01", "0000-01-01", "0099-01-01", "0999-01-01")) {
+            assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Calendar date", date));
+        }
+        for (String time : List.of("24:00", "07:60", "7:00", "09:30:00")) {
+            assertFalse(SuiteScreenObservation.acceptsInput(calendar, layer, "field", "Reminder time", time));
+        }
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -4469,6 +4642,27 @@ public final class AlphaSuitePolicyTest {
         var policy = AlphaSuitePolicy.defaults();
         var maps = new SuiteScreenObservation.Profile(policy.ruleForView("Maps"), SuiteScreenObservation.APP_ACTION);
         var otherCarrier = new SuiteScreenObservation.Profile(maps.app(), SuiteScreenObservation.ACTION);
+        String browse = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-browse","revision":1,
+             "controls":[{"role":"button","label":"Search","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+                         {"role":"field","label":"Search Maps","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var start = SuiteScreenObservation.offer(maps, browse);
+        assertNotNull(start);
+        assertEquals(List.of("Search", "Search Maps"), start.controls().stream().map(SuiteScreenObservation.Control::label).toList());
+        assertTrue(SuiteScreenObservation.waitsForMapsSheet(maps, start.layer(), "field", "Search Maps"));
+        assertFalse(SuiteScreenObservation.waitsForMapsSheet(maps, "maps-search", "field", "Search Maps"));
+        assertNull(SuiteScreenObservation.offer(otherCarrier, browse));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace("\"Search\"", "\"Map credits\"")));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace("\"field\"", "\"button\"")));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
+        assertNull(SuiteScreenObservation.offer(maps, browse.replace("Search Maps\"", "Search Maps\",\"value\":\"private query\"")));
+        assertTrue(SuiteScreenObservation.acceptsInput(maps, start.layer(), "field", "Search Maps", "harbour"));
+        assertFalse(SuiteScreenObservation.acceptsInput(otherCarrier, start.layer(), "field", "Search Maps", "harbour"));
+        assertFalse(SuiteScreenObservation.acceptsInput(maps, "maps-place", "field", "Search Maps", "harbour"));
+        for (String invalid : List.of("a".repeat(301), "harbour\nstation", "harbour\tstation", "a\u2028b")) {
+            assertFalse(SuiteScreenObservation.acceptsInput(maps, start.layer(), "field", "Search Maps", invalid));
+        }
         String displayed = """
             {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-search","revision":2,
              "controls":[{"role":"field","label":"Search Maps","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},

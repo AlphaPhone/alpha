@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import java.nio.charset.StandardCharsets
@@ -345,6 +346,7 @@ class InboxActionsAndDraftsTest {
         assertTrue(probe.requests.none { it.method == "POST" })
     }
 
+    // spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"
     @Test
     fun trashFolderQueriesInTrashAndRestoreDispatchesUntrash() = runTest {
         val probe = ScriptedCloudProbe { frame ->
@@ -418,14 +420,43 @@ class InboxActionsAndDraftsTest {
         assertTrue(probe.requests.any { it.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH && it.queryParams["query"] == "in:trash" })
 
         assertTrue(store.openMessage("tr-1"))
+        store.closeMessage()
         val caller = Any()
-        val message = InboxScreenFrame(store.uiState.value, setOf("Restore to Inbox", "Forward"))
         val actions = ScreenActions<Any, InboxScreenFrame> { before ->
             store.inboxScreenSurface(before, this) { expected, matches ->
-                val compose = InboxScreenFrame(store.uiState.value, setOf(INBOX_CLOSE_COMPOSE), visit = before.visit)
-                true.takeIf { compose.state === expected && matches(compose) }
+                val live = store.uiState.value
+                if (live.composeDraft != null) {
+                    val compose = InboxScreenFrame(live, setOf(INBOX_CLOSE_COMPOSE), visit = before.visit)
+                    true.takeIf { live === expected && matches(compose) }
+                } else {
+                    val body = live.threadMessages.single()
+                    fun drawn(rendered: MailFullMessage?) =
+                        matches(InboxScreenFrame(live, setOf("Back"), visit = before.visit, body = rendered))
+                    assertFalse(drawn(null))
+                    assertFalse(drawn(body.copy(previewOnly = true)))
+                    assertFalse(drawn(body.copy(summary = body.summary.copy(id = "other"))))
+                    true.takeIf { live === expected && drawn(body) }
+                }
             }
         }
+        val list = store.uiState.value
+        val visit = InboxVisit()
+        fun mounted() = InboxScreenFrame(
+            list, setOf(INBOX_OPTIONS), visit = visit, rows = listOf(MountedInboxRow(1, list.messages.single())),
+        )
+        fun offeredRow(frame: InboxScreenFrame) = requireNotNull(actions.offer(caller, frame)).targets.single {
+            it.role == AlphaIpcContract.REVIEWED_ROW_ROLE && it.label == "Open email in position 1"
+        }
+        val original = mounted()
+        val stale = offeredRow(original)
+        val fresh = mounted()
+        assertEquals(false, actions.perform(caller, fresh, stale.id, ScreenInput.Press))
+        assertNull(store.uiState.value.selectedMessageId)
+        val row = offeredRow(fresh)
+        assertEquals(true, actions.perform(caller, fresh, row.id, ScreenInput.Press))
+        assertEquals("tr-1", store.uiState.value.selectedMessageId)
+        assertEquals(false, actions.perform(caller, fresh, row.id, ScreenInput.Press))
+        val message = InboxScreenFrame(store.uiState.value, setOf("Restore to Inbox", "Forward"), visit = fresh.visit)
         val offer = requireNotNull(actions.offer(caller, message))
         assertTrue(offer.targets.any { it.label == "Restore to Inbox" })
         val forward = offer.targets.single { it.label == "Forward" }

@@ -18,6 +18,7 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as FilesBrowser } from "../gen/app__files.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import { screenAction, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import { screenViewIds } from "../src/assistant/views.vibe";
@@ -32,7 +33,7 @@ import browser from "../src/browser/index.tsx";
 import home from "../src/home/index.tsx";
 import messages from "../src/messages/index.tsx";
 import { displayNumber, localMidnight, localMinute } from "../src/phone/words.ts";
-import { button, closeAll, drawn, fill, hardware, heard, input, later, only, open, press, shownWords, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, heard, input, later, only, open, press, screenReceipt, shownWords, underAct, until } from "./alpha.tsx";
 import { alphaImage as image } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -160,19 +161,18 @@ const bubble = (text: string) => drawn(() => {
   found.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
 });
 
-/** Choose an action from the open conversation's composer menu. */
-async function composeAction(name: string) {
-  await drawn(() => {
-    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Message attachments"]');
-    if (!trigger) throw new Error("Message attachments are unavailable");
-    trigger.focus();
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  });
-  await drawn(() => {
-    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === name);
-    if (!item) throw new Error(`Message action ${name} was not shown`);
-    item.click();
-  });
+/** Raise Ask Alpha from the attachment sheet and read that same menu in chat. */
+async function askInAttachments(alpha: Awaited<ReturnType<typeof openImage>>["alpha"]) {
+  const asking = assistant.runtime(alpha);
+  await ready(asking, Conversation, "Ask Alpha sees Messages", (s) => s.ready && s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Messages");
+  await press("Message attachments");
+  await fill("Message Alpha", "Which menu is open?");
+  await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await ready(alpha.runtime, Shell, "Ask Alpha raised inside the attachment menu", (s) => s.assistant === "Sheet");
+  await ready(asking, Conversation, "Menu read complete", (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+  await vi.waitFor(() => expect(document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent).toContain("Add to message is open."));
+  expect(button("Close message attachments")).toBeDefined();
 }
 
 describe("Messages on an Alpha image", () => {
@@ -252,11 +252,49 @@ describe("Messages on an Alpha image", () => {
     // spec/app/messages/composer.md, "Typing changes the draft and makes it the owner's; emptying it leaves no draft"
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.thread > 0 && s.recipients === 1);
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const asking = assistant.runtime(alpha);
+    await ready(asking, Conversation, "Ask Alpha sees Messages", (s) => s.observing && s.context.showing.tag === "App" && s.context.showing.view === "Messages");
+    const conversation = await asking.runPromise(Conversation);
+    const closeLabel = "Close message attachments";
+    const words = `Press ${closeLabel}`;
+    const shown = () => {
+      const { context, observing } = asking.runSync(conversation.get());
+      return screenShown("messages", context.revision, context.sensitive, observing, false, words);
+    };
+    const pressOnSheet = (label: string, visit: ReturnType<typeof screenVisit>) =>
+      screenReceipt(alpha, () => asking.runPromise(screenAction({ type: "screen_press", label }, () => Promise.resolve(true), false, visit)));
+    const openedPickers: string[] = [];
+    for (const label of ["Attach a picture", "Take a picture"]) {
+      const picker = input(label);
+      if (!picker) throw new Error(`Missing picker: ${label}`);
+      picker.addEventListener("click", () => { openedPickers.push(label); }, { once: true });
+    }
     const attachTrigger = button("Message attachments")!;
     await drawn(() => attachTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect([...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((one) => one.textContent)).toEqual(["Add media", "Camera"]);
-    await press("Close message attachments");
+    const first = shown();
+    expect(first?.description.controls).toEqual([
+      { role: "button", label: closeLabel },
+      { role: "button", label: "Add media", disabled: true },
+      { role: "button", label: "Camera", disabled: true },
+    ]);
+    expect(first?.description.text).not.toMatch(/Maya|See you at five/);
+    const stale = screenVisit(first, words);
+    await press(closeLabel);
+    await askInAttachments(alpha);
+    expect(await pressOnSheet(closeLabel, stale)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+    expect(button(closeLabel)).toBeDefined();
+    const current = screenVisit(shown(), words);
+    for (const label of ["Add media", "Camera"]) {
+      expect(await pressOnSheet(label, current)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+    }
+    expect(await pressOnSheet(closeLabel, current)).toEqual({ kind: "applied" });
+    expect(button(closeLabel)).toBeUndefined();
+    expect([openedPickers, world.ask.said, world.telephony.sent, world.telephony.mmsAttempts]).toEqual([[], [], [], []]);
     expect(world.telephony.asked).toEqual([]);
+    await hardware("back");
+    await ready(alpha.runtime, Shell, "Back to the message draft", (s) => s.assistant === "Bar");
 
     // spec/app/messages/composer.md, "Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is"; spec/app/messages/composer.md, "Undo takes Alpha's draft away"
     await alpha.runtime.runPromise(Composer.use((machine) => machine.send({ type: "suggest" })));
@@ -787,14 +825,23 @@ describe("Messages on an Alpha image", () => {
     await ready(first.alpha.runtime, Messages, "conversation list", (state) => state.list.status === "Loaded" && state.threads === 1);
     await press("Maya Chen");
     await ready(first.alpha.runtime, Composer, "picture composer", (state) => state.thread > 0 && state.sending.grant === "Granted");
-    await composeAction("Add media");
+    // spec/app/assistant/index.md, "A screen command from Messages, Phone or Contacts can finish on this phone"
+    await askInAttachments(first.alpha);
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Attach a picture"]');
+    if (!picker || picker.disabled) throw new Error("No usable picture picker");
+    let opened = false;
+    picker.addEventListener("click", () => { opened = true; }, { once: true });
+    await press("Add media");
+    expect(opened).toBe(true);
+    expect(button("Close message attachments")).toBeUndefined();
     await drawn(() => {
-      const picker = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Attach a picture"]');
-      if (!picker || picker.disabled) throw new Error("No usable picture picker");
       Object.defineProperty(picker, "files", { value: [new File([Uint8Array.from(atob("R0lGODlhAQABAAAAACwAAAAAAQABAAA="), (byte) => byte.charCodeAt(0))], "photo.gif", { type: "image/gif" })] });
       picker.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await ready(first.alpha.runtime, Composer, "picture draft saved", (state) => state.pictures === 1 && state.slot.draft.sync === "Kept");
+    expect([world.ask.said, world.telephony.mmsAttempts]).toEqual([[], []]);
+    await hardware("back");
+    await ready(first.alpha.runtime, Shell, "Back to the attached picture", (s) => s.assistant === "Bar");
     await press("Send");
     await ready(first.alpha.runtime, Composer, "picture send awaiting receipt", (state) => state.outgoing.op.outcome === "Unknown");
     const operation = world.telephony.mmsAttempts[0];

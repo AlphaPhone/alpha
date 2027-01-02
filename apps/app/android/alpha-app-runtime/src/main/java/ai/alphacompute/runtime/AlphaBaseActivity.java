@@ -499,6 +499,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || SuiteScreenObservation.loadsMoreMessageContacts(profile, layer, role, label)
             || SuiteScreenObservation.loadsOlderConversations(profile, layer, role, label)
             || SuiteScreenObservation.clearsMessagesSearch(profile, layer, role, label)
+            || SuiteScreenObservation.filtersMessagesThreads(profile, layer, role, label)
             || SuiteScreenObservation.retriesMessagesThreads(profile, layer, role, label)
             || SuiteScreenObservation.loadsMoreInbox(profile, layer, role, label)
             || SuiteScreenObservation.readsInboxFolder(profile, layer, role, label)

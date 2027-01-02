@@ -140,7 +140,7 @@ import kotlinx.coroutines.launch
 internal fun TelegramScreen(
     uiState: TelegramUiState,
     chatVisit: Long,
-    messageFields: ScreenPlacements<Long>,
+    mounts: TelegramMounts,
     mediaLoader: TelegramMediaLoader<ImageBitmap>? = null,
     onRetryStatus: () -> Unit,
     onSelectCountry: (TelegramCountry) -> Unit,
@@ -154,9 +154,7 @@ internal fun TelegramScreen(
     onStartQr: () -> Unit,
     onBackToPhone: () -> Unit,
     onFilterChange: (TelegramChatFilter) -> Unit,
-    filterTabs: ScreenPlacements<TelegramChatFilter>,
     onSearchChange: (String) -> Unit,
-    savedRows: ScreenPlacements<String>,
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
@@ -250,7 +248,7 @@ internal fun TelegramScreen(
                 chat = uiState.activeChat!!,
                 uiState = uiState,
                 chatVisit = chatVisit,
-                messageFields = messageFields,
+                messageFields = mounts.messageFields,
                 mediaLoader = mediaLoader,
                 onBack = onCloseChat,
                 onComposerChange = onComposerChange,
@@ -285,10 +283,9 @@ internal fun TelegramScreen(
                 uiState = uiState,
                 mediaLoader = mediaLoader,
                 onFilterChange = onFilterChange,
-                filterTabs = filterTabs,
+                mounts = mounts,
                 onSearchChange = onSearchChange,
                 onSearchPlaced = onSearchPlaced,
-                savedRows = savedRows,
                 onRunSearch = onRunSearch,
                 onOpenChat = onOpenChat,
                 onRefresh = onRetryStatus,
@@ -358,13 +355,22 @@ internal fun TelegramScreen(
 
     if (uiState.newChatDialogOpen) {
         val close = { onNewChatDialogChange(false) }
+        val sheet = TelegramNewChatMount.Sheet(uiState.newChatEdit)
         AlphaEntrySheet(onDismiss = close, secure = true) {
+            val scroll = rememberScrollState()
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                Modifier.fillMaxWidth().verticalScroll(scroll)
                     .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                AlphaEntryHeader(title = "New Telegram chat", onCancel = close)
+                AlphaEntryHeader(
+                    title = "New Telegram chat",
+                    onCancel = close,
+                    cancelLabel = TELEGRAM_NEW_CHAT_CANCEL_LABEL,
+                    cancelModifier = Modifier.screenPlacement(mounts.newChat, sheet, TELEGRAM_NEW_CHAT_CANCEL_LABEL) {
+                        !scroll.isScrollInProgress
+                    },
+                )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -374,6 +380,9 @@ internal fun TelegramScreen(
                         value = uiState.newChatUsername,
                         onValueChange = onNewChatUsernameChange,
                         label = TELEGRAM_USERNAME_LABEL,
+                        modifier = Modifier.screenPlacement(mounts.newChat, sheet, TELEGRAM_USERNAME_LABEL) {
+                            !scroll.isScrollInProgress
+                        },
                     )
                 }
                 AlphaEntryAction(
@@ -905,13 +914,12 @@ private fun TelegramPillInput(
 }
 
 @Composable
-private fun TelegramChatsListScreen(
+internal fun TelegramChatsListScreen(
     uiState: TelegramUiState,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onFilterChange: (TelegramChatFilter) -> Unit,
-    filterTabs: ScreenPlacements<TelegramChatFilter>,
+    mounts: TelegramMounts,
     onSearchChange: (String) -> Unit,
-    savedRows: ScreenPlacements<String>,
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     onRunSearch: () -> Unit,
     onOpenChat: (String) -> Unit,
@@ -945,7 +953,10 @@ private fun TelegramChatsListScreen(
                         text = "Telegram",
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = onNewChatClick) {
+                    IconButton(
+                        onClick = onNewChatClick,
+                        modifier = Modifier.screenPlacement(mounts.newChat, TelegramNewChatMount.Chats, TELEGRAM_NEW_CHAT_LABEL),
+                    ) {
                         Icon(
                             Icons.Outlined.Edit,
                             contentDescription = TELEGRAM_NEW_CHAT_LABEL,
@@ -1006,7 +1017,7 @@ private fun TelegramChatsListScreen(
                     labelOf = { it.label },
                     badgeOf = { f -> if (f == TelegramChatFilter.UNREAD) unreadChats else 0 },
                     onSelect = onFilterChange,
-                    itemModifier = { Modifier.screenPlacement(filterTabs, uiState.filter, it.label) },
+                    itemModifier = { Modifier.screenPlacement(mounts.filterTabs, uiState.filter, it.label) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -1098,7 +1109,7 @@ private fun TelegramChatsListScreen(
                     photoVersion = uiState.chatPhotoVersion(chat.chat, chat),
                     isSavedMessages = uiState.isSavedMessages(chat),
                     current = { list.showsItem(chat.chat) },
-                    savedRows = savedRows,
+                    savedRows = mounts.savedRows,
                     mediaLoader = mediaLoader,
                     onClick = { onOpenChat(chat.chat) },
                 )

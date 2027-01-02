@@ -653,7 +653,11 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     () -> attachment.session().nativeScreen().hasLease(lease));
                 boolean live = options.has("lease") ? check.current() : enrollmentAdmitted(attachment);
                 checkedScreen = live && options.has("lease") ? check : null;
-                resolveCall(callId, jsonObject("current", live));
+                var height = checkedScreen != null && options.optBoolean("observe")
+                    && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, turn.description.metadata())
+                    ? AlphaFloatingOverlayController.shared(appContext).chatHeight() : null;
+                resolveCall(callId, height == null ? jsonObject("current", live)
+                    : new JSONObject(Map.of("current", true, "chatHeight", height.name().toLowerCase(Locale.ROOT))));
             }
             case "prepare" -> {
                 ScreenAttachment attachment = screenAttachment;
