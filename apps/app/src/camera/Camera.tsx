@@ -306,9 +306,11 @@ function Access({ state, present, native, can, fire, takeSilent }: {
   const title = failed ? "Can’t start camera" : noCamera ? "Camera off" : "Mic off";
   const ask = { type: noCamera ? "askAccess" : "askMicrophone" } as const;
   const allow = failed ? undefined : can(ask) ? ask : native && can({ type: "openSettings" }) ? { type: "openSettings" } as const : undefined;
-  const layer = !standalone || state.covered || captureOpen(state.agent) || !free(state) || state.pending.length !== 0 || state.film.stage === "Checking"
-    ? undefined : failed ? "camera-failed" : noCamera && allow ? "camera-access"
-      : noMic && ready(state) && !state.mic.asked ? "camera-mic-off" : undefined;
+  const settled = free(state) && state.pending.length === 0 && state.film.stage !== "Checking"
+    && (!state.mic.asked || allows(state.mic)) && (!state.permission.asked || !noCamera);
+  const layer = !standalone || state.covered || captureOpen(state.agent) ? undefined
+    : noCamera && allow ? "camera-access" : !settled ? undefined
+      : failed ? "camera-failed" : noMic && ready(state) ? "camera-mic-off" : undefined;
   const action = cn("min-h-11 rounded-tile bg-foreground/16 px-4 text-base font-normal text-foreground", focusRing);
   return (
     <section role="alert" aria-label={title} data-alpha-camera-access=""
