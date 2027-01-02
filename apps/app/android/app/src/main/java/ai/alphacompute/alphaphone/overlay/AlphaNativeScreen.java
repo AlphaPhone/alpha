@@ -987,7 +987,7 @@ final class AlphaNativeScreen {
             NATIVE_NOTES_OPTIONS, NATIVE_NOTE_OPTIONS, "notes-options", "notes-editor-actions", "notes-detail-actions",
             "photos-tools", "photos-albums-tools", "photos-album-tools", "photos-selection-tools", "photos-viewer-actions",
             REMINDERS_FILTERS, "reminders-sort-filter", "slack-menu", "slack-options", "slack-conversation-options",
-            "telegram-menu", "telegram-options", "telegram-chat-options", "workflows-actions");
+            "telegram-menu", "telegram-options", "telegram-chat-options", "workflows-actions", "workflows-automation-actions");
 
         String text() {
             return title == null ? labels : title;

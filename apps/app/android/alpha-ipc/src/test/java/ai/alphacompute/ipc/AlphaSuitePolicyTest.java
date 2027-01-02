@@ -721,6 +721,16 @@ public final class AlphaSuitePolicyTest {
         var status = SuiteScreenObservation.offer(workflows, review);
         assertNotNull(status);
         assertEquals("Review automation", status.publicTitle());
+        for (var visible : Map.of("automation-edit", "Edit prompt", "automation-detail", "Agent automation",
+                "automation-actions", "More automation actions").entrySet()) {
+            String reading = review.replace("automation-review", visible.getKey());
+            var expected = new SuiteScreenObservation.Offer(3, "workflows-" + visible.getKey(), List.of(), visible.getValue());
+            assertEquals(expected, SuiteScreenObservation.offer(workflows, reading));
+            assertNull(SuiteScreenObservation.offer(wrongCarrier, reading));
+            assertNull(SuiteScreenObservation.offer(workflows, draft.replace("automation-draft", visible.getKey())));
+            assertNull(SuiteScreenObservation.offer(workflows, opener.replace("workflows-add", expected.layer())));
+            assertNull(SuiteScreenObservation.offer(workflows, reading.replace("\"controls\"", "\"text\":\"private\",\"controls\"")));
+        }
         assertTrue(status.controls().isEmpty());
         assertNull(SuiteScreenObservation.offer(wrongCarrier, review));
         assertNull(SuiteScreenObservation.offer(workflows, review.replace("\"controls\"", "\"title\":\"private\",\"controls\"")));
@@ -3321,18 +3331,25 @@ public final class AlphaSuitePolicyTest {
     }
 
     @Test public void recordingAndLoadingAnnounceOnlyTheCurrentAppStatus() {
-        for (String app : List.of("Camera", "Browser")) {
-            boolean recording = "Camera".equals(app);
-            var rule = AlphaSuitePolicy.defaults().ruleForView(app);
+        for (var status : Map.of(
+                "camera-recording", "Recording video",
+                "camera-failed", "Can’t start camera",
+                "camera-mic-off", "Mic off",
+                "maps-guidance", "Navigation",
+                "maps-arrived", "Arrived",
+                "browser-loading", "Loading page").entrySet()) {
+            String layer = status.getKey();
+            var rule = AlphaSuitePolicy.defaults().ruleForId(layer.substring(0, layer.indexOf('-')));
             var profile = new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.APP_ACTION);
-            String layer = recording ? "camera-recording" : "browser-loading";
             String json = """
                 {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":2,"controls":[]}
                 """.formatted(rule.id(), layer);
-            assertEquals(new SuiteScreenObservation.Offer(2, layer, List.of(), recording ? "Recording video" : "Loading page"),
+            assertEquals(new SuiteScreenObservation.Offer(2, layer, List.of(), status.getValue()),
                 SuiteScreenObservation.offer(profile, json));
-            assertNull(SuiteScreenObservation.offer(profile, json.replace(layer, recording ? "browser-loading" : "camera-recording")));
+            assertNull(SuiteScreenObservation.offer(profile, json.replace(layer, layer.startsWith("camera-") ? "browser-loading" : "camera-recording")));
             assertNull(SuiteScreenObservation.offer(profile, json.replace("[]", "[{\"role\":\"button\",\"label\":\"Stop\"}]")));
+            assertNull(SuiteScreenObservation.offer(profile, json.replace("\"revision\":", "\"text\":\"Private route\",\"revision\":")));
+            assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.APP_ACTION, true), json));
             assertNull(SuiteScreenObservation.offer(new SuiteScreenObservation.Profile(rule, SuiteScreenObservation.ACTION), json));
         }
     }

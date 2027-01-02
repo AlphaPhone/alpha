@@ -456,6 +456,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     ? { layer: placeReturnLayer, ref: (button: HTMLButtonElement | null) => bindPlaceExit(button, runtime, state) } as const : undefined;
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
+  const guidanceOnScreen = standalone && placeReturnLayer !== undefined && way !== undefined && !state.trip.away && !state.handedOver && !state.link.prompting
+    && ((state.trip.guidance === "Going" && state.link.locator === "Guide") || (state.trip.guidance === "Arrived" && state.link.locator === "Nobody"));
   const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
   const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, visible);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
@@ -578,7 +580,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} back={back} locate={myLocation} onScreen={settledDirections} backVisit={backToPlace} />}
       {now === "Navigating" && spot !== undefined && (
         <>
-          <GuidanceHeader state={state} seen={seen} spot={spot} kept={kept} way={way} />
+          <GuidanceHeader state={state} seen={seen} spot={spot} kept={kept} way={way} onScreen={guidanceOnScreen} />
           <GuidanceFooter screen={screen} state={state} seen={seen} way={way} clockNow={clockNow} />
         </>
       )}
@@ -1554,7 +1556,7 @@ function remainingMetrics(way: Way, turnIndex: number): { readonly metersLeft: n
 }
 
 /** Guidance top bar: the next turn in Alpha blue and the upcoming turn pill. */
-function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: Seen; spot: Spot; kept: Kept | undefined; way: Way | undefined }) {
+function GuidanceHeader({ state, seen, spot, kept, way, onScreen }: { state: State; seen: Seen; spot: Spot; kept: Kept | undefined; way: Way | undefined; onScreen: boolean }) {
   const turn = way?.turns[state.trip.turn];
   const after = way?.turns[state.trip.turn + 1];
   const arrived = state.trip.guidance === "Arrived";
@@ -1563,7 +1565,9 @@ function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: 
   const remaining = way === undefined ? undefined : remainingMetrics(way, state.trip.turn);
   return (
     <>
-      <div data-host-chrome="" data-screen-withheld="" role="status" className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
+      <div data-host-chrome="" data-screen-withheld="" role="status"
+        data-alpha-suite-layer={onScreen ? arrived ? "maps-arrived" : "maps-guidance" : undefined} data-alpha-suite-describe={onScreen ? "notice" : undefined}
+        className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(12.5))] z-dialog flex items-center gap-4 rounded-sheet bg-alpha px-5 py-4.5 text-alpha-foreground shadow-banner motion-safe:animate-drop in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(12.5))]">
         {arrived ? <Check aria-hidden className="size-13 shrink-0" /> : <Manoeuvre maneuver={turn?.maneuver} className="size-13" />}
         <div className="min-w-0">
           <div className="font-display text-figure-lg font-light">{arrived ? "Arrived" : precise && remaining !== undefined ? distance(remaining.toTurn) : state.trip.rerouting ? "Rerouting…" : "Locating…"}</div>
