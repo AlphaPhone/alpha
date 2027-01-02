@@ -487,6 +487,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String role = target.role();
         String label = target.label();
         boolean longerReadback = needsFocus || "camera".equals(profile.app().id())
+            || SuiteScreenObservation.waitsForDraftReadback(profile, layer, role, label)
             || SuiteScreenObservation.fillsWalletPassField(profile, layer, role, label)
             || SuiteScreenObservation.handlesFilesScan(profile, layer, role, label)
             || SuiteScreenObservation.opensNotePosition(profile, layer, role, label)
