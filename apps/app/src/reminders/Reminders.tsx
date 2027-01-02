@@ -1108,7 +1108,7 @@ function overviewSearchBindings(source: SearchDraft, current: (searching: boolea
         const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
         const live = input ? capture(input) : undefined;
         return live === undefined ? undefined : (anchor) => anchor === live.root && !button.isConnected && live.after("");
-      }, JSON.stringify([visit, source.revision]));
+      }, JSON.stringify([visit, source.revision]), "local-draft");
     },
   };
 }

@@ -763,7 +763,8 @@ public final class SuiteScreenObservation {
         if (FILES_DESTINATION_FOLDER_DRAFT.equals(layer)) return signedFilesApp(profile)
             && ("field".equals(role) && "Name".equals(label) || "button".equals(role) && "Cancel".equals(label));
         if (REMINDERS_SEARCH.equals(layer) || "reminders-lists".equals(layer)) {
-            return signedRemindersApp(profile) && remindersSearchField(role, label);
+            return signedRemindersApp(profile) && (remindersSearchField(role, label)
+                || "button".equals(role) && "Clear".equals(label));
         }
         return signedNotesApp(profile) && (notesChecklistTitle(profile, layer, role, label)
             || editsNotesChecklistItem(profile, layer, role, label) || notesChecklistItem(profile, layer, role, label));

@@ -873,6 +873,10 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await applyHandle(clear);
   await expect.element(search).toHaveValue("");
   expect(offer()?.layer).toBe("reminders-lists");
+  await search.fill(" ");
+  await press("Clear");
+  await expect.element(search).toHaveValue("");
+  expect(offer()?.layer).toBe("reminders-lists");
   const openList = id("Open list in position 1");
   if (!openList) throw new Error("Expected the first visible reminder list");
   await refresh();
