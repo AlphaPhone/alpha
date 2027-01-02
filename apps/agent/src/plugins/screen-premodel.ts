@@ -981,6 +981,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["maps", new Map([
     ["maps-search", "Map search"],
     ["maps-credits", "Map credits"],
+    ["maps-guidance", "Navigation"],
     ["maps-place", "Place details"],
     ["maps-share", "Share"],
     ["maps-place-name", "Rename place"],
@@ -1301,6 +1302,7 @@ function nativeSectionButton({ view, layer, tab }: ScreenDescription, { role, la
 
 const screenNotices: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
   ["calendar", new Map([["calendar-event-changed", "Event changed"]])],
+  ["camera", new Map([["camera-failed", "Can’t start camera"], ["camera-mic-off", "Mic off"]])],
   ["inbox", new Map([
     ["inbox-copy-saving", "Saving to Gmail"],
     ["inbox-copy-saved", "Saved to Gmail"],

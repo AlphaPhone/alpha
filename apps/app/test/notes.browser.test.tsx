@@ -752,7 +752,8 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await pressNamed("Clear search");
   await expect.element(search).toHaveValue("");
   await expect.element(groceries).toBeVisible();
-  const searchId = read()?.offer?.controls.find(({ role, label }) => role === "field" && label === "Search notes")?.id ?? "";
+  const searchHandle = () => read()?.offer?.controls.find(({ role, label }) => role === "field" && label === "Search notes")?.id ?? "";
+  const searchId = searchHandle();
   expect(searchId).not.toBe("");
   const missing = "Private missing itinerary";
   const searched = host.alphaSuiteScreen?.perform(searchId, missing);
@@ -993,6 +994,38 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(listReads()).toBe(readsBeforeClear);
   expect(folders()).toEqual(persisted);
   expect(mutations).toEqual([]);
+
+  // spec/app/notes/editor.md, "Story: Leave the editor"; spec/app/notes/index.md, "A draft that waits in the editor is shown at the top of the list, marked unsaved, with Reopen and Discard"
+  world.notes.refusing = true;
+  await pick("New note").click();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill("Private unfinished trip");
+  await pick("Back to notes").click();
+  await expect.element(pick("Discard")).toBeEnabled();
+  const beforeSearch = [listReads(), mutations.length, world.notes.revision];
+  const held = searchHandle();
+  expect(held).not.toBe("");
+  const applied = host.alphaSuiteScreen?.perform(held, "attestation");
+  await expect.poll(() => applied === "pending" ? host.alphaSuiteScreen?.status(held) : applied).toBe("applied");
+  await expect.element(search).toHaveValue("attestation");
+  await expect.element(match).toBeVisible();
+  await expect.element(groceries).not.toBeInTheDocument();
+  expect(host.alphaSuiteScreen?.perform(held, "Replay")).toBe("refused");
+  const filteredDraft = read();
+  expect(filteredDraft?.offer?.controls.map(({ label }) => label)).toEqual(["Search notes", "Clear search"]);
+  expect(JSON.stringify(filteredDraft)).not.toMatch(/Private unfinished trip|attestation|Enclave launch/iu);
+  await pressNamed("Clear search");
+  await expect.element(search).toHaveValue("");
+  await expect.element(groceries).toBeVisible();
+  expect([listReads(), mutations.length, world.notes.revision]).toEqual(beforeSearch);
+  const staleSearch = searchHandle();
+  expect(staleSearch).not.toBe("");
+  await pick("Reopen").click();
+  await expect.element(title).toHaveValue("Private unfinished trip");
+  await pick("Back to notes").click();
+  await expect.element(pick("Discard")).toBeEnabled();
+  expect(host.alphaSuiteScreen?.perform(staleSearch, "Stale query")).toBe("refused");
+  await expect.element(search).toHaveValue("");
   await close();
   expect(host.alphaSuiteScreen).toBeUndefined();
 });

@@ -896,6 +896,9 @@ public final class SuiteScreenObservation {
                 case "calendar-event-changed" -> "Event changed";
                 case "browser-loading" -> "Loading page";
                 case "camera-recording" -> "Recording video";
+                case "camera-failed" -> "Can’t start camera";
+                case "camera-mic-off" -> "Mic off";
+                case "maps-guidance" -> "Navigation";
                 case "inbox-copy-saving" -> "Saving to Gmail";
                 case "inbox-copy-saved" -> "Saved to Gmail";
                 case "inbox-copy-deleting" -> "Deleting Gmail copy";

@@ -4873,6 +4873,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         for (const [view, layer, text, app] of [
           ["browser", "browser-loading", "Loading page", "Browser"],
           ["camera", "camera-recording", "Recording video", "Camera"],
+          ["maps", "maps-guidance", "Navigation", "Maps"],
           ["photos", "photos-viewer-loading", "Loading preview", "Photos"],
           ["photos", "photos-viewer-failed", "Preview unavailable", "Photos"],
           ["photos", "photos-viewer-hidden", "Viewer controls hidden", "Photos"],
@@ -4880,6 +4881,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         ] as const) {
           expect(await ask("Which panel is open?", { view, displayed: [], reading: { layer, text } }))
             .toMatchObject({ text: `[answer] ${text} is open in ${app}.`, toolCalls: [] });
+        }
+        for (const [layer, text] of [["camera-failed", "Can’t start camera"], ["camera-mic-off", "Mic off"]] as const) {
+          const camera = { view: "camera", displayed: [] };
+          expect(await ask("What’s on screen?", { ...camera, reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] The screen says “${text}”.`, toolCalls: [] });
+          expect(await ask("What’s on screen?", { ...camera, reading: { layer, text: text + "\nPrivate detail" } }))
+            .toMatchObject({ text: "[answer] The current view is Camera.", toolCalls: [] });
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
         for (const [layer, text] of [

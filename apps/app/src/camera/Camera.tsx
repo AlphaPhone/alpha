@@ -6,6 +6,7 @@ import type { Camera as Visit, Event, FlashSetting, Lens, Mode, Said } from "../
 import { chosenLens, flashOf, free, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
 import { Machine as CameraMachine } from "../../gen/app__camera.effect.vibe";
 import { useMachine } from "../../gen/app__camera.react.ts";
+import { open as captureOpen } from "../../gen/app__camera__agent.ts";
 import type { Clock as Reading, Film } from "../../gen/app__camera__recording.ts";
 import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__camera__recording.ts";
 import { allows } from "../../gen/kit__permission.ts";
@@ -305,10 +306,13 @@ function Access({ state, present, native, can, fire, takeSilent }: {
   const title = failed ? "Can’t start camera" : noCamera ? "Camera off" : "Mic off";
   const ask = { type: noCamera ? "askAccess" : "askMicrophone" } as const;
   const allow = failed ? undefined : can(ask) ? ask : native && can({ type: "openSettings" }) ? { type: "openSettings" } as const : undefined;
+  const layer = !standalone || state.covered || captureOpen(state.agent) || !free(state) || state.pending.length !== 0 || state.film.stage === "Checking"
+    ? undefined : failed ? "camera-failed" : noCamera && allow ? "camera-access"
+      : noMic && ready(state) && !state.mic.asked ? "camera-mic-off" : undefined;
   const action = cn("min-h-11 rounded-tile bg-foreground/16 px-4 text-base font-normal text-foreground", focusRing);
   return (
     <section role="alert" aria-label={title} data-alpha-camera-access=""
-      data-alpha-suite-layer={standalone && noCamera && !failed && allow && state.agent.stage !== "Asked" ? "camera-access" : undefined}
+      data-alpha-suite-layer={layer}
       data-alpha-suite-describe="notice"
       className="absolute inset-x-4 top-[38%] z-50 flex max-h-[max(160px,calc(62%_-_var(--alpha-dock-bar-clearance,108px)))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl bg-camera-panel p-4 text-center text-foreground landscape:right-37">
       <span aria-hidden className="relative flex self-center">
