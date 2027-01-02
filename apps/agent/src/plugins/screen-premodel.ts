@@ -1189,7 +1189,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["notes-list", "Notes"],
     ["notes-list-options", "Notes options"],
     ["notes-link-remove-review", "Remove web source?"],
-    ["notes-draft-discard-review", "Discard draft?"],
+    ["notes-draft-discard-review", "Draft unreadable"],
     ["notes-previous-failed", "Couldn't load previous notes"],
     ["notes-recording-active", "Voice recording"],
     ["notes-recording-discard-review", "Discard this recording?"],

@@ -4855,7 +4855,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["photos", "photos-camera-video", "Camera video", "Play video", "Camera video is open in Photos."],
           ["settings", "settings-phone", "Phone", "Back to General", "Phone is open in Settings."],
           ["notes", "notes-link-remove-review", "Remove web source?", "Cancel", "“Remove web source?” is open in Notes."],
-          ["notes", "notes-draft-discard-review", "Discard draft?", "Keep draft", "“Discard draft?” is open in Notes."],
+          ["notes", "notes-draft-discard-review", "Draft unreadable", "Keep draft", "“Draft unreadable” is open in Notes."],
           ["workflows", "workflows-add-more", "Add to Workflows", "Clock alarms", "Add to Workflows is open in Workflows."],
           ["workflows", "workflows-automation-draft", "New automation", "Cancel", "New automation is open in Workflows."],
           ["workflows", "workflows-detail", "Workflow details", "Edit steps", "Workflow details is open in Workflows."],

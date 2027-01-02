@@ -4935,7 +4935,7 @@ public final class AlphaSuitePolicyTest {
         String keep = shape.formatted("notes-draft-discard-review", more.replace("More", "Keep draft"));
         var confirmation = SuiteScreenObservation.offer(notes, keep);
         assertNotNull(confirmation);
-        assertEquals("Discard draft?", confirmation.publicTitle());
+        assertEquals("Draft unreadable", confirmation.publicTitle());
         assertEquals(List.of(new SuiteScreenObservation.Control(id, "button", "Keep draft", null, false)), confirmation.controls());
         assertNull(SuiteScreenObservation.offer(wrongCarrier, keep));
         assertNull(SuiteScreenObservation.offer(notes, keep.replace("Keep draft", "Discard permanently")));

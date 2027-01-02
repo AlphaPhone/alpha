@@ -923,7 +923,7 @@ public final class SuiteScreenObservation {
             }
             if ("notes-draft-discard-review".equals(layer)) {
                 return signedNotesApp(profile)
-                    ? singleButtonOffer(revision.longValue(), layer, controls, "Keep draft", "Discard draft?") : null;
+                    ? singleButtonOffer(revision.longValue(), layer, controls, "Keep draft", "Draft unreadable") : null;
             }
             if ("notes-draft-conflict".equals(layer) || "notes-draft-deleted".equals(layer)) {
                 String title = "notes-draft-conflict".equals(layer) ? "Note changed" : "Note deleted";

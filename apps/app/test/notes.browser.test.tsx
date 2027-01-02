@@ -5,6 +5,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { describeScreen, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenPanelCommand, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import { forgetOwner } from "../src/platform/index.vibe";
 import { closeAll, coverLifted, later, only, openOver, until } from "./alpha.tsx";
 import { developedRecording, note } from "./fakes/notes.ts";
 import { holdHomeRole, scene, services } from "./fakes/scene.ts";
@@ -1049,6 +1050,9 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
     { role: "button", label: "Keep draft", id: expect.any(String) as unknown },
   ] }) as unknown });
   expect(JSON.stringify(review)).not.toMatch(/Private|Enclave|Discard permanently|Save out draft/iu);
+  const visible = screenShown("notes", 1, false, true, false)?.description;
+  expect(visible).toMatchObject({ text: "Draft unreadable", controls: [{ role: "button", label: "Keep draft" }] });
+  expect(JSON.stringify(visible)).not.toMatch(/Private|Enclave|Discard permanently|Save out draft/iu);
   await keep.click();
   await discard.click();
   await expect.element(keep).toBeEnabled();
@@ -1060,7 +1064,46 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(search).toHaveValue("");
   expect(host.alphaSuiteScreen?.perform(fresh)).toBe("refused");
   expect([read()?.offer?.layer, world.secrets.get(draftKey), restarted.mutations]).toEqual(["notes-list", damaged, []]);
+  await discard.click();
+  await expect.element(keep).toBeEnabled();
+  const racing = read()?.offer?.controls.find(({ label }) => label === "Keep draft")?.id ?? "";
+  expect(racing).not.toBe("");
+  let removing = false;
+  const releaseRemoval = Promise.withResolvers<void>();
+  restarted.alpha.runtime.runSync(forgetOwner());
+  world.notes.beforeOwnerAuth = () => { removing = true; return releaseRemoval.promise; };
+  try {
+    await pick("Discard permanently").click();
+    await expect.poll(() => removing).toBe(true);
+    expect(host.alphaSuiteScreen?.perform(racing)).toBe("pending");
+    await later(restarted.alpha, 100);
+    expect(host.alphaSuiteScreen?.status(racing)).toBe("pending");
+    await expect.element(keep).toBeEnabled();
+  } finally {
+    delete world.notes.beforeOwnerAuth;
+    releaseRemoval.resolve();
+  }
+  await expect.poll(() => world.secrets.has(draftKey)).toBe(false);
+  await expect.element(keep).not.toBeInTheDocument();
+  await expect.element(discard).not.toBeInTheDocument();
+  await expect.poll(() => host.alphaSuiteScreen?.status(racing), { timeout: 6_000 }).toBe("uncertain");
+  expect(read()?.offer?.layer).toBe("notes-list");
   await restarted.close();
+
+  const launcher = await openLauncherNotes("keep-unreadable-draft", { type: "screen_press", label: "Keep draft" }, {
+    prepare: (phone) => { phone.secrets.set(draftKey, damaged); },
+  });
+  await discard.click();
+  await expect.element(keep).toBeEnabled();
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  await sendScreenPress(launcher, dock, "Keep draft", launcher.review.proposal.id, "Keeping the draft.");
+  await deviceReceipts(launcher.alpha, launcher.review).toContainEqual(expect.objectContaining({ operationId: "keep-unreadable-draft", outcome: "applied" }));
+  const sent = launcher.world.ask.metadata?.at(-1);
+  expect(sent).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Keep draft" }] } });
+  expect(JSON.stringify(sent)).not.toMatch(/Private|Enclave|Discard permanently|Save out draft/iu);
+  expect(launcher.world.secrets.get(draftKey)).toBe(damaged);
+  await expect.element(discard).toBeEnabled();
+  await launcher.close();
 });
 
 async function openNotesAppTrackingMutations(world: ReturnType<typeof scene>) {
@@ -2122,7 +2165,15 @@ it('Leaves a conflicting or deleted note with its owner (spec/app/notes/editor.m
     expect(host.alphaSuiteScreen?.perform(prior, "Stale replacement", true)).toBe("refused");
     const warning = read();
     expect(warning).toEqual({ offer: expect.objectContaining({ view: "notes", layer, controls: [] }) as unknown });
+    const shown = screenShown("notes", 1, false, true, false);
+    expect(shown?.description).toMatchObject({ text: layer === "notes-draft-conflict" ? "Note changed" : "Note deleted", controls: [] });
+    expect(screenRunNow({ type: "screen_press", label: choice }, true, screenVisit(shown, "Press " + choice))).toBe("ControlNotRun");
     expect(JSON.stringify(warning)).not.toMatch(/private|Enclave|Keep mine|Use saved note/iu);
+    await button("More").click();
+    await expect.poll(read).toEqual({ offer: expect.objectContaining({ view: "notes", layer: "notes-editor-actions", controls: [] }) as unknown });
+    expect(host.alphaSuiteScreen?.perform(prior, "Stale replacement", true)).toBe("refused");
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(read).toMatchObject({ offer: { layer, controls: [] } });
     await expect.element(body).toHaveValue("Private unsaved change");
     if (layer === "notes-draft-conflict") {
       await button(choice).click();
