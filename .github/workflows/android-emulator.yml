@@ -1,63 +1,34 @@
-name: Android emulator evidence
-
-# Nightly on the default branch and on manual dispatch, never on a pull request.
-# Builds the launcher debug and instrumentation APKs on Node 26 + pnpm and runs the
-# instrumentation suite on a hosted x86_64 Android 35 SDK emulator.
-# Produces emulator-class evidence only — never a distributable release or device acceptance.
+name: Verify affected Ask Alpha stories for latest view and edits
 on:
-  schedule:
-    - cron: "17 7 * * *"
   workflow_dispatch:
-    inputs:
-      website_practice:
-        description: Run the local website tour only
-        type: boolean
-        default: false
-
 permissions:
   contents: read
   actions: read
-
-concurrency:
-  group: android-emulator-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.website_practice && '-websites' || '' }}
-  cancel-in-progress: true
-
-env:
-  TURBO_TELEMETRY_DISABLED: "1"
-
 jobs:
-  emulator:
-    if: github.event_name != 'workflow_dispatch' || !inputs.website_practice
-    name: Launcher APKs on the emulator
+  test:
+    if: github.actor == 'lalalune' && github.ref == 'refs/heads/codex/ask-alpha-qa-clear-stories-1841'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    environment: turbo-cache-read
+    strategy:
+      fail-fast: false
+      matrix:
+        subset: [changed, screen, reminders]
     env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_CACHE: ${{ secrets.TURBO_TOKEN != '' && 'local:rw,remote:r' || 'local:rw' }}
+      STORY: 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"'
+    timeout-minutes: 135
     steps:
-      - name: Free disk on the disposable runner
-        run: |
-          for unused in /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/local/share/powershell; do
-            if [ -d "$unused" ]; then sudo rm -rf -- "$unused"; fi
-          done
-          df -h "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v7
         with:
+          ref: 02c18fa863db876ea8dbb4d63d7cd79ccb6ba202
+          fetch-depth: 95
           persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          job: android-emulator
-          verification: "false"
-          eliza: "true"
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: true
-          cache-cleanup: never
+          cache-read-only: ${{ github.event_name != 'push' }}
+          cache-cleanup: ${{ github.event_name == 'push' && 'on-success' || 'never' }}
           gradle-home-cache-excludes: |
             caches/transforms-3
             caches/transforms-4
@@ -66,152 +37,96 @@ jobs:
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
-      - name: Install pinned Android native toolchain
+      - name: Install pinned Android 36 SDK for pure-native suite
         run: |
           missing=()
           [[ -r "$ANDROID_HOME/platforms/android-36/android.jar" ]] || missing+=('platforms;android-36')
           [[ -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]] || missing+=('build-tools;36.0.0')
-          [[ -d "$ANDROID_HOME/ndk/28.2.13676358" ]] || missing+=('ndk;28.2.13676358')
-          [[ -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]] || missing+=('cmake;3.22.1')
           if (( ${#missing[@]} )); then
-            sdkmanager "${missing[@]}"
+            for attempt in 1 2 3; do
+              sdkmanager "${missing[@]}" && break
+              (( attempt < 3 )) || exit 1
+              sleep $(( attempt * 15 ))
+            done
           fi
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
-          printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
-      - name: Prepare pinned Eliza checkout and verify Android inputs
-        run: |
-          pnpm eliza
-          pnpm --filter @repo/app android inputs
-      - name: Compute pinned native voice cache key
-        id: voice-key
-        run: |
-          eliza_pin=$(node -p 'require("./eliza.lock.json").commit')
-          engine_pin=$(node -p 'require("./.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
-          script_hash=$(sha256sum apps/app/scripts/android.ts .eliza/packages/os/android/local-inference/engine.lock.json .eliza/packages/os/android/local-inference/scripts/build-native.ts 2>/dev/null | sha256sum | cut -d' ' -f1)
-          echo "key=android-voice-v1-${RUNNER_OS}-${RUNNER_ARCH}-${eliza_pin:0:12}-${engine_pin:0:12}-${script_hash:0:12}" >> "$GITHUB_OUTPUT"
-      - name: Restore cached native voice libraries and models
-        id: restore-voice
-        continue-on-error: true
-        uses: actions/cache/restore@v6
+      - name: Prepare Robolectric frameworks
+        run: bash scripts/ci/prepare-robolectric-android.sh "$HOME/.m2/repository" native
+      - uses: ./.github/actions/setup
         with:
-          path: |
-            apps/app/android/.cache/voice
-            apps/app/android/.cache/voice-engine
-            apps/app/android/.cache/voice-models
-          key: ${{ steps.voice-key.outputs.key }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.restore-voice.outputs.cache-hit != 'true'
-        with:
-          python-version: '3.12'
-      - name: Restore speech model converter Python wheels
-        if: steps.restore-voice.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pip
-          key: android-pip-torch-v1-${{ runner.os }}-${{ runner.arch }}-py312-torch280
-      - name: Install speech model converter dependencies
-        if: steps.restore-voice.outputs.cache-hit != 'true'
+          job: app-test-browser
+          verification: "false"
+          eliza: "true"
+          playwright: "true"
+          chromium-mode: both
+          skip-prepare: "true"
+      - name: Pin the base for QA
         run: |
-          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
-          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
-      - name: Build the launcher APKs with their instrumentation APK
-        id: build
-        timeout-minutes: 150
+          test "$(git rev-parse HEAD)" = 02c18fa863db876ea8dbb4d63d7cd79ccb6ba202
+          git branch -f main 4bfb4eadbd3a34c455345886350296af11bbd7c8
+          pnpm --silent qa trace --json > "$RUNNER_TEMP/trace.json"
+          pnpm exec node vibestack/spec.ts emulate status --json > "$RUNNER_TEMP/emulators.json"
+          head -c 400 "$RUNNER_TEMP/emulators.json"
+          case "${{ matrix.subset }}" in
+            reminders) pnpm --silent qa plan --story "spec/app/reminders/" --summary --json > "$RUNNER_TEMP/plan.json" ;;
+            changed) pnpm --silent qa plan --changed --base main --summary --json > "$RUNNER_TEMP/plan.json" ;;
+            screen) pnpm --silent qa plan --story "$STORY" --summary --json > "$RUNNER_TEMP/plan.json"
+                     ;;
+          esac
+          head -c 1500 "$RUNNER_TEMP/plan.json"
+      - run: pnpm eliza
+      - name: Materialize matching app dependencies
+        run: pnpm exec node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build @repo/ui#gen --concurrency=2 --log-order=stream
+      - name: Verify changed stories and collect fresh QA receipts
         env:
-          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
-          ELIZA_DEV_ALLOW_TEST_MOCKS: ""
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
-        run: pnpm --filter @repo/app android build --release --without-telegram
-      - name: Save cached native voice libraries and models
-        if: >-
-          steps.restore-voice.outputs.cache-hit != 'true' &&
-          steps.voice-key.outputs.key != '' &&
-          github.event_name == 'push' &&
-          (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-        continue-on-error: true
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            apps/app/android/.cache/voice
-            apps/app/android/.cache/voice-engine
-            apps/app/android/.cache/voice-models
-          key: ${{ steps.voice-key.outputs.key }}
-      - name: Anchor the exact build manifest
-        id: freeze
-        run: echo "manifest=$(sha256sum apps/app/artifacts/apk-manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: android-emulator-apks-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/app/artifacts/apk-manifest.json
-            apps/app/artifacts/launcher-debug.apk
-            apps/app/artifacts/instrumentation/*.apk
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 3
-      - name: Require emulator capacity and KVM
+          VIBESTACK_QA_TIMEOUT_MS: "5400000"
+          VITEST_MAX_WORKERS: "1"
+          JAVA_TOOL_OPTIONS: "-XX:ActiveProcessorCount=2"
+          GRADLE_OPTS: "-Dorg.gradle.workers.max=1 -Dorg.gradle.caching=true -Dorg.gradle.jvmargs=-Xmx1536m"
         run: |
-          python3 -c 'import shutil; assert shutil.disk_usage(".").free >= 8*1024**3, "Insufficient fresh-runner emulator capacity"'
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Run launcher instrumentation on Android 35 emulator
-        timeout-minutes: 90
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: default
-          arch: x86_64
-          profile: pixel_7
-          ram-size: 4096M
-          disk-size: 4096M
-          emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim
-          disable-animations: true
-          script: |
-            test "$(git rev-parse HEAD)" = "${{ github.sha }}"
-            test "$(sha256sum apps/app/artifacts/apk-manifest.json | cut -d' ' -f1)" = "${{ steps.freeze.outputs.manifest }}"
-            mkdir -p test-results/android-instrumentation
-            adb install -r apps/app/artifacts/launcher-debug.apk
-            adb install -r apps/app/artifacts/instrumentation/launcher-androidTest.apk
-            adb shell cmd role add-role-holder --user 0 android.app.role.HOME ai.alphacompute.alphaphone || true
-            adb shell pm grant --user 0 ai.alphacompute.alphaphone android.permission.RECORD_AUDIO
-            bash -o pipefail -c 'adb shell am instrument -w -e clearPackageData true ai.alphacompute.alphaphone.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee test-results/android-instrumentation/run.log'
-            grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' test-results/android-instrumentation/run.log
+          set -eu
+          nproc
+          (
+            while sleep 1; do
+              for pid in $(pgrep -u "$(id -u)" -f 'org.gradle|GradleWrapperMain|/chrome(-headless-shell)?( |$)|/headless_shell( |$)|--project browser|\.browser\.test\.' || :); do
+                cmd=$(readlink "/proc/$pid/exe" || :)
+                case "$cmd" in
+                  */chrome|*/chrome-headless-shell|*/headless_shell|*/node) taskset -apc 1,2 "$pid" >/dev/null 2>&1 || : ;;
+                  */java) taskset -apc 3 "$pid" >/dev/null 2>&1 || : ;;
+                esac
+              done
+            done
+          ) &
+          allocator=$!
+          trap 'kill "$allocator" 2>/dev/null || true' EXIT
+          case "${{ matrix.subset }}" in
+            reminders) selection=(--story "spec/app/reminders/") ;;
+            changed) selection=(--changed --base main) ;;
+            screen) selection=(--story "$STORY") ;;
+          esac
+          taskset --cpu-list 0 pnpm --silent qa run "${selection[@]}" --summary --json > "$RUNNER_TEMP/changed.json" || { tail -c 1100 "$RUNNER_TEMP/changed.json"; exit 1; }
+          jq -e '.ok and (.recorded|length)>0 and all(.recorded[]; .status=="pass")' "$RUNNER_TEMP/changed.json"
+          pnpm --silent qa trace --json > "$RUNNER_TEMP/after.json"
+          pnpm --silent qa status --json > "$RUNNER_TEMP/status.json"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: android-emulator-evidence-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: story-evidence-${{ strategy.job-index }}
+          include-hidden-files: true
           path: |
-            apps/app/artifacts/apk-manifest.json
-            test-results/android-instrumentation/
-            apps/app/android/app/build/reports/
-          if-no-files-found: warn
-          retention-days: 3
-
-  website:
-    if: github.event_name == 'workflow_dispatch' && inputs.website_practice
-    name: Local websites in the native Alpha browser
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
+            .cache/qa/evidence/**/summary.json
+            apps/app/test/__traces__/**/*.trace.zip
+            apps/app/.cache/vitest/attachments/**
+            apps/app/android/alpha-native/**/build/test-results/**/*.xml
+          retention-days: 2
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools platforms;android-36 build-tools;36.0.0 emulator system-images;android-35;default;x86_64
-          log-accepted-android-sdk-licenses: false
-      - uses: ./.github/actions/native-messages
-      - name: Check all 17 local websites on a temporary phone
-        run: bash scripts/ci/website-twins.sh
+          name: story-results-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/changed.json
+            ${{ runner.temp }}/plan.json
+            ${{ runner.temp }}/trace.json
+            ${{ runner.temp }}/after.json
+            ${{ runner.temp }}/status.json
+            ${{ runner.temp }}/emulators.json
+          retention-days: 2
