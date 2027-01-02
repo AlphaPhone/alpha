@@ -1249,17 +1249,27 @@ export const workflows: AreaFlows = {
         await page.getByRole("button", { name: "Friday" }).click();
         await scheduleTime(page).fill("07:45");
         await shot("custom days and a time");
-        await page.getByRole("button", { name: "Weekends", exact: true }).click();
-        await page.getByRole("textbox", { name: "Name" }).fill("Morning brief");
-        await page.getByRole("textbox", { name: "Instructions" }).fill("Tell me the weather, my first meeting and anything urgent in my inbox.");
-        await page.getByRole("button", { name: "Review", exact: true }).click();
-        await page.getByRole("alertdialog").getByText(/Weekends · 07:45 in \S+/u).waitFor();
+        const editor = page.getByRole("region", { name: "Automation", exact: true });
+        await editor.getByRole("button", { name: "Weekends", exact: true }).click();
+        await editor.getByRole("button", { name: "Weekends", exact: true, pressed: true }).waitFor();
+        const title = "Morning brief";
+        const instructions = "Tell me the weather, my first meeting and anything urgent in my inbox.";
+        for (const [name, value] of [["Name", title], ["Instructions", instructions]] as const) {
+          const field = editor.getByRole("textbox", { name, exact: true });
+          await field.fill(value);
+          if (await field.inputValue() !== value) throw new Error(`The automation editor lost the ${name} field after typing`);
+        }
+        await editor.getByRole("button", { name: "Review", exact: true }).click();
+        const confirmation = page.getByRole("alertdialog");
+        await confirmation.getByText(`Save automation “${title}”?`, { exact: true }).waitFor();
+        await confirmation.getByText(instructions).waitFor();
+        await confirmation.getByText(/Weekends · 07:45 in \S+/u).waitFor();
         await shot("the new automation reviewed");
-        await page.getByRole("button", { name: "Save automation" }).click();
+        await confirmation.getByRole("button", { name: "Save automation", exact: true }).click();
         await page.getByRole("button", { name: "Save automation" }).waitFor({ state: "detached" });
         await shot("saved");
         await capture.press("back");
-        await row(page, "Morning brief").waitFor();
+        await row(page, title).waitFor();
         await shot("listed, turned off");
       },
     },

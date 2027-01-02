@@ -1980,12 +1980,18 @@ function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: E
   return { fields, setFields: replace, bindForm, formRef, onKeep };
 }
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-function calendarEditLayer(e: Editor.Editor, reminder: boolean, ownDraft: boolean, reminderDraft: boolean) {
-  if (reminderDraft) return reminderDraftLayer;
-  if (!ownDraft || !e.shown || e.draft.sync === "Saving" || e.confirming !== "NoConfirm") return undefined;
-  if (reminder && e.form === "EditReminder") return reminderDraftLayer;
-  return !reminder && Editor.canKeepMyChanges(e) ? "calendar-event-changed" : undefined;
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function calendarEditLayer(e: Editor.Editor, fields: Fields, view: View.Calendar | undefined, owner: number, draft: { discard: boolean; editable: boolean }) {
+  if (!view?.front || e.owner !== owner || e.unreadable) return undefined;
+  if (draft.discard) {
+    const fresh = draft.editable && e.draft.carried === 0 && !e.extras && !e.unknownCreate
+      && fields.reminderId === undefined && fields.noteOrigin === undefined
+      && view.form === "NewFormShown" && !view.covered && !view.review && !view.writing;
+    return fresh ? newReminderLayer : reminderDraftLayer;
+  }
+  if (!e.shown || e.draft.sync === "Saving" || e.confirming !== "NoConfirm") return undefined;
+  if (fields.calendar === "Reminders") return e.form === "EditReminder" ? reminderDraftLayer : undefined;
+  return Editor.canKeepMyChanges(e) ? "calendar-event-changed" : undefined;
 }
 
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Hand Android Calendar what Alpha cannot write"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"; spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
@@ -2007,8 +2013,6 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const saving = e.draft.sync === "Saving";
   const reviewingReschedule = e.confirming === "ConfirmReschedule";
   const discard = reminder && e.form === "NewEvent" && (e.confirming === "ConfirmDiscard" || editor.can({ type: "askDiscard" }));
-  const ownDraft = standalone && view.state?.front === true && e.owner === viewOwner && !e.unreadable;
-  const reminderDraft = ownDraft && discard;
   const save = reminder ? { type: "saveReminder" } as const : { type: "save" } as const;
   const blank = fields.title.trim() === "";
   const plain: Editor.Event = { type: "editTitle", blank };
@@ -2028,11 +2032,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const editorLayer = thinEdit ? editEventLayer : thinNew ? newEventLayer : undefined;
   const peopleScope = editorLayer === undefined ? undefined : { layer: editorLayer, ready: editorReady(e) };
   const thinDraft = peopleScope !== undefined && picking === undefined;
-  const thinNewReminder = reminderDraft && canEdit && e.draft.carried === 0 && !e.extras && !e.unknownCreate
-    && fields.reminderId === undefined && fields.noteOrigin === undefined && !wallError && picking === undefined
-    && view.state?.form === "NewFormShown" && !view.state.covered && !view.state.review && !view.state.writing;
-  const thinFields = thinDraft || thinNewReminder;
-  const draftLayer = thinNewReminder ? newReminderLayer : calendarEditLayer(e, reminder, ownDraft, reminderDraft);
+  const draftLayer = standalone ? calendarEditLayer(e, fields, view.state, viewOwner, { discard, editable: canEdit && !wallError && picking === undefined }) : undefined;
+  const thinFields = thinDraft || draftLayer === newReminderLayer;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
   const timing = (begin: number, end: number): TimingEdit => ({ type: "setTiming", start: begin, end });
   const retime = (begin: number, end: number) => {
@@ -2173,7 +2174,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   return (
     <CalendarFormPage ref={bindForm} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
       data-alpha-suite-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : draftLayer}
-      data-alpha-suite-ready={thinNewReminder ? editorReady(e) : peopleScope?.ready} data-alpha-suite-describe={draftLayer === undefined ? undefined : ""}
+      data-alpha-suite-ready={draftLayer === newReminderLayer ? editorReady(e) : peopleScope?.ready} data-alpha-suite-describe={draftLayer === undefined ? undefined : ""}
       backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
@@ -2192,7 +2193,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
       <p role="status" aria-label="Calendar form draft status" className="mx-6 my-1 text-meta text-muted-foreground empty:my-0">{off_}</p>
       {discard ? <>
         <CalendarHeaderAction className="mx-4 my-1 size-11 text-muted-foreground" aria-label="Discard calendar draft" onClick={() => void editor.send({ type: "askDiscard" })}><Trash2 aria-hidden /></CalendarHeaderAction>
-        <DiscardReminderDraft runtime={runtime} state={e} formRef={reminderFormRef} thin={reminderDraft}
+        <DiscardReminderDraft runtime={runtime} state={e} formRef={reminderFormRef} thin={draftLayer !== undefined}
           onDiscard={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
       </> : null}
       <FormBanners e={e} editor={editor} onKeep={onKeep} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />

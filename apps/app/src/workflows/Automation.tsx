@@ -2,7 +2,7 @@
 import { Alert, Button, ConfirmDialog, Input, Spinner, Switch, Textarea, WorkflowAction, WorkflowActions, WorkflowChoice, cn, focusRing } from "@repo/ui";
 import { Effect } from "effect";
 import { Play, Repeat } from "lucide-react";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { use, useRef, useState, useSyncExternalStore } from "react";
 import { type Automations, type Event, type Change, canOpenEditor, canSetTime, maxText, reviewPreparationReady } from "../../gen/app__workflows__automations.ts";
 import { useMachine } from "../../gen/app__workflows__automations.react.ts";
 import { Machine } from "../../gen/app__workflows__automations.effect.vibe";
@@ -10,6 +10,7 @@ import type { Preset, When } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
 import { automationDraftLayer, suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { AutomationWords, type TaskFailureReason, editAutomation, promptEditEvent, reviewAutomation, reviewPromptPower, rowOffers } from "./automations.vibe";
 import type { Prompt } from "./api.vibe";
 import type { WorkflowRow } from "./list.vibe";
@@ -130,6 +131,7 @@ export function AutomationPower({ runtime, row, owner }: AutomationProps & { rea
 /** Prompt and scheduled-task controls over the current owner and row. */
 export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
   const model = useMachine(runtime);
+  const standalone = use(StandaloneView) === "Workflows";
   const panelRef = useRef<HTMLElement>(null);
   const [inputRevision, setInputRevision] = useState(0);
   const wordsService = runtime.runSync(AutomationWords);
@@ -152,12 +154,15 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
   const reviewedTitle = reviewEdit ? draft.title : row?.title ?? draft.title;
   const canConfirm = model.can({ type: "confirmChange" });
   const canSetCurrentTime = model.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
-  const standalone = addLayer !== undefined && owner > 0 && row === undefined;
+  const standaloneAdd = standalone && addLayer !== undefined && owner > 0 && row === undefined;
   const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const samePanel = (current: Automations) => current.owner === owner && current.row === 0 && current.list.ticket === state.list.ticket;
   const newDraft = (current: Automations, words: typeof draft) => samePanel(current) && current.proposed === "Create"
     && current.kind === "PromptTask" && reviewPreparationReady(current) && words.source.kind === "New" && words.owner === owner && words.row === 0;
-  const thinEditor = standalone && newDraft(state, draft);
+  const thinEditor = standaloneAdd && newDraft(state, draft);
+  const reviewScreen = standalone && owner > 0 && editing && reviewEdit && canConfirm
+    ? { screenReview: { layer: "workflows-automation-review", title: "Review automation" } }
+    : { screen: state.proposed === "Remove" || state.proposed === "Disable" ? "asks" as const : "reviewed" as const };
   const bindEditor = (button: HTMLButtonElement | null) => {
     if (!button) return;
     return suiteScreenDestination(button, () => {
@@ -203,10 +208,10 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
     <section ref={panelRef} aria-label={row === undefined ? "Automation" : "Automation controls"} className="flex flex-col gap-3"
       data-alpha-suite-layer={thinEditor ? automationDraftLayer : undefined}
       data-alpha-draft-revision={thinEditor ? `${owner}/${state.list.ticket}/${state.review.revision}/${inputRevision}` : undefined}
-      onInputCapture={thinEditor ? () => setInputRevision((previous) => previous + 1) : undefined}>
+      onInput={thinEditor ? () => setInputRevision((previous) => previous + 1) : undefined}>
       {row === undefined && !editing && model.can({ type: "openEditor", kind: "PromptTask", zone: 0 }) && (
         <WorkflowChoice label="Automation" icon={<Repeat />} onClick={editor}
-          data-alpha-suite-control={standalone ? automationDraftLayer : undefined} ref={standalone ? bindEditor : undefined} />
+          data-alpha-suite-control={standaloneAdd ? automationDraftLayer : undefined} ref={standaloneAdd ? bindEditor : undefined} />
       )}
       {row !== undefined && !editing && !state.review.showing && (() => {
         const reopen = eventFor("Reopen");
@@ -296,7 +301,7 @@ export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
           </div>
         </div>
       )}
-      <ConfirmDialog screen={state.proposed === "Remove" || state.proposed === "Disable" ? "asks" : "reviewed"} open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
+      <ConfirmDialog {...reviewScreen} open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
         confirmLabel={reviewLabel(state.proposed)} destructive={state.proposed === "Remove"}
         onConfirm={() => send({ type: "confirmChange" })} onCancel={() => send({ type: "cancelReview" })}>
         {reviewEdit ? `${draft.text} · ${schedule}` : undefined}

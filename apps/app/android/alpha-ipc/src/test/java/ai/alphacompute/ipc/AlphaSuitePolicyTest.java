@@ -715,6 +715,19 @@ public final class AlphaSuitePolicyTest {
         var offer = SuiteScreenObservation.offer(workflows, draft);
         assertNotNull(offer);
         assertEquals("New automation", offer.publicTitle());
+        String review = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-automation-review","revision":3,"controls":[]}
+            """;
+        var status = SuiteScreenObservation.offer(workflows, review);
+        assertNotNull(status);
+        assertEquals("Review automation", status.publicTitle());
+        assertTrue(status.controls().isEmpty());
+        assertNull(SuiteScreenObservation.offer(wrongCarrier, review));
+        assertNull(SuiteScreenObservation.offer(workflows, review.replace("\"controls\"", "\"title\":\"private\",\"controls\"")));
+        assertNull(SuiteScreenObservation.offer(workflows, draft.replace("automation-draft", "automation-review")));
+        for (String label : List.of("Cancel", "Save changes", "Save automation")) {
+            assertNull(SuiteScreenObservation.offer(workflows, opener.replace("workflows-add", "workflows-automation-review").replace("Automation", label)));
+        }
         var layer = offer.layer();
         for (var control : offer.controls()) {
             assertEquals("destructive", SuiteScreenObservation.ownerReviewConsequence(workflows, layer, control.role(), control.label()));

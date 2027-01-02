@@ -906,6 +906,10 @@ public final class SuiteScreenObservation {
                 return layer.startsWith(profile.app().id() + "-") && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), status) : null;
             }
+            if ("workflows-automation-review".equals(layer)) {
+                return signedWorkflowsApp(profile) && controls.length() == 0
+                    ? new Offer(revision.longValue(), layer, List.of(), "Review automation") : null;
+            }
             if (CALENDAR_NEW_REMINDER.equals(layer)) {
                 return signedCalendarApp(profile) ? calendarNewReminder(revision.longValue(), controls) : null;
             }

@@ -2312,8 +2312,14 @@ describe("Browser hit-test", () => {
     await expect.element(automationName).toBeEnabled();
     const beforeAutomationTyping = draftControl("Cancel");
     await automationName.fill("Temporary title");
+    await expect.element(automationName).toHaveValue("Temporary title");
     await automationName.fill("");
     expect(suiteBridge()?.perform(beforeAutomationTyping, undefined, true)).toBe("refused");
+    const beforeInstructions = draftControl("Name");
+    await instructions.fill("Temporary instructions");
+    await expect.element(instructions).toHaveValue("Temporary instructions");
+    await instructions.fill("");
+    expect(suiteBridge()?.perform(beforeInstructions, "Stale name", true)).toBe("refused");
     const beforeScheduleChange = draftControl("Name");
     await automation.getByRole("button", { name: "Weekdays", exact: true }).click();
     await automation.getByRole("button", { name: "Every day", exact: true }).click();
@@ -2340,6 +2346,21 @@ describe("Browser hit-test", () => {
     })));
     expect(offeredDraft?.reviewOffer).toBeUndefined();
     expect(JSON.stringify(offeredDraft)).not.toMatch(/06:23|Private morning|private fixture/u);
+    const staleDraftCancel = draftControl("Cancel");
+    await automation.getByRole("button", { name: "Review", exact: true }).click();
+    const automationReview = page.getByRole("alertdialog");
+    await expect.element(automationReview.getByRole("button", { name: "Save automation", exact: true })).toBeVisible();
+    expect(suiteBridge()?.perform(staleDraftCancel, undefined, true)).toBe("refused");
+    const reviewNotice = suiteBridge()?.read();
+    expect(reviewNotice?.offer).toMatchObject({ view: "workflows", layer: "workflows-automation-review", controls: [] });
+    expect(reviewNotice?.reviewOffer).toBeUndefined();
+    expect(JSON.stringify(reviewNotice)).not.toMatch(/06:23|Private morning|private fixture/u);
+    await automationReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(automationReview).not.toBeInTheDocument();
+    await expect.element(automationName).toHaveValue(privateName);
+    await expect.element(instructions).toHaveValue(privateInstructions);
+    expect(draftControl("Cancel")).not.toBe(staleDraftCancel);
+    expect(mutations).toEqual([]);
     await actThin("Instructions", "", true);
     await expect.element(instructions).toHaveValue("");
     await actThin("Cancel", undefined, true);
@@ -8166,6 +8187,12 @@ describe("Browser hit-test", () => {
     await expect.element(searchSheet.getByRole("button", { name: renamed.name, exact: true })).toBeVisible();
     expect(requests().slice(previous)).toMatchObject([{ body: { query: "harbour" } }]);
     expect(JSON.stringify(suiteBridge()?.read())).not.toMatch(privateMapDetails);
+    await mapsView.alpha.back();
+    await expect.element(searchSheet).not.toBeInTheDocument();
+    await expect.element(mapsSearch).toHaveValue("");
+    await fillThin({ label: "Search Maps", value: "43.73, 7.42", layer: "maps-browse", role: "searchbox" });
+    await later(mapsView.alpha, 400);
+    expect(requests()).toHaveLength(previous + 1);
     await mapsView.close();
   }, 30_000);
 
@@ -11586,7 +11613,8 @@ describe("Browser hit-test", () => {
     expect([world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.approvals, world.calendar.writes]).toEqual([0, 0, [], []]);
   }, 30_000);
 
-  it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Write an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
     const { world: scene } = await setupCalendarScene();
     const world = { ...scene, signedIn: false };
     const { agent } = services(world);

@@ -4876,6 +4876,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["photos", "photos-viewer-loading", "Loading preview", "Photos"],
           ["photos", "photos-viewer-failed", "Preview unavailable", "Photos"],
           ["photos", "photos-viewer-hidden", "Viewer controls hidden", "Photos"],
+          ["workflows", "workflows-automation-review", "Review automation", "Workflows"],
         ] as const) {
           expect(await ask("Which panel is open?", { view, displayed: [], reading: { layer, text } }))
             .toMatchObject({ text: `[answer] ${text} is open in ${app}.`, toolCalls: [] });
