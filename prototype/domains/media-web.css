@@ -1246,6 +1246,28 @@
 .mw-selection-tool:hover { background: var(--accent); }
 .mw-selection-tool.destructive { color: var(--destructive); }
 
+.phone-main[data-native-suite] [data-proto-id="files-details-card"] {
+  max-height: 100%;
+  overflow-wrap: anywhere;
+}
+
+.phone-main[data-native-suite] [data-proto-id="files-details-rows"] {
+  min-height: 0;
+}
+
+.phone-main[data-native-suite] [data-proto-id="files-details-rows"] > .list-group {
+  overflow-y: auto;
+}
+
+.phone-main[data-native-suite] [data-proto-id="files-details-card"] .dialog-actions {
+  flex-wrap: wrap;
+}
+
+.phone-main[data-native-suite] [data-proto-id="files-details-card"] .dialog-actions > .btn {
+  flex-basis: auto;
+  padding-inline: 0.5rem;
+}
+
 .mw-viewer-stage {
   flex: 1;
   min-height: 0;
