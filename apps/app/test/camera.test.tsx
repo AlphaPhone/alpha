@@ -832,7 +832,7 @@ describe("Camera on a phone", () => {
   });
 
   it('Cycles 3s/10s self-timer with countdown overlay and auto-fades tap-to-focus ring (spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
-    const { alpha, runtime } = await onCamera();
+    const { alpha, runtime, world } = await onCamera();
     expect(button("Self-timer off")).toBeDefined();
     await press("Self-timer off");
     expect(button("Self-timer 3s")).toBeDefined();
@@ -850,6 +850,16 @@ describe("Camera on a phone", () => {
     await press("Cancel countdown");
     expect(document.querySelector('[data-alpha-camera="countdown"]')).toBeNull();
     expect(button("Take photo")).toBeDefined();
+
+    await press("Take photo");
+    await vi.waitFor(() => expect(button("Cancel countdown")).toBeDefined());
+    await press("Switch to front camera");
+    await until(alpha, runtime, Machine, (state) => state.phase === "Ready" && state.lens === "Front");
+    expect(button("Take photo")).toBeDefined();
+    await later(alpha, 3100);
+    expect(world.camera.photos).toEqual([]);
+    await press("Switch to back camera");
+    await until(alpha, runtime, Machine, (state) => state.phase === "Ready" && state.lens === "Back");
 
     const viewfinder = button("Viewfinder. Tap to focus or pinch to zoom");
     if (!viewfinder) throw new Error("Viewfinder missing");

@@ -400,6 +400,28 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Changes the Camera self-timer from Ask Alpha without taking a picture (spec/app/camera/index.md, "Story: Frame the shot")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const label = "Self-timer off";
+    const review = textReview(world.notes.owner, "cycle-camera-timer", { type: "screen_press", label });
+    world.telephony.textReview = review;
+    const { alpha } = await openCameraReady(world);
+    const preview = world.camera.preview;
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.nextReplyChunks = ["Changing the self-timer."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "cycle-camera-timer", outcome: "applied" }) as unknown]);
+    await expect.element(page.getByRole("button", { name: "Self-timer 3s", exact: true })).toBeEnabled();
+    expect(world.camera.preview).toBe(preview);
+    expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
+  });
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Reviews silent recording from the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
@@ -9189,10 +9211,10 @@ describe("Browser hit-test", () => {
     expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   });
 
-  it('Returns to the suite Camera viewfinder after the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
+  it.each(["granted", "prompt"] as const)('Returns to the suite Camera viewfinder after the microphone prompt reports %s (spec/app/camera/index.md, "Story: Take photos and videos")', async (result) => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    const reply = Promise.withResolvers<never>();
+    const reply = Promise.withResolvers<"prompt">();
     let prompts = 0;
     world.camera.microphone = "prompt";
     world.camera.microphonePrompt = () => { prompts += 1; return reply.promise; };
@@ -9225,6 +9247,13 @@ describe("Browser hit-test", () => {
     await expect.element(alert).toBeVisible();
     expect(suiteOffer()).toBeUndefined();
 
+    if (result === "prompt") {
+      reply.resolve("prompt");
+      await notice("camera-mic-off");
+      await expect.element(alert.getByRole("button", { name: "Allow in Settings" })).toBeEnabled();
+      expect([prompts, world.settings.opened, world.camera.savedVideos]).toEqual([1, [], []]);
+      return;
+    }
     world.camera.microphone = "granted";
     reply.reject(new Error("Missing the following permissions in AndroidManifest.xml:\nandroid.permission.WRITE_EXTERNAL_STORAGE"));
     await expect.element(alert).not.toBeInTheDocument();

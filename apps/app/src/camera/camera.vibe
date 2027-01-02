@@ -779,9 +779,13 @@ export const cameraBack = effect {
 }
 
 /** Take a photo, stop a recording, or start the mode's next capture from the screen or the hardware shutter. */
-export effect function shutter(): void!!Camera.Machine {
+export effect function shutter(countdown?: Camera.Camera): void!!Camera.Machine {
   const machine = try Camera.Machine
   const state = try machine.get()
+  const current = (live: Camera.Camera) => countdown === undefined || (live.mode === "Photo"
+    && live.visit === countdown.visit && live.preview === countdown.preview && live.lens === countdown.lens
+    && live.shots === countdown.shots && !captureOpen(live.agent))
+  if (!current(state)) return
   if (state.mode === "Video" && state.film.stage !== "Running" && !allows(state.mic)) return
   // spec/app/camera/recording.md, "Story: Record a video"
   const event: Camera.Event = state.mode === "Photo"
@@ -789,7 +793,7 @@ export effect function shutter(): void!!Camera.Machine {
     : state.film.stage === "Running"
       ? { type: "stopRecording", now: untimed }
       : { type: "startRecording", sound: allows(state.mic) }
-  if (Camera.enabled(state, event, "Owner")) try contained(machine.send(event, From.owner), "the shutter")
+  if (Camera.enabled(state, event, "Owner")) try contained(machine.send(event, From.owner, current), "the shutter")
 }
 
 // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"

@@ -307,7 +307,7 @@ function Access({ state, present, native, can, fire, takeSilent }: {
   const ask = { type: noCamera ? "askAccess" : "askMicrophone" } as const;
   const allow = failed ? undefined : can(ask) ? ask : native && can({ type: "openSettings" }) ? { type: "openSettings" } as const : undefined;
   const settled = free(state) && state.pending.length === 0 && state.film.stage !== "Checking"
-    && (!state.mic.asked || state.mic.grant !== "Unasked") && (!state.permission.asked || !noCamera);
+    && (!state.permission.asked || !noCamera);
   const layer = !standalone || state.covered || captureOpen(state.agent) ? undefined
     : noCamera && allow ? "camera-access" : !settled ? undefined
       : failed ? "camera-failed" : noMic && ready(state) ? "camera-mic-off" : undefined;
@@ -388,7 +388,7 @@ function LastCapture({ id, media, thumbnails, open, openFromAsk, bindNative }: {
 }
 
 type SelfTimer = 0 | 3 | 10;
-type TimerPreview = { readonly frame: string; readonly current: () => boolean };
+type TimerPreview = { readonly frame: string; readonly suite: boolean; readonly current: () => boolean };
 const nextTimer = (seconds: SelfTimer): SelfTimer => seconds === 0 ? 3 : seconds === 3 ? 10 : 0;
 const timerLabel = (seconds: SelfTimer) => seconds === 0 ? "Self-timer off" : `Self-timer ${seconds}s`;
 
@@ -404,8 +404,8 @@ function SelfTimerControl({ selfTimer, active, counting, visit, preview, onCycle
     && !isScreenTargetProtected(button) && button.getAttribute("aria-label") === timerLabel(seconds);
   const bind = (button: HTMLButtonElement | null) => {
     if (!button) return;
-    const release = bindScreenControlVisit(button, visit);
-    if (!preview || counting) return release;
+    const release = bindScreenControlVisit(button, preview && !counting ? visit : false);
+    if (!preview?.suite || counting) return release;
     const retire = suiteScreenConfirmation(button, `${preview.frame}:${selfTimer}`, async (press, current) => {
       if (!current() || !preview.current() || !drawn(button, selfTimer) || !press()) return false;
       return () => preview.current() && drawn(button, nextTimer(selfTimer));
@@ -418,15 +418,15 @@ function SelfTimerControl({ selfTimer, active, counting, visit, preview, onCycle
       type="button"
       aria-label={timerLabel(selfTimer)}
       data-alpha-camera="self-timer"
-      data-alpha-suite-control={preview && !counting ? "" : undefined}
-      data-alpha-suite-ready={preview && !counting ? selfTimer : undefined}
+      data-alpha-suite-control={preview?.suite && !counting ? "" : undefined}
+      data-alpha-suite-ready={preview?.suite && !counting ? selfTimer : undefined}
       data-screen-press-receipt=""
       disabled={!active || counting}
       onClick={({ currentTarget }) => {
         if (!claimScreenPress(currentTarget, async () => {
-          if (!drawn(currentTarget, selfTimer)) return false;
+          if (!preview?.current() || !drawn(currentTarget, selfTimer)) return false;
           onCycle();
-          return () => drawn(currentTarget, nextTimer(selfTimer));
+          return () => preview.current() && drawn(currentTarget, nextTimer(selfTimer));
         })) onCycle();
       }}
       className={cn(
@@ -467,7 +467,7 @@ function useCameraCountdown(runtime: Shown<Runtime>["runtime"]) {
     }
     setCountdown(null);
   }, [runtime]);
-  const startCountdown = useCallback((seconds: number) => {
+  const startCountdown = useCallback((seconds: number, source: Visit) => {
     cancelCountdown();
     const program = Effect.gen(function* () {
       for (let left = seconds; left > 0; left -= 1) {
@@ -478,7 +478,7 @@ function useCameraCountdown(runtime: Shown<Runtime>["runtime"]) {
         countdownFiberRef.current = undefined;
         setCountdown(null);
       });
-      yield* shutter();
+      yield* shutter(source);
     });
     countdownFiberRef.current = runtime.runFork(program);
   }, [cancelCountdown, runtime]);
@@ -602,7 +602,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       return;
     }
     if (!video && selfTimer > 0) {
-      startCountdown(selfTimer);
+      startCountdown(selfTimer, state);
       return;
     }
     void runtime.runPromiseExit(shutter());
@@ -626,10 +626,11 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const canFlip = can(flip);
   const thinLens = thinViewfinder && native && canFlip;
   const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
-  const thinFocus = standalone && native && thinViewfinder ? focusFrame(state) : undefined;
-  const timerPreview = !video && thinFocus !== undefined ? {
-    frame: thinFocus,
-    current: () => focusFrame(runtime.runSync(Effect.flatMap(CameraMachine, (machine) => machine.get()))) === thinFocus,
+  const frame = thinViewfinder ? focusFrame(state) : undefined;
+  const thinFocus = standalone && native ? frame : undefined;
+  const timerPreview = !video && frame !== undefined ? {
+    frame, suite: thinFocus !== undefined,
+    current: () => focusFrame(runtime.runSync(Effect.flatMap(CameraMachine, (machine) => machine.get()))) === frame,
   } : undefined;
   const capture = last?.ownedCapture;
   const thinCapture = standalone && native && thinViewfinder && free(state) && can({ type: "openLast" }) && capture !== undefined;
@@ -725,7 +726,9 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
               type="button" className={cn(headerButton, !alternate && "hidden")} hidden={!alternate} aria-label={flipLabels[state.lens]}
               data-alpha-camera-setting={nextLens} data-alpha-suite-control={thinLens ? "" : undefined}
               ref={thinLens ? bindSetting(nextLens) : undefined} disabled={!canFlip} onClick={() => {
-                if (canFlip) void runtime.runPromiseExit(Effect.flatMap(CameraMachine, (machine) =>
+                if (!canFlip) return;
+                cancelCountdown();
+                void runtime.runPromiseExit(Effect.flatMap(CameraMachine, (machine) =>
                   machine.send(flip, From.owner, samePreview)));
               }}
             >
